@@ -24,6 +24,9 @@ enum PDFSections {
         let top: CGFloat
     }
 
+    /// PDF-Punkte über der Sprungmarke, ab denen ein Abschnitt gezeigt wird (Linie samt Beschriftung „S. n“)
+    static let labelHeight: CGFloat = 16
+
     /// Alle Sprungmarken „nbS<n>“ des Dokuments
     static func starts(in doc: CGPDFDocument) -> [Start] {
         guard let catalog = doc.catalog else { return [] }
@@ -95,7 +98,8 @@ enum PDFSections {
             // Grenzen in Seitenpunkten: oben, jede Sprungmarke, unten; zu dicht beieinander zählt nicht
             var cuts: [(y: CGFloat, number: Int)] = [(0, (here.first?.number ?? 2) - 1)]
             for start in here {
-                let y = min(max(start.top * s, 0), frame.height)
+                // Die Beschriftung „S. n“ steht bis 12 Punkte über der Linie: Der Abschnitt beginnt etwas darüber
+                let y = min(max((start.top - labelHeight) * s, 0), frame.height)
                 if y - cuts[cuts.count - 1].y >= 20 { cuts.append((y, start.number)) }
             }
             for (k, cut) in cuts.enumerated() {
