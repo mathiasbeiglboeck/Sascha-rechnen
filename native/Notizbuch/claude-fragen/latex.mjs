@@ -32,7 +32,12 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
 \makeatletter
 \ifdefined\AddToHook\def\nb@hook{\AddToHook{begindocument/end}}\else\def\nb@hook{\AtBeginDocument}\fi
 % Wo im A4-PDF eine neue Seite beginnt: kurze gestrichelte Linie links und rechts mit „S. n“ (marken.tex vom Helfer)
-\def\nb@m#1#2{\put(0,-#1){\multiput(10,0)(7,0){6}{\rule{4.5pt}{0.9pt}}\put(10,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}%
+% Dazu eine benannte Sprungmarke „nbS<n>“: Daraus baut die App die Seitenübersicht nach A4-Seiten
+\ifdefined\pdfdest\def\nb@dest#1{\pdfdest name{#1} xyz\relax}%
+\else\ifdefined\pdfextension\def\nb@dest#1{\pdfextension dest name{#1} xyz\relax}%
+\else\ifdefined\XeTeXrevision\def\nb@dest#1{\special{pdf:dest (#1) [@thispage /XYZ @xpos @ypos null]}}%
+\else\def\nb@dest#1{}\fi\fi\fi
+\def\nb@m#1#2{\put(0,-#1){\nb@dest{nbS#2}\multiput(10,0)(7,0){6}{\rule{4.5pt}{0.9pt}}\put(10,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}%
   \multiput(\strip@pt\dimexpr\paperwidth-50pt\relax,0)(7,0){6}{\rule{4.5pt}{0.9pt}}%
   \put(\strip@pt\dimexpr\paperwidth-50pt\relax,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}}}
 \nb@hook{%

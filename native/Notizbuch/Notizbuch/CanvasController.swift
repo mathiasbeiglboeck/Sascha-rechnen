@@ -1551,6 +1551,18 @@ enum ShareKind {
 }
 
 extension CanvasController {
+    /// Bildschirmmitte in Seitenpunkten des Dokuments (wie `layout.frames`)
+    var viewCenterY: CGFloat {
+        guard k > 0 else { return 0 }
+        return (canvas.contentOffset.y + canvas.bounds.height / 2) / (k * canvas.zoomScale)
+    }
+
+    /// Halbe Höhe des sichtbaren Bereichs in Seitenpunkten des Dokuments
+    var visibleHalfHeight: CGFloat {
+        guard k > 0 else { return 0 }
+        return canvas.bounds.height / 2 / (k * canvas.zoomScale)
+    }
+
     /// Seite, deren Mitte gerade am nächsten zur Bildschirmmitte liegt
     var currentPageIndex: Int {
         guard k > 0 else { return 0 }
@@ -1813,13 +1825,13 @@ extension CanvasController {
     var canUndoPageChange: Bool { pageUndo != nil }
     var pageTotal: Int { layout.frames.count }
 
-    /// Springt so, dass Seite `i` oben unter der Leiste beginnt
-    func scrollToPage(_ i: Int) {
+    /// Springt so, dass Seite `i` (oder die Stelle `offset` Seitenpunkte darunter) oben unter der Leiste beginnt
+    func scrollToPage(_ i: Int, offset: CGFloat = 0) {
         guard k > 0, layout.frames.indices.contains(i) else { return }
         let s = k * canvas.zoomScale
         let top = canvas.contentInset.top
         let maxY = max(canvas.contentSize.height + canvas.contentInset.bottom - canvas.bounds.height, -top)
-        let y = min(max((layout.frames[i].minY - layout.gap) * s - top, -top), maxY)
+        let y = min(max((layout.frames[i].minY + offset - layout.gap) * s - top, -top), maxY)
         canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: y), animated: false)
         sendView(force: true)
         // Nach einem großen Sprung blieb selten eine Kachel der Tinte leer; neu aufbauen lassen

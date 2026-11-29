@@ -40,6 +40,7 @@ private struct ImageBox: @unchecked Sendable { let image: UIImage }
 
 /// Alle Seiten des Dokuments in drei Spalten: antippen springt hin,
 /// langes Drücken (oder „Auswählen“) löscht Seiten oder fügt leere ein.
+/// Lange LaTeX-Seiten (mit Sprungmarken „nbS<n>“) erscheinen als ihre A4-Abschnitte S. 1, S. 2, …; dann nur springen.
 /// Liegt über der Leinwand (kein eigenes Vollbild): Die Leinwand bleibt offen und gleicht weiter ab.
 @MainActor
 struct PageOverview: View {
@@ -50,6 +51,8 @@ struct PageOverview: View {
     @State private var export: PageExport?
     /// Seitenrahmen (sofort da, damit das Raster schon steht, bevor die Bilder kommen)
     @State private var frames: [CGRect]
+    /// Was die Übersicht zeigt: ganze Seiten oder A4-Abschnitte langer LaTeX-Seiten
+    @State private var entries: [OverviewEntry]
     /// Zählt Änderungen an der Seitenordnung, damit die Vorschaubilder neu entstehen
     @State private var version = 0
     /// Zählt neue Momentaufnahmen (z. B. fremde Striche); neu gezeichnet wird nur, wo sich die Tinte geändert hat
@@ -68,11 +71,26 @@ struct PageOverview: View {
         self.controller = controller
         self.onClose = onClose
         // Nur lesen, nichts auslösen: SwiftUI ruft das bei jedem Neuaufbau des Editors auf
-        _frames = State(initialValue: controller.layout.frames)
-        _current = State(initialValue: controller.currentPageIndex)
+        let frames = controller.layout.frames
+        let entries = PDFSections.entries(frames: frames, pdf: controller.pdf)
+        _frames = State(initialValue: frames)
+        _entries = State(initialValue: entries)
+        _current = State(initialValue: Self.entryIndex(entries, frames: frames, page: controller.currentPageIndex,
+                                                       y: controller.viewCenterY))
     }
 
-    private var count: Int { frames.count }
+    private var count: Int { entries.count }
+    /// Abschnitte statt Seiten: Seiten löschen oder einfügen ergibt dann keinen Sinn (das PDF kommt vom Mac)
+    private var sectioned: Bool { entries.contains { $0.isSection } }
+
+    /// Eintrag an der Bildschirmmitte: der Abschnitt, in dem `y` liegt, sonst die Seite `page`
+    private static func entryIndex(_ entries: [OverviewEntry], frames: [CGRect], page: Int, y: CGFloat) -> Int {
+        let onPage = entries.indices.filter { entries[$0].page == page }
+        guard let first = onPage.first else { return 0 }
+        guard frames.indices.contains(page) else { return first }
+        let local = y - frames[page].minY
+        return onPage.last { (entries[$0].region?.minY ?? 0) <= local } ?? first
+    }
 
     var body: some View {
         ZStack {
@@ -115,7 +133,17 @@ struct PageOverview: View {
                 .disabled(busy)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: Self.debugTap)) { note in
+            guard let i = note.object as? Int else { return }
+            let controller = self.controller
+            tap(i)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                NSLog("Übersicht-Debug: angetippt %ld → Bildschirmoberkante bei %.1f (Seitenpunkte)", i,
+                      controller.viewCenterY - controller.visibleHalfHeight)
+            }
+        }
         .task {
+            logEntries()
             canUndo = controller.canUndoPageChange
             // Kommen Striche von anderen Geräten oder ändern sich dort Seiten, Vorschau nachziehen
             controller.onPagesChanged = { scheduleRefresh() }
@@ -126,6 +154,16 @@ struct PageOverview: View {
             controller.onPagesChanged = nil
             controller.discardPageUndo()
         }
+    }
+
+    static let debugTap = Notification.Name("PageOverviewDebugTap")
+
+    private func logEntries() {
+        let list = entries.prefix(30).map { e -> String in
+            guard let r = e.region, frames.indices.contains(e.page) else { return e.label }
+            return "\(e.label)@\(Int((frames[e.page].minY + r.minY).rounded()))+\(Int(r.height.rounded()))"
+        }
+        NSLog("Übersicht-Debug: %ld Einträge, aktuell %ld: %@", entries.count, current, list.joined(separator: ", "))
     }
 
     /// Momentaufnahme: fremde Striche zuerst auf die Leinwand, dann im Hintergrund umrechnen und nach Seiten ordnen
@@ -143,18 +181,23 @@ struct PageOverview: View {
         }
         export = fresh
         frames = fresh.frames
+        entries = PDFSections.entries(frames: fresh.frames, pdf: fresh.pdf)
         inkVersion += 1
-        current = min(current, max(fresh.frames.count - 1, 0))
+        current = min(current, max(entries.count - 1, 0))
+        if sectioned { selecting = false }
+        logEntries()
         canUndo = controller.canUndoPageChange
     }
 
     // MARK: Zellen
 
     private func cell(_ i: Int) -> some View {
+        let entry = entries[i]
         let isSelected = selected.contains(i)
         let highlight = selecting ? isSelected : i == current
         return VStack(spacing: 6) {
-            PageThumbnail(export: export, frame: frames[i], index: i, version: version, inkVersion: inkVersion,
+            PageThumbnail(export: export, frame: frames.indices.contains(entry.page) ? frames[entry.page] : .zero,
+                          index: entry.page, region: entry.region, version: version, inkVersion: inkVersion,
                           cache: cache, gate: gate)
                 .clipShape(RoundedRectangle(cornerRadius: 3))
                 .overlay(
@@ -172,10 +215,10 @@ struct PageOverview: View {
                 }
                 .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
             ZStack {
-                Text("\(i + 1)")
+                Text(entry.label)
                     .font(.caption.weight(i == current ? .semibold : .regular))
                     .foregroundStyle(.secondary)
-                if !selecting {
+                if !selecting && !sectioned {
                     HStack {
                         Spacer()
                         // Sichtbarer Weg zum Seitenmenü (langes Drücken geht auch)
@@ -191,7 +234,9 @@ struct PageOverview: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { tap(i) }
-        .contextMenu { pageActions(i) }
+        .contextMenu {
+            if !sectioned { pageActions(i) }
+        }
     }
 
     @ViewBuilder
@@ -216,8 +261,8 @@ struct PageOverview: View {
     private func tap(_ i: Int) {
         if selecting {
             if selected.contains(i) { selected.remove(i) } else { selected.insert(i) }
-        } else {
-            controller.scrollToPage(i)
+        } else if entries.indices.contains(i) {
+            controller.scrollToPage(entries[i].page, offset: entries[i].region?.minY ?? 0)
             onClose()
         }
     }
@@ -233,10 +278,12 @@ struct PageOverview: View {
             if canUndo {
                 Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }
             }
-            Button { insert(at: count) } label: { Image(systemName: "plus") }
-            Button(selecting ? "Fertig" : "Auswählen") {
-                selecting.toggle()
-                selected = []
+            if !sectioned {
+                Button { insert(at: count) } label: { Image(systemName: "plus") }
+                Button(selecting ? "Fertig" : "Auswählen") {
+                    selecting.toggle()
+                    selected = []
+                }
             }
         }
     }
@@ -319,6 +366,8 @@ struct PageThumbnail: View {
     let export: PageExport?
     let frame: CGRect
     let index: Int
+    /// Nur dieser Ausschnitt der Seite (A4-Abschnitt einer langen LaTeX-Seite); nil = die ganze Seite
+    var region: CGRect? = nil
     let version: Int
     let inkVersion: Int
     let cache: ThumbnailCache
@@ -334,19 +383,22 @@ struct PageThumbnail: View {
                     Image(uiImage: image).resizable().interpolation(.medium)
                 }
             }
-            .task(id: "\(version)-\(inkVersion)-\(index)-\(Int(geo.size.width))") { await load(width: geo.size.width) }
+            .task(id: "\(version)-\(inkVersion)-\(index)-\(regionKey)-\(Int(geo.size.width))") { await load(width: geo.size.width) }
         }
-        .aspectRatio(frame.width / max(frame.height, 1), contentMode: .fit)
+        .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
         .onDisappear { image = nil }
     }
+
+    private var size: CGSize { region?.size ?? frame.size }
+    private var regionKey: String { region.map { "\(Int($0.minY))+\(Int($0.height))" } ?? "ganz" }
 
     private func load(width: CGFloat) async {
         guard let export, width > 0, export.frames.indices.contains(index) else { return }
         let px = min((width * displayScale).rounded(), 900)
-        let i = index, version = self.version
-        let ink = (try? await PageExport.run { export.inkFingerprint(page: i) }) ?? 0
+        let i = index, version = self.version, region = self.region
+        let ink = (try? await PageExport.run { export.inkFingerprint(page: i, region: region) }) ?? 0
         guard !Task.isCancelled else { return }
-        let key = "\(version)-\(i)-\(ink)-\(export.notesFingerprint(page: i))-\(Int(px))" as NSString
+        let key = "\(version)-\(i)-\(regionKey)-\(ink)-\(export.notesFingerprint(page: i))-\(Int(px))" as NSString
         if let hit = cache.images.object(forKey: key) {
             image = hit
             return
@@ -359,7 +411,10 @@ struct PageThumbnail: View {
             await gate.leave()
             return
         }
-        let box = try? await PageExport.run { ImageBox(image: export.thumbnail(page: i, pixelWidth: px)) }
+        let box = try? await PageExport.run {
+            ImageBox(image: region.map { export.thumbnail(page: i, region: $0, pixelWidth: px) }
+                ?? export.thumbnail(page: i, pixelWidth: px))
+        }
         await gate.leave()
         guard let img = box?.image else { return }
         // Auch wenn die Zelle inzwischen weg ist: merken, damit das Bild beim Zurückscrollen sofort da ist

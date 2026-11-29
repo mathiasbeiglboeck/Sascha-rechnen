@@ -153,11 +153,14 @@ struct PageExport: @unchecked Sendable {
         }
     }
 
-    /// Kennzahl der Tinte auf einer Seite: ändert sich, wenn dort ein Strich dazukommt, wegfällt oder sich bewegt
-    func inkFingerprint(page i: Int) -> Int {
+    /// Kennzahl der Tinte auf einer Seite (oder nur im Ausschnitt `region`, Seitenpunkte relativ zur Seite): ändert
+    /// sich, wenn dort ein Strich dazukommt, wegfällt oder sich bewegt
+    func inkFingerprint(page i: Int, region: CGRect? = nil) -> Int {
         var h = Hasher()
+        let area = region.map { $0.offsetBy(dx: frames[i].minX, dy: frames[i].minY) }
         for s in strokes(on: i) {
             let b = s.renderBounds
+            if let area, !b.intersects(area) { continue }
             for v in [b.minX, b.minY, b.maxX, b.maxY] { h.combine(Int((v * 4).rounded())) }
             h.combine(s.path.count)
         }
@@ -195,6 +198,20 @@ struct PageExport: @unchecked Sendable {
         return UIGraphicsImageRenderer(size: size, format: format).image { c in
             c.cgContext.scaleBy(x: s, y: s)
             drawPage(i, in: c.cgContext, inkScale: s)
+        }
+    }
+
+    /// Vorschaubild eines Ausschnitts von Seite `i` (Seitenpunkte relativ zur Seite), `pixelWidth` Pixel breit
+    func thumbnail(page i: Int, region: CGRect, pixelWidth: CGFloat) -> UIImage {
+        let s = pixelWidth / max(region.width, 1)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: pixelWidth.rounded(), height: max((region.height * s).rounded(), 1))
+        return UIGraphicsImageRenderer(size: size, format: format).image { c in
+            c.cgContext.scaleBy(x: s, y: s)
+            c.cgContext.translateBy(x: -region.minX, y: -region.minY)
+            drawRegion(i, region: region, in: c.cgContext, inkScale: s)
         }
     }
 

@@ -1,6 +1,7 @@
 // Test für latex.mjs: setzt echte LaTeX-Dokumente (braucht latexmk und pdflatex) gegen einen Server im Speicher.
 // node test/latex-test.mjs [texbin]   (texbin: Ordner mit latexmk, Vorgabe /Library/TeX/texbin bzw. /usr/bin)
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import * as L from "../latex.mjs";
@@ -80,6 +81,11 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   let r = await H.build(project, "antrag.tex", "Test");
   ok(r.ok && r.doc, "erstes Setzen", JSON.stringify(r) + logs.join("\n"));
   const meta = lib.get(r.doc);
+  // Sprungmarke am Anfang von A4-Seite 2 (für die Seitenübersicht der App)
+  for (const bin of [path.join(texbin, "pdfinfo"), "/usr/bin/pdfinfo"].filter((b) => fs.existsSync(b)).slice(0, 1)) {
+    const dests = execFileSync(bin, ["-dests", path.join(proj, ".notizbuch", "antrag", "bau", "antrag.pdf")], { encoding: "utf8" });
+    ok(/\bnbS2\b/.test(dests) && !/\bnbS3\b/.test(dests), "Sprungmarke nbS2 im PDF", dests);
+  }
   ok(meta && meta.folder === "Exciting Games" && meta.kind === "pdf" && meta.pageCount === 1, "Dokument im Ordner, eine Seite", JSON.stringify(meta));
   const zustand = JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "antrag", "zustand.json"), "utf8"));
   ok(zustand.pages[0].height > 400 && zustand.pages[0].height < 2000 && zustand.pages.length === 1, "lange Seite", JSON.stringify(zustand.pages));

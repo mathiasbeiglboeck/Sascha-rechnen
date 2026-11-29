@@ -240,7 +240,7 @@ struct EditorView: View {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
             // debug/tool?mode=pen|eraser|lasso|pointer&edit: Werkzeug wie in der Leiste wählen (edit: wie „Bearbeiten“);
-            // &width=0…4, &overview=1|0 (Seitenübersicht), &collapsed=1|0 (eingeklappte Leiste), &menus=0|1 (Menüs aus/an),
+            // &width=0…4, &overview=1|0 (Seitenübersicht), &overviewtap=N, &collapsed=1|0 (eingeklappte Leiste), &menus=0|1 (Menüs aus/an),
             // &bar=0|1 (Leiste aus/an wie mit dem Datum)
             if url.path == "/tool" {
                 switch value("mode") {
@@ -253,6 +253,10 @@ struct EditorView: View {
                 if items.contains(where: { $0.name == "edit" }) { tools.viewOnly = false }
                 if let i = value("width").flatMap({ Int($0) }), ToolState.widths.indices.contains(i) { tools.widthIndex = i }
                 if let v = value("overview") { tools.overviewShown = v == "1" }
+                // &overviewtap=N: wie Antippen des N-ten Bildes (ab 0) in der offenen Übersicht
+                if let n = value("overviewtap").flatMap({ Int($0) }) {
+                    NotificationCenter.default.post(name: PageOverview.debugTap, object: n)
+                }
                 if let v = value("collapsed") { tools.menuCollapsed = v == "1" }
                 if let v = value("menus") { tools.menusHidden = v == "0" }
                 if let v = value("bar") { tools.barHidden = v == "0" }
