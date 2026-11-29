@@ -50,16 +50,18 @@ enum PDFSections {
         guard !found.isEmpty else { return [] }
 
         // Seite der Sprungmarke: Verweis auf das Seitenwörterbuch, mit den Seiten des Dokuments verglichen
-        var pageOf: [OpaquePointer: Int] = [:]
+        // (Schlüssel: die Adresse; CGPDFDictionaryRef ist je nach SDK ein OpaquePointer oder ein eigener Typ)
+        func address(_ dict: CGPDFDictionaryRef) -> UnsafeRawPointer { unsafeBitCast(dict, to: UnsafeRawPointer.self) }
+        var pageOf: [UnsafeRawPointer: Int] = [:]
         for i in 1...max(doc.numberOfPages, 1) {
-            if let dict = doc.page(at: i)?.dictionary { pageOf[dict] = i }
+            if let dict = doc.page(at: i)?.dictionary { pageOf[address(dict)] = i }
         }
         var out: [Start] = []
         for (number, value) in found {
             guard let array = destArray(value), CGPDFArrayGetCount(array) >= 4 else { continue }
             var pageDict: CGPDFDictionaryRef?
             var page = doc.numberOfPages == 1 ? 1 : 0
-            if CGPDFArrayGetDictionary(array, 0, &pageDict), let pageDict, let i = pageOf[pageDict] { page = i }
+            if CGPDFArrayGetDictionary(array, 0, &pageDict), let pageDict, let i = pageOf[address(pageDict)] { page = i }
             var kind: UnsafePointer<CChar>?
             guard page > 0, CGPDFArrayGetName(array, 1, &kind), let kind, String(cString: kind) == "XYZ",
                   let pdfPage = doc.page(at: page) else { continue }
