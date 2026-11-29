@@ -77,7 +77,7 @@ struct PageExport: @unchecked Sendable {
         let area = own.reduce(CGRect.null) { $0.union($1.renderBounds) }.intersection(frame).integral
         guard !area.isEmpty else { return }
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            let image = PKDrawing(strokes: own).image(from: area, scale: inkScale)
+            let image = PKDrawing(strokes: own).image(from: area, scale: Self.safeScale(inkScale, for: area))
             image.draw(in: area.offsetBy(dx: -frame.minX, dy: -frame.minY))
         }
     }
@@ -100,10 +100,16 @@ struct PageExport: @unchecked Sendable {
         let own = strokes(on: i).filter { $0.renderBounds.intersects(area) }
         if !own.isEmpty {
             UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                PKDrawing(strokes: own).image(from: area, scale: inkScale).draw(in: region)
+                PKDrawing(strokes: own).image(from: area, scale: Self.safeScale(inkScale, for: area)).draw(in: region)
             }
         }
         ctx.restoreGState()
+    }
+
+    /// PencilKit rastert über Metal: Eine Textur über 8192 Pixel (Simulator; Geräte 16384) bringt die App zum Absturz.
+    /// Lange LaTeX-Seiten erreichen das, daher den Maßstab so begrenzen, dass das Bild darunter bleibt
+    static func safeScale(_ scale: CGFloat, for area: CGRect) -> CGFloat {
+        min(scale, 8000 / max(area.height, 1), 8000 / max(area.width, 1))
     }
 
     /// Die Notizen von Claude auf Seite `i` (Seitenpunkte ab der Ecke der Seite)
@@ -190,11 +196,12 @@ struct PageExport: @unchecked Sendable {
     /// Kleines Vorschaubild einer Seite, `pixelWidth` Pixel breit
     func thumbnail(page i: Int, pixelWidth: CGFloat) -> UIImage {
         let frame = frames[i]
-        let s = pixelWidth / frame.width
+        // Eine lange Seite ohne A4-Abschnitte wird ein schmaler Streifen: höchstens 4096 Pixel hoch
+        let s = min(pixelWidth / frame.width, 4096 / max(frame.height, 1))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        let size = CGSize(width: pixelWidth.rounded(), height: (frame.height * s).rounded())
+        let size = CGSize(width: max((frame.width * s).rounded(), 1), height: max((frame.height * s).rounded(), 1))
         return UIGraphicsImageRenderer(size: size, format: format).image { c in
             c.cgContext.scaleBy(x: s, y: s)
             drawPage(i, in: c.cgContext, inkScale: s)

@@ -327,7 +327,10 @@ final class DocumentStore: ObservableObject {
         let pdfPage = doc.kind == .pdf ? CGPDFDocument(pdfURL(doc.id) as CFURL)?.page(at: 1) : nil
         let layout: PageLayout
         if let pdfPage { layout = .stack([PageLayout.height(of: pdfPage)]) } else { layout = .notebook(pages: 1) }
-        guard let page = layout.frames.first else { return nil }
+        guard let full = layout.frames.first else { return nil }
+        // Lange Seiten (LaTeX-Modus, bis ≈ 18 000 Punkte hoch) nur oben im Hochformat zeigen: Das ganze Bild wäre ein
+        // dünner Streifen, und PencilKit braucht dafür eine Textur über der Grenze (8192 Pixel im Simulator → Absturz)
+        let page = CGRect(x: full.minX, y: full.minY, width: full.width, height: min(full.height, full.width * 1.415))
         let scale = width / page.width
         let size = CGSize(width: width, height: page.height * scale)
         let drawing = loadDrawing(doc)
@@ -338,7 +341,7 @@ final class DocumentStore: ObservableObject {
             ctx.saveGState()
             ctx.scaleBy(x: scale, y: scale)
             if let pdfPage {
-                PageView.drawPDF(pdfPage, in: ctx, size: page.size)
+                PageView.drawPDF(pdfPage, in: ctx, size: full.size)
             } else {
                 PageView.drawGrid(in: ctx, rect: CGRect(origin: .zero, size: page.size), lineWidth: 1)
             }
