@@ -82,7 +82,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   ok(r.ok && r.doc, "erstes Setzen", JSON.stringify(r) + logs.join("\n"));
   const meta = lib.get(r.doc);
   // Sprungmarke am Anfang von A4-Seite 2 (für die Seitenübersicht der App)
-  for (const bin of [path.join(texbin, "pdfinfo"), "/usr/bin/pdfinfo"].filter((b) => fs.existsSync(b)).slice(0, 1)) {
+  for (const bin of [path.join(texbin, "pdfinfo"), "/opt/homebrew/bin/pdfinfo", "/usr/local/bin/pdfinfo", "/usr/bin/pdfinfo"].filter((b) => fs.existsSync(b)).slice(0, 1)) {
     const dests = execFileSync(bin, ["-dests", path.join(proj, ".notizbuch", "antrag", "bau", "antrag.pdf")], { encoding: "utf8" });
     ok(/\bnbS2\b/.test(dests) && !/\bnbS3\b/.test(dests), "Sprungmarke nbS2 im PDF", dests);
   }
