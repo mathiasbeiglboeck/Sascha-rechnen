@@ -22,6 +22,7 @@ import { DurableObject } from "cloudflare:workers";
 import viewerHTML from "./viewer.html";
 import { handleMCP, handleUpload, listKeyFor } from "./mcp.js";
 import listenHTML from "./liste.html";
+import { LIST_ICONS } from "./listen-icons.js";
 import { listenMethods, setupListen } from "./listen.js";
 
 const CHUNK = 1024 * 1024;
@@ -79,6 +80,16 @@ function sameSecret(a, b) {
   return diff === 0;
 }
 
+// Die Listen-Seite mit Namen und Symbol der Liste (fürs Ablegen am Home-Bildschirm: je Liste ein eigenes Symbol)
+const LIST_TITLES = { todo: "Todo", einkauf: "Einkauf" };
+function listPage(key, name) {
+  const icon = LIST_ICONS[name] ? name : "todo";
+  const title = LIST_TITLES[name] || "Listen";
+  return listenHTML.replace("<title>Liste</title>",
+    `<title>${title}</title>\n<meta name="apple-mobile-web-app-title" content="${title}">\n` +
+    `<link rel="apple-touch-icon" id="icon" href="/l/${key}/icon-${icon}.png">`);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -105,9 +116,13 @@ export default {
       const am = rest.match(/^\/api(?:\/([a-z0-9-]{1,30}))?\/?$/);
       if (am) return store.fetch(new Request(`https://notizbuch.intern/api/listen/web${am[1] ? `/${am[1]}` : ""}`, request));
       if (rest === "/ws") return store.fetch(new Request("https://notizbuch.intern/api/listen/web/ws", request));
-      if (/^\/([a-z0-9-]{1,30}\/?)?$/.test(rest)) {
-        return new Response(listenHTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+      const im = rest.match(/^\/icon-([a-z]+)\.png$/);
+      if (im && LIST_ICONS[im[1]]) {
+        const bytes = Uint8Array.from(atob(LIST_ICONS[im[1]]), (c) => c.charCodeAt(0));
+        return new Response(bytes, { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
       }
+      const pm = rest.match(/^\/(?:([a-z0-9-]{1,30})\/?)?$/);
+      if (pm) return new Response(listPage(m[1], pm[1]), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
       return new Response("Nicht gefunden\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
     }
     // Keine OAuth-Anmeldung hier: Clients, die danach suchen, sollen das klar erfahren

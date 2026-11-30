@@ -97,6 +97,10 @@ function render() {
   if (!current) { $("open").innerHTML = '<li class="empty">Noch keine Liste. Der Mac legt sie an.</li>'; return; }
   const list = data.listen[current];
   document.title = NAMES[current] || list.title || "Liste";
+  // Symbol und Name für „Zum Home-Bildschirm“ passend zur gezeigten Liste
+  const ic = $("icon"), mt = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+  if (ic && /^(todo|einkauf)$/.test(current)) ic.href = `${base}/icon-${current}.png`;
+  if (mt) mt.content = document.title;
   const ops = data.ops.filter((o) => o.liste === current);
   // Server kennt den Haken schon (oder ein Auftrag dazu ist offen): die lokale Vormerkung braucht es nicht mehr
   const opFor = new Map(ops.filter((o) => o.kind !== "add").map((o) => [o.entry, o.kind === "check"]));
