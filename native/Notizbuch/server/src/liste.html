@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Liste</title>
+<style>
+:root {
+  --bg: #f6f4ee; --card: #fffdf8; --ink: #1d2a3a; --muted: #7b8490; --line: #e4e0d6; --accent: #0a4690;
+  --done: #a3a9b0; --pending: #b07a00;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #15171a; --card: #1e2125; --ink: #e8ebef; --muted: #8b939c; --line: #2c3036; --accent: #7fb0ff;
+    --done: #5d646c; --pending: #e0b050; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 18px/1.35 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; -webkit-text-size-adjust: 100%; }
+body { padding: env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom)); max-width: 640px; margin: 0 auto; }
+nav { display: flex; gap: 8px; padding: 14px 0 10px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
+nav a { flex: 1; text-align: center; padding: 9px 0; border-radius: 10px; text-decoration: none; color: var(--muted);
+  font-weight: 600; font-size: 16px; background: var(--card); border: 1px solid var(--line); }
+nav a.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+form { display: flex; gap: 8px; margin: 4px 0 14px; }
+input[type=text] { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink); }
+button { font: inherit; font-weight: 600; padding: 0 16px; border-radius: 10px; border: 0; background: var(--accent); color: #fff; }
+ul { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+li { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--line); min-height: 52px;
+  -webkit-tap-highlight-color: transparent; cursor: pointer; user-select: none; -webkit-user-select: none; }
+li:first-child { border-top: 0; }
+.box { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--muted); display: grid; place-items: center; }
+li.done .box { background: var(--done); border-color: var(--done); }
+li.done .box::after { content: ""; width: 7px; height: 12px; border: solid #fff; border-width: 0 2.5px 2.5px 0; transform: translateY(-1px) rotate(45deg); }
+li.done .t { color: var(--done); text-decoration: line-through; }
+li.wait .t { color: var(--pending); font-style: italic; }
+li.wait { cursor: default; }
+.t { flex: 1; overflow-wrap: anywhere; }
+h2 { font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 22px 4px 8px; }
+.empty { color: var(--muted); padding: 16px 4px; }
+#info { color: var(--muted); font-size: 13px; margin: 16px 4px 0; }
+#err { color: #c0392b; font-size: 14px; margin: 8px 4px; }
+details summary { list-style: none; cursor: pointer; }
+details summary::-webkit-details-marker { display: none; }
+</style>
+</head>
+<body>
+<nav id="tabs"></nav>
+<form id="add" autocomplete="off"><input type="text" id="neu" placeholder="Neuer Eintrag" enterkeyhint="send"><button>+</button></form>
+<div id="err" hidden></div>
+<ul id="open"></ul>
+<details id="donebox"><summary><h2 id="donehead"></h2></summary><ul id="done"></ul></details>
+<div id="info"></div>
+<script>
+"use strict";
+// Pfad: /l/<Schlüssel>/<liste>; die Liste fehlt → die erste
+const parts = location.pathname.split("/").filter(Boolean);
+const base = `/${parts[0]}/${parts[1]}`;
+let current = parts[2] || null;
+let data = null;
+const local = new Map(); // Eintrag → erledigt (sofort angezeigt, bis der Server es weiß)
+const $ = (id) => document.getElementById(id);
+const NAMES = { todo: "Todo", einkauf: "Einkauf" };
+
+function showError(t) { const e = $("err"); e.hidden = !t; e.textContent = t || ""; }
+
+async function load() {
+  try {
+    const r = await fetch(`${base}/api`, { cache: "no-store" });
+    if (!r.ok) throw new Error(`Fehler ${r.status}`);
+    data = await r.json();
+    showError("");
+    render();
+  } catch (e) {
+    showError("Keine Verbindung zum Notizbuch-Server.");
+  }
+}
+
+function render() {
+  const names = Object.keys(data.listen);
+  if (!current || !data.listen[current]) current = names[0] || null;
+  $("tabs").innerHTML = "";
+  for (const n of names) {
+    const a = document.createElement("a");
+    a.href = `${base}/${n}`;
+    a.textContent = NAMES[n] || data.listen[n].title || n;
+    if (n === current) a.className = "on";
+    a.onclick = (ev) => { ev.preventDefault(); current = n; history.replaceState(null, "", a.href); render(); };
+    $("tabs").append(a);
+  }
+  if (!current) { $("open").innerHTML = '<li class="empty">Noch keine Liste. Der Mac legt sie an.</li>'; return; }
+  const list = data.listen[current];
+  document.title = NAMES[current] || list.title || "Liste";
+  const ops = data.ops.filter((o) => o.liste === current);
+  // Server kennt den Haken schon (oder ein Auftrag dazu ist offen): die lokale Vormerkung braucht es nicht mehr
+  const opFor = new Map(ops.filter((o) => o.kind !== "add").map((o) => [o.entry, o.kind === "check"]));
+  for (const [id, v] of local) {
+    const e = list.entries.find((x) => x.id === id);
+    if (!e || (e.done === v && !opFor.has(id))) local.delete(id);
+  }
+  const doneOf = (e) => (local.has(e.id) ? local.get(e.id) : opFor.has(e.id) ? opFor.get(e.id) : e.done);
+  const open = list.entries.filter((e) => !doneOf(e)), done = list.entries.filter(doneOf);
+  const ul = $("open"); ul.innerHTML = "";
+  for (const e of open) ul.append(item(e, false));
+  for (const o of ops.filter((o) => o.kind === "add")) {
+    const li = document.createElement("li"); li.className = "wait";
+    li.innerHTML = '<span class="box"></span><span class="t"></span>';
+    li.querySelector(".t").textContent = `${o.text} (wird geschrieben …)`;
+    ul.append(li);
+  }
+  if (!ul.children.length) ul.innerHTML = '<li class="empty">Nichts offen.</li>';
+  $("donehead").textContent = `Erledigt (${done.length})`;
+  $("donebox").hidden = !done.length;
+  const dl = $("done"); dl.innerHTML = "";
+  for (const e of done) dl.append(item(e, true));
+  const when = list.read ? new Date(list.read * 1000) : null;
+  $("info").textContent = (list.error ? `Lesen zuletzt gescheitert: ${list.error}. ` : "") +
+    (when ? `Aus dem Notizbuch gelesen: ${when.toLocaleString("de-AT", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "");
+}
+
+function item(e, isDone) {
+  const li = document.createElement("li");
+  if (isDone) li.className = "done";
+  li.innerHTML = '<span class="box"></span><span class="t"></span>';
+  li.querySelector(".t").textContent = e.text;
+  li.onclick = () => toggle(e, !isDone);
+  return li;
+}
+
+async function toggle(e, done) {
+  local.set(e.id, done);
+  render();
+  try {
+    const r = await fetch(`${base}/api/${current}`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: done ? "check" : "uncheck", entry: e.id }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Fehler ${r.status}`);
+    await load();
+  } catch (err) {
+    local.delete(e.id);
+    render();
+    showError(String(err.message || err));
+  }
+}
+
+$("add").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const t = $("neu").value.trim();
+  if (!t || !current) return;
+  $("neu").value = "";
+  try {
+    const r = await fetch(`${base}/api/${current}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "add", text: t }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Fehler ${r.status}`);
+    await load();
+  } catch (err) {
+    $("neu").value = t;
+    showError(String(err.message || err));
+  }
+};
+
+// Neuigkeiten über den WebSocket; ohne ihn alle 20 s nachsehen, solange die Seite sichtbar ist
+let ws = null, retry = 2000;
+function connect() {
+  if (document.hidden || (ws && ws.readyState <= 1)) return;
+  try { ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}${base}/ws`); } catch { return; }
+  ws.onopen = () => { retry = 2000; };
+  ws.onmessage = (m) => { if (m.data !== "pong") load(); };
+  ws.onclose = () => { ws = null; if (!document.hidden) setTimeout(connect, retry = Math.min(retry * 2, 30000)); };
+}
+setInterval(() => { if (!document.hidden) { if (ws && ws.readyState === 1) ws.send("ping"); else load(); } }, 20000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { load(); connect(); } });
+load();
+connect();
+</script>
+</body>
+</html>

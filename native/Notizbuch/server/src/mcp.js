@@ -28,6 +28,8 @@ const INSTRUCTIONS = `Notizbuch ist Mathias' Notiz-App auf iPad und iPhone (er s
 - Sagt Mathias „schau in den Ausgang“ oder „ich hab dir eine Seite geschickt“: notizbuch_ausgang_liste, dann die neueste
   Datei mit notizbuch_ausgang_holen (das PNG zeigt seine Handschrift), danach notizbuch_ausgang_loeschen.
 - Lernwörter für seinen Sohn Sascha (8, Volksschule Wien): notizbuch_lernwoerter_ablegen, Stand mit notizbuch_lernstand.
+- Sagt Mathias „schreib auf meine Todo-Liste / Einkaufsliste …“: notizbuch_liste_eintragen (je Sache ein Eintrag, kurz
+  und so, wie er es auf die Liste schreiben würde). Was draufsteht: notizbuch_liste_lesen.
 Was im Notizbuch landet, sieht Mathias innerhalb von etwa 20 Sekunden in der Übersicht (Ordner „temp“).`;
 
 const TOOLS = [
@@ -134,6 +136,36 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "notizbuch_liste_eintragen",
+    title: "Auf Mathias' Liste schreiben",
+    description:
+      "Schreibt Einträge auf eine von Mathias' Listen im Notizbuch: liste \"todo\" (Todo-Liste) oder \"einkauf\" " +
+      "(Einkaufsliste). Der Mac schreibt jeden Eintrag in Schreibschrift unten auf die Liste (meist binnen Sekunden). " +
+      "Je Sache ein Eintrag, kurz, wie er es selbst hinschreiben würde (etwa \"Milch\", \"Steuerberater anrufen\").",
+    inputSchema: {
+      type: "object",
+      properties: {
+        liste: { type: "string", description: "todo oder einkauf" },
+        eintraege: { type: "array", items: { type: "string" }, description: "Die Einträge, je einer pro Sache" },
+      },
+      required: ["liste", "eintraege"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "notizbuch_liste_lesen",
+    title: "Mathias' Liste lesen",
+    description:
+      "Was auf einer von Mathias' Listen steht (liste \"todo\" oder \"einkauf\"): offene und erledigte Einträge, " +
+      "wie der Mac sie zuletzt aus seiner Handschrift gelesen hat, dazu Einträge, die gerade geschrieben werden.",
+    inputSchema: {
+      type: "object",
+      properties: { liste: { type: "string", description: "todo oder einkauf" } },
+      required: ["liste"],
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "notizbuch_lernstand",
     title: "Lernstand der Lernwörter",
     description:
@@ -143,6 +175,12 @@ const TOOLS = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ];
+
+/// Der Listen-Schlüssel (Listen-Seite /l/<Schlüssel>/): HMAC-SHA256(SECRET, "listen[:LISTEN_VERSION]"), 32 Zeichen.
+/// claude-fragen/listen-link.sh rechnet am Mac dasselbe aus
+export async function listKeyFor(env) {
+  return hmac(env.SECRET, "listen" + (env.LISTEN_VERSION ? `:${env.LISTEN_VERSION}` : ""), 32);
+}
 
 /// Der Connector-Schlüssel: HMAC-SHA256(SECRET, "mcp-connector[:MCP_VERSION]"), base64url, 32 Zeichen.
 /// claude-fragen/connector-link.sh rechnet am Mac dasselbe aus
@@ -358,6 +396,26 @@ async function callTool(name, a, { env, store, origin }) {
       if (body.add.length > MAX_LERN || body.remove.length > MAX_LERN) throw new Error(`Höchstens ${MAX_LERN} Wörter auf einmal`);
       const { data } = await api(store, "POST", "/api/lernen/woerter", JSON.stringify(body), "application/json; charset=utf-8");
       return text({ abgelegt: data.added, entfernt: data.removed });
+    }
+    case "notizbuch_liste_eintragen": {
+      const texts = (Array.isArray(a.eintraege) ? a.eintraege : typeof a.eintraege === "string" ? [a.eintraege] : [])
+        .filter((t) => typeof t === "string" && t.trim());
+      if (!texts.length) throw new Error("eintraege fehlt");
+      if (texts.length > 50) throw new Error("Höchstens 50 Einträge auf einmal");
+      const { data } = await api(store, "POST", `/api/listen/${encodeURIComponent(str(a.liste, "liste"))}/ops`,
+        JSON.stringify({ kind: "add", texts }), "application/json; charset=utf-8");
+      return text(`${texts.length === 1 ? "Eintrag kommt" : `${texts.length} Einträge kommen`} auf die Liste „${data.liste}“. ` +
+        "Der Mac schreibt sie in Schreibschrift ins Notizbuch (meist binnen Sekunden; schläft der Mac, sobald er wach ist).");
+    }
+    case "notizbuch_liste_lesen": {
+      const { data } = await api(store, "GET", `/api/listen/${encodeURIComponent(str(a.liste, "liste"))}`);
+      const open = data.entries.filter((e) => !e.done).map((e) => e.text);
+      const done = data.entries.filter((e) => e.done).map((e) => e.text);
+      const coming = data.ops.filter((o) => o.kind === "add").map((o) => o.text);
+      return text({
+        liste: data.title, offen: open, erledigt: done, ...(coming.length ? { wird_eingetragen: coming } : {}),
+        gelesen: data.read ? new Date(data.read * 1000).toISOString() : null,
+      });
     }
     case "notizbuch_lernstand": {
       const { data } = await api(store, "GET", "/api/lernen");

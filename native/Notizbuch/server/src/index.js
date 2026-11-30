@@ -20,7 +20,9 @@
 
 import { DurableObject } from "cloudflare:workers";
 import viewerHTML from "./viewer.html";
-import { handleMCP, handleUpload } from "./mcp.js";
+import { handleMCP, handleUpload, listKeyFor } from "./mcp.js";
+import listenHTML from "./liste.html";
+import { listenMethods, setupListen } from "./listen.js";
 
 const CHUNK = 1024 * 1024;
 const RECIPIENTS = ["claude", "chatgpt"];
@@ -93,6 +95,21 @@ export default {
     if (m) return handleMCP(request, env, store, m[1], url.origin);
     m = url.pathname.match(/^\/up\/(\d{1,12})\/([A-Za-z0-9_-]{16,64})\/?$/);
     if (m) return handleUpload(request, env, store, m[1], m[2]);
+    // Listen-Seite fürs iPhone: /l/<Listen-Schlüssel>/ (die Seite), …/api (Listen lesen, Aufträge), …/ws (Neuigkeiten)
+    m = url.pathname.match(/^\/l\/([A-Za-z0-9_-]{16,64})(\/.*)?$/);
+    if (m) {
+      if (!env.SECRET || !sameSecret(m[1], await listKeyFor(env))) {
+        return new Response("Nicht gefunden\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+      const rest = m[2] || "/";
+      const am = rest.match(/^\/api(?:\/([a-z0-9-]{1,30}))?\/?$/);
+      if (am) return store.fetch(new Request(`https://notizbuch.intern/api/listen/web${am[1] ? `/${am[1]}` : ""}`, request));
+      if (rest === "/ws") return store.fetch(new Request("https://notizbuch.intern/api/listen/web/ws", request));
+      if (/^\/([a-z0-9-]{1,30}\/?)?$/.test(rest)) {
+        return new Response(listenHTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+      }
+      return new Response("Nicht gefunden\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+    }
     // Keine OAuth-Anmeldung hier: Clients, die danach suchen, sollen das klar erfahren
     if (url.pathname.startsWith("/.well-known/") || url.pathname.startsWith("/mcp")) {
       return new Response("Nicht gefunden\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
@@ -160,6 +177,7 @@ export class Store extends DurableObject {
       CREATE TABLE IF NOT EXISTS lern_log (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS lern_log_seq ON lern_log (seq);
     `);
+    setupListen(this.sql);
     // Lebenszeichen des Helfers am Mac: beantwortet, ohne das Objekt zu wecken (kostet so gut wie nichts)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -216,6 +234,8 @@ export class Store extends DurableObject {
         }
         if (method === "DELETE") { this.deleteAsk(KARTEN_DOC, sub); return json({ ok: true }); }
       }
+      // Listen (Todo, Einkauf): Stand vom Helfer, Aufträge von überall (siehe listen.js)
+      if (area === "listen") return await this.listenRoute(request, id, sub, extra);
       if (area === "share" && id && method === "POST") return json({ token: this.shareToken(id) });
       if (area === "share" && id && method === "DELETE") {
         this.sql.exec("DELETE FROM shares WHERE doc = ?", id);
@@ -385,6 +405,8 @@ export class Store extends DurableObject {
     this.broadcast(doc, { type: "changes", changes: [], seq: last }, `app:${doc}`);
     // Browser bekommen die Striche mit (nach einer Seitenänderung sind es alle Striche darunter auf einmal)
     inParts(changes, (part) => this.broadcast(doc, { type: "changes", changes: part }, `guest:${doc}`));
+    // Ein Listen-Dokument: Der Helfer liest es neu
+    if (this.listDocs().has(doc)) this.broadcast(null, { type: "liste-striche", doc }, "helper");
   }
 
   /// ?since=N&limit=L&lite=1  →  { top, low, last, more, meta, changes: [{ id, seq, data | null }] }
@@ -1543,3 +1565,5 @@ function takeStructure(target, other) {
   }
   if ((Number(other.pdfVersion) || 0) > (Number(target.pdfVersion) || 0)) target.pdfVersion = Number(other.pdfVersion);
 }
+
+Object.assign(Store.prototype, listenMethods);

@@ -153,6 +153,8 @@ let W = null, weitere = null;
 let LX = null;
 // latex.mjs als Modul (findProjects für die Themenordner); null, wenn es fehlt
 let LXmod = null;
+// listen.mjs (Todo- und Einkaufsliste): sein Teil mit Zustand; null, wenn es fehlt
+let LS = null;
 
 // ---------- Server ----------
 
@@ -212,6 +214,7 @@ function connect() {
     socketAlive = Date.now();
     log("verbunden");
     wake("verbunden");
+    LS?.wake("Start");
   });
   ws.addEventListener("message", (e) => {
     if (socket !== ws) return;
@@ -224,6 +227,7 @@ function connect() {
       return;
     }
     if (msg.type === "ask") wake("neue Frage");
+    else if (msg.type === "liste" || msg.type === "liste-striche") LS?.wake(msg.type);
     else if (msg.type === "cancel" && typeof msg.id === "string") cancel(msg.id);
   });
   const closed = () => {
@@ -2017,7 +2021,7 @@ function notifyMac(text) {
 /// den Inhalt gelesener Dateien (Base64, Text der Seiten), können viele MB lang sein (eine über 4 Millionen Zeichen
 /// überspringt er ganz) und gehören nicht in eine Fehlermeldung. Fehlt result (abgestürzt), nennt der Fehler stderr, diesen
 /// Text oder Exit N
-function runClaude(bin, args, cwd, minutes, input = null, early = null, onLine = null) {
+function runClaude(bin, args, cwd, minutes, input = null, early = null, onLine = null, track = true) {
   return new Promise((resolve) => {
     fs.mkdirSync(cwd, { recursive: true });
     const child = spawn(bin, args, { cwd, env: cleanEnv(), stdio: [input == null ? "ignore" : "pipe", "pipe", "pipe"] });
@@ -2025,7 +2029,8 @@ function runClaude(bin, args, cwd, minutes, input = null, early = null, onLine =
       child.stdin.on("error", () => {});
       child.stdin.end(input);
     }
-    if (current) current.child = child;
+    // track: der Lauf gehört zur Frage, die gerade dran ist (Abbrechen hält ihn an); die Listen laufen nebenher
+    if (track && current) current.child = child;
     // Als Text: Ein Zeichen aus mehreren Bytes kann über zwei Stücke der Ausgabe gehen
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -2366,6 +2371,31 @@ try {
   LX.start();
 } catch (e) {
   log("LaTeX-Modus aus:", e.message);
+}
+// Listen (listen.mjs): Todo- und Einkaufsliste in Themenordnern lesen und beschreiben. Fehlt das Modul oder geht es
+// nicht, läuft alles andere wie bisher
+try {
+  const X = await import(new URL("./listen.mjs", import.meta.url));
+  const W2 = await import(new URL("./weitere-seiten.mjs", import.meta.url));
+  LS = X.create({
+    HOME, api, log, getConfig: () => config, W: W2, findClaude, claudeCaps, runClaude, parseResult,
+    topics: () => {
+      if (!LXmod) return [];
+      const c = config.latex || {};
+      const home = os.homedir();
+      const roots = (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map((r) => r.replace(/^~(?=$|\/)/, home));
+      try {
+        return LXmod.findProjects(roots).filter((p) => p.cfg?.art === "fragen");
+      } catch {
+        return [];
+      }
+    },
+  });
+  // Rückfall, falls eine Meldung über den WebSocket verloren geht
+  setInterval(() => LS.wake("Zeit"), 600000);
+} catch (e) {
+  LS = null;
+  log("Listen aus:", e.message);
 }
 prune();
 {

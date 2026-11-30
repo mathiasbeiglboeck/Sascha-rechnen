@@ -1,0 +1,4 @@
+EMSFelix.svg: EMS Felix, eine einstrichige Fassung der Schrift „Felipa“ (Fontstage), umgesetzt von Sheldon B. Michaels,
+SVG-Fassung von Windell H. Oskay (Evil Mad Scientist Laboratories), unverändert aus dem npm-Paket hersheytext 2.0.0.
+Lizenz: SIL Open Font License 1.1, https://openfontlicense.org (die Schrift darf frei verwendet und weitergegeben werden,
+nicht für sich allein verkauft werden; abgeleitete Schriften nicht unter dem reservierten Namen).

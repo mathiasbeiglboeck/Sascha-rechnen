@@ -42,6 +42,11 @@ chmod 700 "$DEST"
 cp "$HERE/weitere-seiten.mjs" "$DEST/weitere-seiten.mjs"
 # LaTeX-Modus (latex.mjs): ebenso ein eigener Teil
 cp "$HERE/latex.mjs" "$DEST/latex.mjs"
+# Listen (Todo, Einkauf) mit der Schreibschrift: ebenso eigene Teile
+cp "$HERE/listen.mjs" "$DEST/listen.mjs"
+cp "$HERE/schrift.mjs" "$DEST/schrift.mjs"
+mkdir -p "$DEST/schrift"
+cp "$HERE/schrift/EMSFelix.svg" "$HERE/schrift/LIZENZ.txt" "$DEST/schrift/"
 cp "$HERE/helfer.mjs" "$DEST/helfer.mjs"
 
 # macOS schützt Dokumente, Schreibtisch und Downloads: Ein Dienst im Hintergrund (launchd) darf dort ohne eigene

@@ -147,6 +147,26 @@ gehört zum Notizbuch-Ordner „me“ (Groß-/Kleinschreibung egal). Alle Fragen
 Der LaTeX-Modus setzt in einem Themenordner nichts. Test: `test/themen-test.mjs` (gegen einen lokalen Server wie
 `helper-test.mjs`).
 
+## Listen (listen.mjs, schrift.mjs)
+
+In einem Themenordner sind die Dokumente, deren Titel nach Todo bzw. Einkauf klingt, die Listen `todo` und `einkauf`
+(oder wie in der `notizbuch.json` angegeben: `"listen": {"todo": "todo liste", "einkauf": "einkaufsliste"}`).
+
+- **Lesen:** Schreibt Mathias auf eine Liste, wartet der Helfer, bis 12 s Ruhe ist, teilt die Striche in Wortgruppen
+  (Karo-Zeile nach dem Median der y, dann Lücken), zeichnet die Seiten mit roten Nummern darüber und lässt Claude sagen,
+  welche Gruppen welchen Eintrag bilden, was dort steht und ob er durchgestrichen ist. Den Stand legt er am Server ab
+  (`PUT /api/listen/<name>`).
+- **Eintragen von überall:** Connector-Werkzeug `notizbuch_liste_eintragen` (oder `POST /api/listen/<name>/ops`
+  `{"kind": "add", "text": …}`): Der Helfer schreibt den Eintrag in Schreibschrift (EMS Felix, einstrichig) unter die
+  letzte Zeile, in Farbe und Stärke seines Stifts; ist die Seite voll, auf eine neue.
+- **Listen-Seite am iPhone:** `/l/<Listen-Schlüssel>/` (Adresse mit `zsh listen-link.sh`), gedruckt, mit Häkchen. Ein
+  Häkchen zieht im Dokument einen Strich durch den Eintrag, „Haken weg“ nimmt den Strich (auch seinen eigenen) wieder weg.
+- Was der Helfer selbst schreibt, löst kein neues Lesen aus. Zustand in `listen/zustand.json`.
+- Einstellungen in config.json unter `"listen"`: `groesse` (26), `ruheSekunden` (12), `effort` (medium), `minuten` (4);
+  `"listen": false` schaltet alles ab.
+
+Test: `test/listen-test.mjs` (ohne `BASE` nur die reinen Teile).
+
 ## LaTeX-Modus (latex.mjs)
 
 Ein Ordner unter `~/Documents/ClaudeCode` mit einer Datei `notizbuch.json` ist ein LaTeX-Projekt. Inhalt (alles

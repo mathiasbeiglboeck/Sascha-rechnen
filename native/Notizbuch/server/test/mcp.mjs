@@ -64,7 +64,7 @@ n = await fetch(MCP, { method: "POST", headers: { "content-type": "application/j
 ok(n.status === 400 && (await n.json()).error?.code === -32700, "kaputtes JSON → -32700");
 r = await rpc("tools/list");
 const names = (r.data.result?.tools || []).map((t) => t.name);
-ok(names.length === 8 && names.includes("notizbuch_markdown_senden") && names.includes("notizbuch_ausgang_holen"), "tools/list: 8 Werkzeuge", names);
+ok(names.length === 10 && names.includes("notizbuch_markdown_senden") && names.includes("notizbuch_ausgang_holen") && names.includes("notizbuch_liste_eintragen"), "tools/list: 10 Werkzeuge", names);
 ok(r.data.result.tools.every((t) => t.inputSchema?.type === "object" && t.description), "jedes mit inputSchema und Beschreibung");
 r = await rpc("tools/call", { name: "gibtsnicht", arguments: {} });
 ok(r.data.error?.code === -32602, "unbekanntes Werkzeug → -32602");

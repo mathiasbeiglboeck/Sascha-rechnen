@@ -123,6 +123,17 @@ const lernOut = (t) => {
   out({ type: "assistant", session_id: session, message: { role: "assistant", content: [{ type: "text", text: t }] } });
   setTimeout(() => { out({ type: "system", subtype: "post_turn_summary" }); done(); }, mode.summaryMs || 0);
 };
+// Listen lesen (listen.mjs): die Antwort aus $FAKE_STATE/liste.json (Text), sonst je Wortgruppe ein Eintrag „Eintrag n“
+if (prompt.startsWith("Liste „")) {
+  let t = null;
+  try { t = fs.readFileSync(path.join(DIR, "liste.json"), "utf8"); } catch {}
+  if (!t) {
+    const n = Number((prompt.match(/Nummern 1 bis (\d+)/) || [])[1] || 0);
+    t = JSON.stringify({ eintraege: Array.from({ length: n }, (_, i) => ({ text: `Eintrag ${i + 1}`, gruppen: [i + 1], erledigt: false })), ignoriert: [] });
+  }
+  fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ liste: true, cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }) + "\n");
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "```json\n" + t + "\n```", session_id: session }) + "\n", () => process.exit(0));
+} else {
 const finish = () => {
   if (mode.mode !== "error") init();
   if (mode.mode === "limit") {
@@ -257,3 +268,4 @@ const finish = () => {
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, session_id: session }) + "\n", () => process.exit(0));
 };
 setTimeout(finish, mode.delayMs || 200);
+}
