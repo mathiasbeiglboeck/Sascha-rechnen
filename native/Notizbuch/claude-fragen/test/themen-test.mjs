@@ -1,0 +1,160 @@
+// Themenordner (Ordner am Mac mit notizbuch.json {"ordner": "me", "art": "fragen"}): alle Fragen aus Dokumenten im
+// Notizbuch-Ordner „me“ gehen an einen fortlaufenden Claude im Themenordner, der die übrigen Dokumente des Ordners
+// (etwa die Todo-Liste) zum Nachlesen bekommt. Gegen einen lokalen Server wie helper-test.mjs:
+//   BASE=http://127.0.0.1:8791 KEY=testkey node native/Notizbuch/claude-fragen/test/themen-test.mjs
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const S = path.dirname(fileURLToPath(import.meta.url));
+const BASE = process.env.BASE || "http://127.0.0.1:8791";
+const KEY = process.env.KEY || "testkey";
+if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(BASE)) {
+  console.error("Nur gegen einen lokalen Server (BASE=http://127.0.0.1:…), nie gegen den echten");
+  process.exit(2);
+}
+const TMP = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "bn-themen-test-"));
+const HOME = path.join(TMP, "home"), FAKE = path.join(TMP, "fake"), ROOT = path.join(TMP, "ClaudeCode");
+const ME = path.join(ROOT, "ME");
+// Je Lauf ein eigener Ordnername: Der lokale Server behält Dokumente früherer Läufe
+const F = "me" + Math.random().toString(36).slice(2, 8);
+let passes = 0, failures = 0;
+const ok = (c, m, x) => { if (c) { passes++; console.log("  ok  ", m); } else { failures++; console.log("  FAIL", m, x !== undefined ? JSON.stringify(x).slice(0, 800) : ""); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const uuid = () => crypto.randomUUID().toUpperCase();
+const calls = () => { try { return fs.readFileSync(path.join(FAKE, "calls.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const asks = () => calls().filter((c) => c.args && c.args.includes("-p"));
+const arg = (c, f) => { const i = c.args.indexOf(f); return i >= 0 ? c.args[i + 1] : undefined; };
+
+async function api(method, p, { json, body, headers } = {}) {
+  const h = { Authorization: `Bearer ${KEY}`, ...(headers || {}) };
+  let b = body;
+  if (json !== undefined) { b = JSON.stringify(json); h["content-type"] = "application/json"; }
+  const r = await fetch(BASE + p, { method, headers: h, body: b });
+  const ct = r.headers.get("content-type") || "";
+  return { status: r.status, data: ct.includes("json") ? await r.json() : await r.arrayBuffer() };
+}
+const PNG = () => { const b = new Uint8Array(1000); b.set([0x89, 0x50, 0x4e, 0x47]); return b; };
+const JPG = () => { const b = new Uint8Array(3000); b.set([0xff, 0xd8, 0xff, 0xe0]); return b; };
+async function createAsk(doc, page = 0, effort = "quick") {
+  const id = uuid();
+  const f = new FormData();
+  f.append("meta", JSON.stringify({ anchor: { page, x: 10, y: 20, w: 100, h: 30 }, pv: 0, effort, created: Date.now() / 1000, from: "iPad" }));
+  f.append("question", new Blob([PNG()], { type: "image/png" }), "question.png");
+  f.append("page", new Blob([JPG()], { type: "image/jpeg" }), "page.jpg");
+  const r = await api("PUT", `/api/doc/${doc}/asks/${id}`, { body: f });
+  if (r.status !== 200) throw new Error("create " + r.status + JSON.stringify(r.data));
+  return id;
+}
+async function waitFor(fn, ms, step = 150) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { const v = await fn(); if (v) return v; await sleep(step); }
+  return null;
+}
+const answered = (doc, id) => waitFor(async () => {
+  const a = (await api("GET", `/api/doc/${doc}/asks`)).data.asks.find((x) => x.id === id);
+  return a && a.status === "answered" ? a : null;
+}, 20000);
+const stroke = (y) => {
+  const p = [];
+  for (let i = 0; i < 12; i++) p.push([100 + i * 10, y + (i % 3), 0.01 * i, 2, 2, 1, 1, 0, 0, 1]);
+  return { ink: "com.apple.ink.pen", c: [0, 0, 0, 1], p };
+};
+
+let helper = null;
+async function main() {
+  fs.mkdirSync(FAKE, { recursive: true });
+  fs.mkdirSync(HOME, { recursive: true });
+  fs.mkdirSync(ME, { recursive: true });
+  fs.writeFileSync(path.join(ME, "notizbuch.json"), JSON.stringify({ ordner: F, art: "fragen" }));
+  fs.writeFileSync(path.join(FAKE, "mode.json"), JSON.stringify({ mode: "ok" }));
+  fs.writeFileSync(path.join(FAKE, "help.json"), JSON.stringify({ version: "new" }));
+  fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({
+    url: BASE, key: KEY, claude: path.join(S, "fake-claude"), retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2,
+    pollSeconds: 300, latex: { wurzeln: [ROOT] },
+  }), { mode: 0o600 });
+
+  const now = Date.now() / 1000;
+  const put = (id, meta) => api("PUT", `/api/library/${id}`, { json: { id, created: now, modified: now, ...meta } });
+  const sammeln = uuid(), todo = uuid(), lese = uuid(), fremd = uuid(), weg = uuid();
+  await put(sammeln, { title: "Sammeln & Erledigen", kind: "notebook", pageCount: 2, folder: F });
+  await put(todo, { title: "Todo", kind: "notebook", pageCount: 3, folder: "M" + F.slice(1) + " ", modified: now + 5 });
+  await put(lese, { title: "Lesestoff", kind: "pdf", pageCount: 1, pdfVersion: 3, folder: F });
+  await api("PUT", `/api/pdf/${lese}`, { body: new TextEncoder().encode("%PDF-1.4\n" + "x".repeat(3000)), headers: { "content-type": "application/pdf" } });
+  await put(fremd, { title: "Analysis", kind: "notebook", pageCount: 1, folder: "Mathe" });
+  await put(weg, { title: "Alt", kind: "notebook", pageCount: 1, folder: F, deleted: true });
+  // Todo: Striche auf Seite 1 und 3 (Seiten untereinander, je A4-Höhe + 6)
+  const A4H = 768 * 297 / 210;
+  for (const [i, y] of [[0, 120], [1, 2 * (A4H + 6) + 200]]) {
+    const w = stroke(y);
+    await api("POST", `/api/doc/${todo}/sync`, { json: { since: 0, add: [{ id: `T${i}-${uuid()}`, data: JSON.stringify(w) }], remove: [] } });
+  }
+
+  const out = fs.openSync(path.join(TMP, "helfer.out"), "a");
+  helper = spawn(process.execPath, [path.join(S, "..", "helfer.mjs")], {
+    env: { ...process.env, BETTERNOTES_HELFER_HOME: HOME, BETTERNOTES_HELFER_ECHO: "1",
+      BETTERNOTES_HELFER_OSASCRIPT: path.join(S, "fake-osascript"), FAKE_STATE: FAKE },
+    stdio: ["ignore", out, out],
+  });
+  await waitFor(() => fs.existsSync(path.join(HOME, "helfer.log")) && fs.readFileSync(path.join(HOME, "helfer.log"), "utf8").includes("verbunden"), 10000);
+
+  console.log("== Frage in „Sammeln & Erledigen“ (Ordner me): Themen-Claude im Ordner ME, mit den übrigen Dokumenten");
+  const a1 = await createAsk(sammeln);
+  ok(await answered(sammeln, a1), "beantwortet");
+  const c1 = asks().at(-1);
+  ok(c1 && c1.cwd === fs.realpathSync(ME), "läuft im Themenordner", c1?.cwd);
+  const qdir = path.join(HOME, "chats", sammeln);
+  ok(c1 && arg(c1, "--add-dir") === qdir, "Chat-Ordner der Frage dazu (--add-dir)", c1?.args);
+  ok(c1 && arg(c1, "--session-id") && !c1.args.includes("--resume"), "neuer Chat");
+  ok(c1 && /Edit/.test(arg(c1, "--tools")) && arg(c1, "--permission-mode") === "acceptEdits", "darf im Ordner schreiben");
+  ok(c1 && /CLAUDE\.md/.test(arg(c1, "--append-system-prompt")) && /NOTIZBUCH\.md/.test(arg(c1, "--append-system-prompt")) &&
+    /Todo-Liste/.test(arg(c1, "--append-system-prompt")), "Systemprompt: Gedächtnis, Protokoll, Todo-Liste");
+  const p1 = arg(c1, "-p") || "";
+  ok(p1.includes(`liegen in ${qdir}`), "nennt den Ordner der Dateien", p1.slice(0, 300));
+  ok(/„Todo“ \(Notizbuch\): fragen\/[^/]+\/ordner\/1\/weitere\/seite-<Nummer>\.pdf für die Seiten 1 und 3/.test(p1), "Todo mit Seiten 1 und 3, als Erstes (zuletzt geändert)", p1);
+  ok(/„Lesestoff“ \(PDF\): fragen\/[^/]+\/ordner\/2\/dokument\.pdf/.test(p1), "Lesestoff mit PDF", p1);
+  const rest1 = p1.slice(p1.indexOf("übrigen Dokumente"));
+  ok(p1.includes("übrigen Dokumente") && !rest1.includes("Analysis") && !rest1.includes("„Alt“") && !rest1.includes("Sammeln"),
+    "nur der Ordner, ohne gelöschte, ohne das eigene", rest1);
+  const od = path.join(qdir, "fragen", a1, "ordner");
+  ok(fs.existsSync(path.join(od, "1", "weitere", "seite-1.pdf")) && fs.existsSync(path.join(od, "1", "weitere", "seite-3.pdf")) &&
+    !fs.existsSync(path.join(od, "1", "weitere", "seite-2.pdf")), "Todo-Seiten gezeichnet (nur beschriebene)");
+  ok(fs.existsSync(path.join(od, "2", "dokument.pdf")), "PDF des Lesestoffs liegt da");
+  const session = arg(c1, "--session-id");
+
+  console.log("== Frage in der Todo-Liste: derselbe Chat");
+  const a2 = await createAsk(todo, 2);
+  ok(await answered(todo, a2), "beantwortet");
+  const c2 = asks().at(-1);
+  ok(c2 && arg(c2, "--resume") === session && c2.cwd === fs.realpathSync(ME), "derselbe Chat im Themenordner", c2?.args);
+  ok(/„Sammeln & Erledigen“ \(Notizbuch\): nichts geschrieben/.test(arg(c2, "-p")), "jetzt ist Sammeln & Erledigen ein übriges Dokument", arg(c2, "-p"));
+
+  console.log("== Frage in einem anderen Ordner: wie bisher");
+  const a3 = await createAsk(fremd);
+  ok(await answered(fremd, a3), "beantwortet");
+  const c3 = asks().at(-1);
+  ok(c3 && c3.cwd === path.join(HOME, "chats", fremd) && !c3.args.includes("--add-dir"), "eigener Chat im Chat-Ordner", c3?.cwd);
+  ok(!/übrigen Dokumente/.test(arg(c3, "-p")), "ohne die übrigen Dokumente");
+
+  console.log("== LaTeX-Modus lässt den Themenordner in Ruhe");
+  ok(!fs.existsSync(path.join(ME, ".notizbuch")) && !fs.existsSync(path.join(ME, ".git")), "kein .notizbuch, kein git");
+}
+
+try {
+  await main();
+} catch (e) {
+  failures++;
+  console.log("  FAIL", e.stack);
+} finally {
+  helper?.kill();
+  await sleep(300);
+  if (failures) {
+    console.log("--- helfer.log ---");
+    try { console.log(fs.readFileSync(path.join(HOME, "helfer.log"), "utf8").slice(-4000)); } catch {}
+  }
+  fs.rmSync(TMP, { recursive: true, force: true });
+}
+console.log(`\n${passes} passed, ${failures} failed`);
+process.exit(failures ? 1 : 0);

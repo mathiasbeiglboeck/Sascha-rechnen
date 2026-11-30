@@ -125,6 +125,28 @@ Einrichtungslink für Mios iPhone: `zsh native/Notizbuch/claude-fragen/karten-li
 Zwischenablage). In der Lernkarten-App: ⋯ → Vokabelfotos → Link einsetzen.
 Test: `node server/test/karten.mjs` (Server) und `claude-fragen/test/helper-test.mjs` (Abschnitt Vokabelfotos).
 
+## Themenordner (ein Claude für einen ganzen Notizbuch-Ordner)
+
+Ein Ordner am Mac direkt unter den Wurzeln des LaTeX-Modus (Standard `~/Documents/ClaudeCode`) mit einer `notizbuch.json`
+
+```json
+{ "ordner": "me", "art": "fragen" }
+```
+
+gehört zum Notizbuch-Ordner „me“ (Groß-/Kleinschreibung egal). Alle Fragen aus Dokumenten dieses Ordners gehen an
+**einen** fortlaufenden Claude, der im Mac-Ordner arbeitet:
+
+- `CLAUDE.md` dort ist das gemeinsame Gedächtnis, auch für die Threads des passenden Projekts in der Claude-App (das
+  Projekt bekommt denselben Mac-Ordner).
+- `NOTIZBUCH.md` ist das Protokoll: Nach jeder Frage schreibt Claude dort Datum, Dokument, Frage und kurz die Antwort hin.
+- Zu jeder Frage bekommt Claude die übrigen Dokumente des Ordners zum Nachlesen (bis zu 15, zuletzt geänderte zuerst):
+  die beschriebenen Seiten, gezeichnet wie die weiteren Seiten, bei PDFs das PDF selbst. Bei Fragen zu Aufgaben liest es
+  immer die Todo-Liste.
+- Claude darf Dateien in diesem Ordner lesen und ändern (nicht `notizbuch.json`), sonst nichts am Mac.
+
+Der LaTeX-Modus setzt in einem Themenordner nichts. Test: `test/themen-test.mjs` (gegen einen lokalen Server wie
+`helper-test.mjs`).
+
 ## LaTeX-Modus (latex.mjs)
 
 Ein Ordner unter `~/Documents/ClaudeCode` mit einer Datei `notizbuch.json` ist ein LaTeX-Projekt. Inhalt (alles
