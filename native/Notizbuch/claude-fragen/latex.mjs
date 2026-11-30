@@ -43,6 +43,8 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
 \nb@hook{%
   \ifdefined\nbMarken\InputIfFileExists{\nbMarken}{}{}\fi
   \@ifundefined{nb@allemarken}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \nb@allemarken\fi}\fi}%
+  % Kennzeichen „vom Helfer aus LaTeX gesetzt“: Die App bietet dann im Lasso-Menü CL, CL+ an
+  \ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \put(0,0){\nb@dest{nbTeX}}\fi}\fi
   \@ifundefined{nb@hoehe}{\gdef\nb@hoehe{14450pt}}{}%
   \global\paperheight=\nb@hoehe\relax
   \@ifundefined{pdfpageheight}{}{\global\pdfpageheight=\paperheight}%

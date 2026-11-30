@@ -85,6 +85,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   for (const bin of [path.join(texbin, "pdfinfo"), "/opt/homebrew/bin/pdfinfo", "/usr/local/bin/pdfinfo", "/usr/bin/pdfinfo"].filter((b) => fs.existsSync(b)).slice(0, 1)) {
     const dests = execFileSync(bin, ["-dests", path.join(proj, ".notizbuch", "antrag", "bau", "antrag.pdf")], { encoding: "utf8" });
     ok(/\bnbS2\b/.test(dests) && !/\bnbS3\b/.test(dests), "Sprungmarke nbS2 im PDF", dests);
+    ok(/^\s*1 \[ XYZ\s+0\s+\d+ null\s*\] "nbTeX"$/m.test(dests), "Kennzeichen nbTeX oben auf Seite 1", dests);
   }
   ok(meta && meta.folder === "Exciting Games" && meta.kind === "pdf" && meta.pageCount === 1, "Dokument im Ordner, eine Seite", JSON.stringify(meta));
   const zustand = JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "antrag", "zustand.json"), "utf8"));

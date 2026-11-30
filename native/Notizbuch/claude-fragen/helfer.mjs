@@ -1063,7 +1063,7 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
     spot ? `- Unter der markierten Stelle liegt ${spot.file}, Zeile${spot.from === spot.to ? ` ${spot.from}` : `n ${spot.from} bis ${spot.to}`}.`
       : "- Die Stelle ließ sich keiner Quellzeile zuordnen; finde sie über den Text im Bild.",
   ];
-  if (job.mode === "write") lines.push("Er hat „Claude schreiben lassen“ gewählt: Es ist ein Auftrag, ändere die Quelle.");
+  if (job.mode === "write") lines.push("Er hat „LaTeX ändern lassen“ (CL) gewählt: Es ist ein Auftrag, ändere die Quelle.");
   lines.push("", job.effort === "thorough" ? "Arbeite gründlich." : "Arbeite zügig.");
   const tools = ["Read", "Edit", "Write", "Glob", "Grep", ...(config.web !== false ? ["WebSearch"] : [])].join(",");
   const runOnce = async (text) => {

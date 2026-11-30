@@ -29,6 +29,15 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private(set) var pdf: CGPDFDocument? {
         didSet { if pdf !== oldValue { linksChanged() } }
     }
+    /// Ob `pdf` vom Helfer aus LaTeX gesetzt ist (einmal je PDF nachgesehen)
+    private var latexCheck: (pdf: CGPDFDocument, isLaTeX: Bool)?
+    var isLaTeXDocument: Bool {
+        guard let pdf else { return false }
+        if let check = latexCheck, check.pdf === pdf { return check.isLaTeX }
+        let value = PDFSections.isLaTeX(pdf)
+        latexCheck = (pdf, value)
+        return value
+    }
     private var pageCount: Int
     private(set) var layout = PageLayout.notebook(pages: 1)
     /// Bildschirmpunkte pro Seitenpunkt bei Zoom 1 (Seite füllt die Breite)
@@ -2495,20 +2504,31 @@ extension CanvasController: UIGestureRecognizerDelegate {
 
     /// „Claude fragen“ und „Claude gründlich fragen“ vorn im Menü einer Lasso-Auswahl, dazu „Claude schreiben lassen“
     /// (schnell und gründlich): Die markierte Schrift ist dann ein Auftrag, Claude schreibt ins Dokument. Die Liste einer
-    /// Auswahl zeigt sie als Kürzel (C?, C?+, CS, CS+; Wunsch 27.11.), Bedienungshilfen und UIKits Menü den Titel
+    /// Auswahl zeigt sie als Kürzel (C?, C?+, CS, CS+; Wunsch 27.11.), Bedienungshilfen und UIKits Menü den Titel.
+    /// „LaTeX ändern lassen“ (CL, CL+; Wunsch 30.11.): Auftrag, die LaTeX-Quelle zu ändern; nur in Dokumenten, die der
+    /// Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+ nicht: Claude schreibt dort nicht ins Dokument). Für Server
+    /// und Helfer ist beides ein Auftrag („write“), in einem LaTeX-Dokument ändert der Helfer dann die Quelle
     private func askMenuItems(_ context: SelectionMenuContext) -> [UIMenuElement] {
-        let entries: [(effort: String, mode: String?, title: String, short: String, symbol: String)] = [
-            ("quick", nil, "Claude fragen", "C?", "questionmark.bubble"),
-            ("thorough", nil, "Claude gründlich fragen", "C?+", "text.bubble"),
-            ("quick", "write", "Claude schreiben lassen", "CS", "pencil.line"),
-            ("thorough", "write", "Claude gründlich schreiben lassen", "CS+", "square.and.pencil"),
-        ]
-        return entries.map { entry in
+        askEntries().map { entry in
             UIAction(title: entry.title, image: UIImage(systemName: entry.symbol),
-                     identifier: InkCanvasView.shortTitleIdentifier(entry.short)) { [weak self] _ in
+                     identifier: InkCanvasView.shortTitleIdentifier(entry.short),
+                     attributes: entry.on ? [] : .disabled) { [weak self] _ in
                 self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
             }
         }
+    }
+
+    /// Die Einträge von askMenuItems; `on`: antippbar
+    private func askEntries() -> [(effort: String, mode: String?, title: String, short: String, symbol: String, on: Bool)] {
+        let latex = isLaTeXDocument
+        return [
+            ("quick", nil, "Claude fragen", "C?", "questionmark.bubble", true),
+            ("thorough", nil, "Claude gründlich fragen", "C?+", "text.bubble", true),
+            ("quick", "write", "Claude schreiben lassen", "CS", "pencil.line", !latex),
+            ("thorough", "write", "Claude gründlich schreiben lassen", "CS+", "square.and.pencil", !latex),
+            ("quick", "write", "LaTeX ändern lassen", "CL", "doc.text", latex),
+            ("thorough", "write", "LaTeX gründlich ändern lassen", "CL+", "doc.richtext", latex),
+        ]
     }
 
     /// Rechteck des zuletzt gezogenen Lassos auf der Leinwand (nil: keins): Das Menü der Auswahl geht daneben auf. Dazu,
@@ -3171,6 +3191,7 @@ extension CanvasController {
     /// - `debug/fingerlasso[?ink]`: Lasso auch mit dem Finger, um das Menü einer Auswahl im Simulator zu prüfen
     ///   (Protokoll „Asks-Debug: fingerlasso …“ mit der Zahl der Striche, das Menü selbst „InkCanvasView: Menü mit allen
     ///   Einträgen …“)
+    /// - `debug/menu`: die Claude-Einträge des Auswahl-Menüs mit an/aus („Asks-Debug: menu: …“)
     func debugCommand(_ url: URL) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
@@ -3382,6 +3403,10 @@ extension CanvasController {
             return log("fingerlasso: an, Werkzeug \(canvas.tool is PKLassoTool ? "Lasso" : "kein Lasso"), "
                        + "\(canvas.drawing.strokes.count) Striche, Probeschrift im Fenster "
                        + (box.isNull ? "keine" : "\(canvas.convert(zoomed, to: nil))"))
+        case "/menu":
+            // Die Claude-Einträge im Menü einer Auswahl, mit an/aus (CL, CL+ nur in LaTeX-Dokumenten)
+            return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "
+                       + askEntries().map { "\($0.short) \($0.on ? "an" : "aus")" }.joined(separator: ", "))
         case "/pen":
             // Wie dick die fünf Stufen hier eingestellt werden: PencilKit begrenzt die Breite je Tinte
             let pen = PKInkingTool.InkType.pen.validWidthRange

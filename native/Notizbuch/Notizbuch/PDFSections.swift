@@ -27,13 +27,18 @@ enum PDFSections {
     /// PDF-Punkte über der Sprungmarke, ab denen ein Abschnitt gezeigt wird (Linie samt Beschriftung „S. n“)
     static let labelHeight: CGFloat = 16
 
-    /// Alle Sprungmarken „nbS<n>“ des Dokuments
-    static func starts(in doc: CGPDFDocument) -> [Start] {
+    /// Vom Helfer gesetztes PDF (LaTeX-Modus): Es trägt die Sprungmarke „nbTeX“ (seit 30.11.) oder A4-Marken „nbS<n>“.
+    /// Dann gibt es im Lasso-Menü „LaTeX ändern lassen“ (CL, CL+)
+    static func isLaTeX(_ doc: CGPDFDocument) -> Bool {
+        helperDests(in: doc).contains { $0.name == "nbTeX" || $0.name.hasPrefix("nbS") }
+    }
+
+    /// Benannte Sprungmarken des Dokuments, deren Name mit „nb“ beginnt (die des Helfers)
+    private static func helperDests(in doc: CGPDFDocument) -> [(name: String, value: CGPDFObjectRef)] {
         guard let catalog = doc.catalog else { return [] }
-        var found: [(number: Int, dest: CGPDFObjectRef)] = []
+        var found: [(name: String, value: CGPDFObjectRef)] = []
         func take(_ key: String, _ value: CGPDFObjectRef) {
-            guard key.hasPrefix("nbS"), let n = Int(key.dropFirst(3)), n > 0 else { return }
-            found.append((n, value))
+            if key.hasPrefix("nb") { found.append((key, value)) }
         }
         // Neuere PDFs: Namensbaum /Names /Dests
         var names: CGPDFDictionaryRef?
@@ -49,6 +54,15 @@ enum PDFSections {
                 take(String(cString: key), value)
                 return true
             }, nil)
+        }
+        return found
+    }
+
+    /// Alle Sprungmarken „nbS<n>“ des Dokuments
+    static func starts(in doc: CGPDFDocument) -> [Start] {
+        let found: [(number: Int, dest: CGPDFObjectRef)] = helperDests(in: doc).compactMap { entry in
+            guard entry.name.hasPrefix("nbS"), let n = Int(entry.name.dropFirst(3)), n > 0 else { return nil }
+            return (n, entry.value)
         }
         guard !found.isEmpty else { return [] }
 
