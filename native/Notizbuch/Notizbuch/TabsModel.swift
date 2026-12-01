@@ -195,6 +195,8 @@ final class TabsModel: ObservableObject {
         // Der Editor geht immer mit Leiste auf, auch wenn sie zuletzt mit dem Datum ausgeblendet war
         tools.menusHidden = false
         tools.barHidden = false
+        // Jedes Öffnen aus der Übersicht beginnt mit Blau; beim Wechsel zwischen Tabs bleibt die Farbe
+        tools.colorIndex = ToolState.startColorIndex
         tools.prepareForDocument()
         presentedAt = Date()
         editorShown = true
