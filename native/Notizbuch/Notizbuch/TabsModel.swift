@@ -113,6 +113,9 @@ final class TabsModel: ObservableObject {
 
     /// Öffnet ein Dokument in einem neuen Tab, oder wechselt zu seinem Tab, und zeigt den Editor
     func open(_ doc: NoteDocument) {
+        // Jedes Öffnen eines Notizbuchs beginnt mit Blau; beim Wechsel zwischen Tabs und bei „Zurück zu den Tabs“
+        // bleibt die Farbe
+        tools.colorIndex = ToolState.startColorIndex
         known[doc.id] = doc
         lastUsed[doc.id] = Date()
         if !ids.contains(doc.id) {
@@ -195,8 +198,6 @@ final class TabsModel: ObservableObject {
         // Der Editor geht immer mit Leiste auf, auch wenn sie zuletzt mit dem Datum ausgeblendet war
         tools.menusHidden = false
         tools.barHidden = false
-        // Jedes Öffnen aus der Übersicht beginnt mit Blau; beim Wechsel zwischen Tabs bleibt die Farbe
-        tools.colorIndex = ToolState.startColorIndex
         tools.prepareForDocument()
         presentedAt = Date()
         editorShown = true
