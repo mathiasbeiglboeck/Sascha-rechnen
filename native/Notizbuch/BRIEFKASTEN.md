@@ -13,6 +13,14 @@ Ist in claude.ai der Connector „Notizbuch“ eingetragen, hat jeder Claude (Ch
 | `notizbuch_hochlade_link` | Adresse (1 Stunde gültig) samt curl-Befehl, um eine größere Datei aus der Shell hochzuladen |
 | `notizbuch_ausgang_liste` / `_holen` / `_loeschen` | Ausgang `claude`: Liste, Datei holen (PNG kommt als Bild), aufräumen |
 | `notizbuch_lernwoerter_ablegen` / `notizbuch_lernstand` | Lernwörter für Sascha (Regeln wie unten) |
+| `notizbuch_projekte` | die Projekt-Ordner: Dokumente, Textdateien am Mac, laufende Lieferungen |
+| `notizbuch_projekt_ablegen` | Markdown oder PDF direkt in einen Projekt-Ordner; gleicher Titel = neue Fassung (PDF wird getauscht, Notizen bleiben) |
+| `notizbuch_projekt_datei_lesen` / `_schreiben` | Textdateien im Mac-Ordner eines Projekts (.tex, .md, …); eine geänderte .tex setzt der Mac neu |
+
+**Projekt-Ordner:** Gehört ein claude.ai-Projekt zu einem Notizbuch-Ordner (ein Satz in seinen Projekt-Anweisungen,
+etwa „Dein Notizbuch-Projekt ist SKR“, oder gleicher Name), liefert es mit `notizbuch_projekt_*` direkt dorthin statt
+nach „temp“. Für LaTeX-Dokumente ist die neue Fassung eine geänderte Quelle (`_datei_schreiben`): Der Mac setzt sie neu,
+Mathias' Notizen wandern über SyncTeX mit.
 
 Gibt es den Connector, nimm ihn. Die curl-Aufrufe unten bleiben für Agenten ohne Connector (etwa Codex).
 
