@@ -23,6 +23,7 @@ import viewerHTML from "./viewer.html";
 import { handleMCP, handleUpload, listKeyFor } from "./mcp.js";
 import listenHTML from "./liste.html";
 import { LIST_ICONS } from "./listen-icons.js";
+import { SCHRIFT } from "./schrift.js";
 import { listenMethods, setupListen } from "./listen.js";
 
 const CHUNK = 1024 * 1024;
@@ -101,6 +102,12 @@ export default {
       });
     }
     if (url.pathname.startsWith("/s/")) return store.fetch(request);
+    // Schreibschrift für das Text-Werkzeug der Web-Ansicht (lädt erst beim ersten Tippen, ändert sich nur mit dem Server)
+    if (url.pathname === "/schrift.json" && request.method === "GET") {
+      return new Response(JSON.stringify(SCHRIFT), {
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=86400" },
+      });
+    }
     // Connector für Claude (MCP), der Schlüssel steht im Pfad; Hochlade-Adressen daraus (siehe mcp.js)
     let m = url.pathname.match(/^\/mcp\/([A-Za-z0-9_-]{16,64})\/?$/);
     if (m) return handleMCP(request, env, store, m[1], url.origin);

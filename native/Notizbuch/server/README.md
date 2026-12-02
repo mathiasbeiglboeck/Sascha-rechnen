@@ -37,3 +37,5 @@ Adresse und Schlüssel trägst du dann in der App ein (Zahnrad in der Übersicht
 Lokal testen: `echo SECRET=test > .dev.vars && npx wrangler dev`. Connector: `test/mcp.mjs` (Aufruf im Kopf der Datei).
 
 Die Web-Ansicht kann alle Seiten mit den Notizen als PDF sichern (Knopf mit Download-Symbol, solange sie verbunden ist). Das geschieht ganz im Browser mit dem, was die Ansicht schon geladen hat, und pdf-lib, das erst beim ersten Sichern lädt; der Server bekommt davon nichts mit. Test dafür: `test/export.mjs` (Playwright mit Chromium, poppler und python3 mit pypdf; Aufruf im Kopf der Datei).
+
+Text per Tastatur (Knopf T oder Taste T, nicht am Telefon): auf eine Stelle klicken, tippen, Enter. Der Text wird in der einstrichigen Schreibschrift des Helfers (EMS Felix, `src/schrift.js`, gebaut mit `node tools/schrift-bauen.mjs`, ausgeliefert unter `/schrift.json`) zu gewöhnlichen Browser-Strichen, die App braucht dafür nichts Neues. Größe gedruckt etwa 12 pt auf Notizbuchseiten, 10 pt auf PDFs (die Dicken verkleinern/vergrößern). Shift+Enter neue Zeile, Esc verwirft, Rückgängig nimmt den ganzen Text zurück. Test: `test/text.mjs`.
