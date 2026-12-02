@@ -155,6 +155,8 @@ let LX = null;
 let LXmod = null;
 // listen.mjs (Todo- und Einkaufsliste): sein Teil mit Zustand; null, wenn es fehlt
 let LS = null;
+// Projekt-Ordner (projekte.mjs): melden, Textdateien spiegeln, Lieferungen vom Connector schreiben
+let PJ = null;
 
 // ---------- Server ----------
 
@@ -228,6 +230,7 @@ function connect() {
     }
     if (msg.type === "ask") wake("neue Frage");
     else if (msg.type === "liste" || msg.type === "liste-striche") LS?.wake(msg.type);
+    else if (msg.type === "projekt") PJ?.wake("Lieferung");
     else if (msg.type === "cancel" && typeof msg.id === "string") cancel(msg.id);
   });
   const closed = () => {
@@ -2411,6 +2414,40 @@ try {
   LS = null;
   log("Listen aus:", e.message);
 }
+
+// Projekt-Ordner (projekte.mjs). Fehlt das Modul oder geht es nicht, läuft alles andere wie bisher
+try {
+  if (!LXmod || !LX) throw new Error("ohne LaTeX-Modul");
+  const X = await import(new URL("./projekte.mjs", import.meta.url));
+  PJ = X.create({
+    api, log,
+    projects: () => {
+      if ((config.latex || {}).an === false) return [];
+      try {
+        return LXmod.findProjects(projectRoots()).filter((p) => !p.cfg?.kaputt);
+      } catch {
+        return [];
+      }
+    },
+    // Die Dokumente, die der LaTeX-Modus ins Notizbuch setzt: [{doc, datei}]
+    latexDocs: (p) => LXmod.mainFiles(p).map((datei) => {
+      try {
+        const z = JSON.parse(fs.readFileSync(path.join(p.dir, ".notizbuch", datei.replace(/\.tex$/, ""), "zustand.json"), "utf8"));
+        return typeof z?.doc === "string" ? { doc: z.doc, datei } : null;
+      } catch {
+        return null;
+      }
+    }).filter(Boolean),
+    // git nur, wo es schon eines gibt oder LaTeX gesetzt wird (sonst landeten etwa PDFs eines Themenordners im Archiv)
+    commit: (p, message) => (fs.existsSync(path.join(p.dir, ".git")) || LXmod.mainFiles(p).length ? LX.commit(p, message) : Promise.resolve(null)),
+  });
+  PJ.wake("Start");
+  setInterval(() => PJ.wake("Zeit"), 60000);
+} catch (e) {
+  PJ = null;
+  log("Projekt-Ordner aus:", e.message);
+}
+
 prune();
 {
   const bin = findClaude();
