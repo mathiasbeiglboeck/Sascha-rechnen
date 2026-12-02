@@ -30,7 +30,14 @@ const INSTRUCTIONS = `Notizbuch ist Mathias' Notiz-App auf iPad und iPhone (er s
 - Lernwörter für seinen Sohn Sascha (8, Volksschule Wien): notizbuch_lernwoerter_ablegen, Stand mit notizbuch_lernstand.
 - Sagt Mathias „schreib auf meine Todo-Liste / Einkaufsliste …“: notizbuch_liste_eintragen (je Sache ein Eintrag, kurz
   und so, wie er es auf die Liste schreiben würde). Was draufsteht: notizbuch_liste_lesen.
-Was im Notizbuch landet, sieht Mathias innerhalb von etwa 20 Sekunden in der Übersicht (Ordner „temp“).`;
+Was im Notizbuch landet, sieht Mathias innerhalb von etwa 20 Sekunden in der Übersicht (Ordner „temp“).
+Projekt-Ordner: Manche Notizbuch-Ordner gehören zu einem Projekt (etwa einem claude.ai-Projekt gleichen Namens) und zu
+einem Ordner an seinem Mac mit einem eigenen Claude. Arbeitest du in so einem Projekt (steht in deinen Projekt-Anweisungen,
+oder der Name passt, siehe notizbuch_projekte), liefere direkt dorthin statt nach „temp“:
+- notizbuch_projekt_ablegen: Markdown oder PDF in den Ordner; gleicher Titel = neue Fassung, seine Notizen bleiben.
+- notizbuch_projekt_datei_lesen / _schreiben: die Quellen im Mac-Ordner (.tex, .md, …) lesen und ändern. Eine geänderte
+  .tex setzt der Mac neu und tauscht das PDF im Notizbuch aus, seine handschriftlichen Notizen wandern mit. Für
+  LaTeX-Dokumente ist das der Weg zu einer neuen Fassung. CLAUDE.md im Mac-Ordner ist das gemeinsame Gedächtnis.`;
 
 const TOOLS = [
   {
@@ -174,6 +181,69 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: "notizbuch_projekte",
+    title: "Projekt-Ordner im Notizbuch",
+    description:
+      "Die Projekt-Ordner in Mathias' Notizbuch: je Ordner der Name des Mac-Ordners, die Dokumente im Notizbuch-Ordner " +
+      "(welche der Mac aus LaTeX setzt), die Textdateien im Mac-Ordner und Lieferungen, die noch laufen oder scheiterten.",
+    inputSchema: { type: "object", properties: { projekt: { type: "string", description: "nur dieses Projekt (optional)" } } },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "notizbuch_projekt_ablegen",
+    title: "In einen Projekt-Ordner liefern",
+    description:
+      "Legt Markdown (markdown) oder ein PDF (pdf_url oder pdf_base64) in den Notizbuch-Ordner eines Projekts. Gibt es " +
+      "dort schon ein Dokument mit diesem title, wird es eine neue Fassung davon: Das PDF wird ausgetauscht, seine " +
+      "Notizen bleiben an ihrer Stelle auf den Seiten. Für Dokumente, die der Mac aus LaTeX setzt, statt dessen die " +
+      "Quelle mit notizbuch_projekt_datei_schreiben ändern.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projekt: { type: "string", description: "Notizbuch-Ordner des Projekts (siehe notizbuch_projekte)" },
+        title: { type: "string", description: "Name des Dokuments; bei Markdown sonst die erste Überschrift" },
+        markdown: { type: "string" },
+        pdf_url: { type: "string" },
+        pdf_base64: { type: "string" },
+      },
+      required: ["projekt"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "notizbuch_projekt_datei_lesen",
+    title: "Datei aus einem Projekt-Ordner lesen",
+    description:
+      "Liest eine Textdatei aus dem Mac-Ordner eines Projekts (.tex, .md, .bib, CLAUDE.md, …), so wie der Mac sie zuletzt " +
+      "gemeldet hat. Ohne pfad: die Liste der Textdateien.",
+    inputSchema: {
+      type: "object",
+      properties: { projekt: { type: "string" }, pfad: { type: "string", description: "relativ im Mac-Ordner, etwa antrag.tex" } },
+      required: ["projekt"],
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "notizbuch_projekt_datei_schreiben",
+    title: "Datei in einen Projekt-Ordner schreiben",
+    description:
+      "Schreibt eine Textdatei (ganzer neuer Inhalt) in den Mac-Ordner eines Projekts: Endung .tex .bib .md .txt .sty .cls " +
+      ".bst .csv, nie notizbuch.json. Der Mac legt sie ab, sobald er wach ist (meist binnen Sekunden), mit einem git-Commit " +
+      "(rückgängig machbar); eine .tex setzt er neu ins Notizbuch, Mathias' Notizen wandern mit. Vorher mit " +
+      "notizbuch_projekt_datei_lesen den aktuellen Stand holen. Ob es geklappt hat: notizbuch_projekte.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projekt: { type: "string" },
+        pfad: { type: "string", description: "relativ im Mac-Ordner, etwa kapitel/2.tex" },
+        inhalt: { type: "string", description: "der ganze neue Inhalt der Datei (UTF-8)" },
+        nachricht: { type: "string", description: "kurz, was sich ändert (für den git-Commit)" },
+      },
+      required: ["projekt", "pfad", "inhalt"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 /// Der Listen-Schlüssel (Listen-Seite /l/<Schlüssel>/): HMAC-SHA256(SECRET, "listen[:LISTEN_VERSION]"), 32 Zeichen.
@@ -315,6 +385,35 @@ const outName = (name) => {
   return `/api/outbox/claude/${encodeURIComponent(name)}`;
 };
 
+async function pdfBytes(a) {
+  let bytes;
+  if (typeof a.pdf_base64 === "string" && a.pdf_base64.trim()) {
+    const clean = a.pdf_base64.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+    try {
+      bytes = fromB64(clean.replace(/-/g, "+").replace(/_/g, "/"));
+    } catch {
+      throw new Error("pdf_base64 ist kein gültiges base64");
+    }
+  } else if (typeof a.pdf_url === "string" && a.pdf_url.trim()) {
+    let u;
+    try {
+      u = new URL(a.pdf_url.trim());
+    } catch {
+      throw new Error("pdf_url ist keine gültige Adresse");
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("pdf_url muss mit https:// beginnen");
+    const res = await fetch(u, { redirect: "follow" });
+    if (!res.ok) throw new Error(`pdf_url antwortet mit ${res.status}`);
+    if (Number(res.headers.get("content-length")) > MAX_PDF_BYTES) throw new Error("PDF zu groß (höchstens 30 MB)");
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } else {
+    throw new Error("pdf_url oder pdf_base64 angeben");
+  }
+  if (bytes.byteLength > MAX_PDF_BYTES) throw new Error("PDF zu groß (höchstens 30 MB)");
+  if (String.fromCharCode(...bytes.subarray(0, 5)) !== "%PDF-") throw new Error("Das ist kein PDF");
+  return bytes;
+}
+
 async function callTool(name, a, { env, store, origin }) {
   switch (name) {
     case "notizbuch_markdown_senden": {
@@ -324,31 +423,7 @@ async function callTool(name, a, { env, store, origin }) {
       return text(`Im Notizbuch angekommen: „${data.title}“. Mathias sieht es in etwa 20 Sekunden (Ordner „temp“).`);
     }
     case "notizbuch_pdf_senden": {
-      let bytes;
-      if (typeof a.pdf_base64 === "string" && a.pdf_base64.trim()) {
-        const clean = a.pdf_base64.replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
-        try {
-          bytes = fromB64(clean.replace(/-/g, "+").replace(/_/g, "/"));
-        } catch {
-          throw new Error("pdf_base64 ist kein gültiges base64");
-        }
-      } else if (typeof a.pdf_url === "string" && a.pdf_url.trim()) {
-        let u;
-        try {
-          u = new URL(a.pdf_url.trim());
-        } catch {
-          throw new Error("pdf_url ist keine gültige Adresse");
-        }
-        if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("pdf_url muss mit https:// beginnen");
-        const res = await fetch(u, { redirect: "follow" });
-        if (!res.ok) throw new Error(`pdf_url antwortet mit ${res.status}`);
-        if (Number(res.headers.get("content-length")) > MAX_PDF_BYTES) throw new Error("PDF zu groß (höchstens 30 MB)");
-        bytes = new Uint8Array(await res.arrayBuffer());
-      } else {
-        throw new Error("pdf_url oder pdf_base64 angeben");
-      }
-      if (bytes.byteLength > MAX_PDF_BYTES) throw new Error("PDF zu groß (höchstens 30 MB)");
-      if (String.fromCharCode(...bytes.subarray(0, 5)) !== "%PDF-") throw new Error("Das ist kein PDF");
+      const bytes = await pdfBytes(a);
       const q = new URLSearchParams({ title: str(a.title, "title").trim() });
       const { data } = await api(store, "POST", `/api/inbox?${q}`, bytes, "application/pdf");
       return text(`Im Notizbuch angekommen: „${data.title}“ (${Math.round(bytes.byteLength / 1024)} KB). Mathias sieht es in etwa 20 Sekunden.`);
@@ -416,6 +491,51 @@ async function callTool(name, a, { env, store, origin }) {
         liste: data.title, offen: open, erledigt: done, ...(coming.length ? { wird_eingetragen: coming } : {}),
         gelesen: data.read ? new Date(data.read * 1000).toISOString() : null,
       });
+    }
+    case "notizbuch_projekte": {
+      const { data } = await api(store, "GET", "/api/projekte");
+      const { data: lib } = await api(store, "GET", "/api/library");
+      const want = typeof a.projekt === "string" && a.projekt.trim() ? a.projekt.trim().toLocaleLowerCase("de") : null;
+      const list = data.projekte.filter((p) => !want || p.k === want || String(p.name).toLocaleLowerCase("de") === want);
+      if (!list.length) return text(want ? "Dieses Projekt gibt es nicht. Ohne projekt aufrufen für die Liste." : "Noch keine Projekt-Ordner (meldet der Mac).");
+      return text(list.map((p) => {
+        const latex = new Map(p.latex.map((x) => [x.doc, x.datei]));
+        const docs = lib.docs.filter((d) => !d.deleted && String(d.folder || "").trim().toLocaleLowerCase("de") === p.k)
+          .map((d) => ({ titel: d.title, seiten: d.pageCount, ...(latex.has(String(d.id).toUpperCase()) ? { aus_latex: latex.get(String(d.id).toUpperCase()) } : {}),
+            ...(d.neu ? { neue_fassung_wartet: true } : {}) }));
+        const ops = data.ops.filter((o) => o.k === p.k).map((o) => ({ pfad: o.pfad, status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
+          zeit: new Date(o.created * 1000).toISOString() }));
+        return { projekt: p.ordner, mac_ordner: p.name, dokumente: docs, dateien: p.dateien.map((f) => f.pfad), ...(ops.length ? { lieferungen: ops } : {}),
+          gemeldet: new Date(p.updated * 1000).toISOString() };
+      }));
+    }
+    case "notizbuch_projekt_ablegen": {
+      const projekt = encodeURIComponent(str(a.projekt, "projekt").trim());
+      const title = typeof a.title === "string" ? a.title.trim() : "";
+      let data;
+      if (typeof a.markdown === "string" && a.markdown.trim()) {
+        const q = new URLSearchParams({ type: "md", ...(title ? { title } : {}) });
+        ({ data } = await api(store, "POST", `/api/projekte/${projekt}/ablegen?${q}`, a.markdown, "text/markdown; charset=utf-8"));
+      } else {
+        const bytes = await pdfBytes(a);
+        const q = new URLSearchParams({ title: str(title, "title") });
+        ({ data } = await api(store, "POST", `/api/projekte/${projekt}/ablegen?${q}`, bytes, "application/pdf"));
+      }
+      return text(data.fassung === "neu"
+        ? `Neue Fassung von „${data.title}“ im Ordner „${data.ordner}“. Sobald ein Gerät mit dem Notizbuch online ist, ersetzt sie die alte; Mathias' Notizen bleiben an ihrer Stelle.`
+        : `Im Ordner „${data.ordner}“ angekommen: „${data.title}“. Mathias sieht es in etwa 20 Sekunden.`);
+    }
+    case "notizbuch_projekt_datei_lesen": {
+      const q = typeof a.pfad === "string" && a.pfad.trim() ? `?${new URLSearchParams({ pfad: a.pfad.trim() })}` : "";
+      const { data } = await api(store, "GET", `/api/projekte/${encodeURIComponent(str(a.projekt, "projekt").trim())}/dateien${q}`);
+      if (!q) return text(data);
+      return text(`${data.pfad} (Stand ${new Date(data.modified * 1000).toISOString()}):\n\n${data.text}`);
+    }
+    case "notizbuch_projekt_datei_schreiben": {
+      const { data } = await api(store, "POST", `/api/projekte/${encodeURIComponent(str(a.projekt, "projekt").trim())}/ops`,
+        JSON.stringify({ pfad: a.pfad, inhalt: a.inhalt, nachricht: a.nachricht }), "application/json; charset=utf-8");
+      return text(`${data.pfad} geht an den Mac-Ordner von „${data.ordner}“ (meist binnen Sekunden; schläft der Mac, sobald er wach ist). ` +
+        "Ob es geklappt hat, zeigt notizbuch_projekte.");
     }
     case "notizbuch_lernstand": {
       const { data } = await api(store, "GET", "/api/lernen");
