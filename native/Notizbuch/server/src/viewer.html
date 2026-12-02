@@ -116,12 +116,11 @@ body.lassoing .page canvas.ink { cursor:crosshair; }
    Tippen blass in Schreibschrift auf der Seite. Am Telefon gibt es das Werkzeug nicht (die Leiste ist dort voll) */
 body.texting .page canvas.ink { cursor:text; }
 body.phone #tools #text { display:none; }
-#text-box { position:fixed; z-index:7; display:none; width:min(360px, calc(100vw - 16px)); }
+#text-box { position:fixed; z-index:7; display:none; }
 #text-box.show { display:block; }
-#text-input { display:block; width:100%; resize:none; overflow:hidden; font:14px/1.35 var(--f); color:var(--text);
-  background:var(--bar); border:1.5px solid #2f6b4f; border-radius:8px; padding:5px 8px; outline:none;
-  box-shadow:0 2px 10px rgba(0,0,0,.12); }
-#text-hint { margin-top:3px; font:11px var(--f); color:var(--muted); background:var(--glass); border-radius:6px;
+#text-input { display:block; resize:none; overflow:hidden; font-family:var(--f); margin:0; padding:0 2px;
+  background:rgba(255,255,255,.7); border:1px dashed rgba(47,107,79,.7); border-radius:3px; outline:none; }
+#text-hint { position:absolute; left:0; top:100%; margin-top:3px; white-space:nowrap; font:11px var(--f); color:var(--muted); background:var(--glass); border-radius:6px;
   padding:1px 6px; width:fit-content; }
 #tools #export[aria-disabled="true"] { opacity:.45; cursor:progress; }
 /* Sichern geht, solange die Ansicht verbunden ist: Dann zeigt sie den neuesten Stand. Ohne Verbindung und nach dem
@@ -236,7 +235,7 @@ let editing = false;      // nur am Telefon: false = „Nur sehen“
 const fingerDraws = () => PHONE && editing;
 document.body.classList.toggle("phone", PHONE);
 let sel = null;    // Lasso-Auswahl {ids: Set, bbox}
-let txt = null;    // Text, der gerade getippt wird {x, baseline, page, seed, wires, box} (siehe Text)
+let txt = null;    // Text, der gerade getippt wird {x, baseline, page, seed} (siehe Text)
 let drag = null;   // {ids, dx, dy} während des Verschiebens
 let clip = null;   // kopierte Striche (wire-Objekte)
 let pasteShift = 0;
@@ -523,11 +522,6 @@ function drawInk(i) {
     if (d) { ctx.save(); ctx.translate(d.dx * s, d.dy * s); drawWire(ctx, st.wire, s, f.y); ctx.restore(); }
     else drawWire(ctx, st.wire, s, f.y);
   }
-  // Der Text, der gerade getippt wird: schon in Schreibschrift, blasser, bis Enter ihn setzt
-  if (txt && txt.box && txt.box[3] >= f.y && txt.box[1] <= f.y + f.h) {
-    // Halb so kräftig (zur Seite hin aufgehellt statt durchsichtig: sonst wären die Stöße der Abschnitte fleckig)
-    for (const w of txt.wires) drawWire(ctx, { ...w, c: [...w.c.slice(0, 3).map(v => (v + 1) / 2), 1] }, s, f.y);
-  }
 }
 function redrawRange(y0, y1) {
   frames.forEach((f, i) => { if (y1 >= f.y && y0 <= f.y + f.h) drawInk(i); });
@@ -670,8 +664,9 @@ document.getElementById("sel-bar").onclick = (e) => {
   else if (act === "delete") deleteSel();
 };
 // ---------- Text: getippt, in Schreibschrift als Tinte ----------
-// Ein Klick auf die Seite öffnet ein Eingabefeld. Was man tippt, erscheint gleich blass in einer einstrichigen
-// Schreibschrift (dieselbe wie bei den Listen, schrift.mjs des Helfers), Enter setzt es als gewöhnliche Striche: Sie
+// Ein Klick auf die Seite öffnet dort ein Eingabefeld. Beim Tippen stehen nur gedruckte Buchstaben da (ohne
+// Verzögerung); Enter setzt den Text in einer einstrichigen Schreibschrift (dieselbe wie bei den Listen, schrift.mjs
+// des Helfers) als gewöhnliche Striche: Sie
 // kommen wie jeder Strich aus dem Browser in der App an und lassen sich dort radieren, mit dem Lasso verschieben und
 // exportieren. Rückgängig nimmt den ganzen Text auf einmal zurück. Farbe wie gewählt, die Dicken stehen für die Größe.
 // Größe wie er sie wollte (2.12.): ausgedruckt etwa 12 pt auf Notizbuchseiten (A4), 10 pt auf PDFs; die fünf Dicken
@@ -769,64 +764,64 @@ async function openText(x, y, page) {
   let baseline = y + size * 0.15;
   if (!pdf) baseline = f.y + Math.max(1, Math.round((baseline - f.y) / GRID)) * GRID;
   baseline = Math.min(baseline, f.y + f.h - 4);
-  txt = { x: r2(Math.max(4, Math.min(x, W - 3 * GRID))), baseline: r2(baseline), page, seed: (Math.random() * 4294967295) >>> 0, wires: [], box: null };
+  txt = { x: r2(Math.max(4, Math.min(x, W - 3 * GRID))), baseline: r2(baseline), page, seed: (Math.random() * 4294967295) >>> 0 };
   textInput.value = "";
   textBox.classList.add("show");
   placeText();
   textInput.focus({ preventScroll: true });
   setTimeout(() => { if (txt) textInput.focus({ preventScroll: true }); }, 0);
-  try { await loadSchrift(); } catch { toast("Die Schrift lädt gerade nicht. Bitte gleich noch einmal.", 3000); }
   textChanged();
+  loadSchrift().catch(() => {}); // im Hintergrund, gebraucht erst beim Setzen
 }
-/// Baut die Striche des Texts neu (bei jedem Tastendruck, bei anderer Farbe oder Größe) und zeigt sie blass
+/// Die Striche des getippten Texts (erst beim Setzen gebraucht: Beim Tippen stehen nur gedruckte Buchstaben da, damit
+/// nichts verzögert, Wunsch 2.12.)
+function buildTextWires() {
+  if (!txt || !font) return [];
+  const size = textSize(), pen = textPen(size), gap = lineGap(size), c = [...COLORS[color], 1], wires = [];
+  const lines = wrapText(textInput.value, size, Math.max(3 * GRID, W - txt.x - GRID));
+  lines.forEach((line, i) => wires.push(...textLine(line, txt.x, txt.baseline + i * gap, size, pen, c, txt.seed + i * 7919)));
+  return wires;
+}
+/// Beim Tippen (und bei anderer Farbe oder Größe): nur das Eingabefeld anpassen, die Seite bleibt, wie sie ist
 function textChanged() {
   if (!txt) return;
   if (texting) setTimeout(() => { if (txt && document.activeElement !== textInput) textInput.focus({ preventScroll: true }); }, 0);
-  textInput.style.height = "auto"; textInput.style.height = textInput.scrollHeight + 3 + "px";
-  const old = txt.box;
-  txt.wires = []; txt.box = null;
-  if (font) {
-    const size = textSize(), pen = textPen(size), gap = lineGap(size), c = [...COLORS[color], 1];
-    const lines = wrapText(textInput.value, size, Math.max(3 * GRID, W - txt.x - GRID));
-    lines.forEach((line, i) => txt.wires.push(...textLine(line, txt.x, txt.baseline + i * gap, size, pen, c, txt.seed + i * 7919)));
-    for (const w of txt.wires) for (const q of w.p) {
-      const b = txt.box || (txt.box = [Infinity, Infinity, -Infinity, -Infinity]);
-      b[0] = Math.min(b[0], q[0] - pen); b[1] = Math.min(b[1], q[1] - pen); b[2] = Math.max(b[2], q[0] + pen); b[3] = Math.max(b[3], q[1] + pen);
-    }
-  }
-  const y0 = Math.min(old ? old[1] : Infinity, txt.box ? txt.box[1] : Infinity, txt.baseline - textSize());
-  const y1 = Math.max(old ? old[3] : -Infinity, txt.box ? txt.box[3] : -Infinity, txt.baseline);
-  redrawRange(y0, y1);
+  const c = COLORS[color];
+  textInput.style.color = `rgb(${c.map(v => Math.round(v * 255)).join(",")})`;
   placeText();
 }
-/// Das Eingabefeld steht unter dem Text (unter der letzten Zeile), links bündig mit ihm
+/// Das Eingabefeld liegt genau dort, wo der Text hinkommt: gedruckte Buchstaben in derselben Größe auf derselben
+/// Grundlinie, so breit wie der Platz bis zum Rand (dort bricht auch die Schreibschrift um)
 function placeText() {
   if (!txt) { textBox.classList.remove("show"); return; }
-  const bottom = Math.max(txt.baseline + textSize() * 0.35, txt.box ? txt.box[3] : 0);
-  const [l, t] = toClient(txt.x, bottom);
-  const w = textBox.offsetWidth || 360;
-  textBox.style.left = Math.max(8, Math.min(l - 8, innerWidth - w - 8)) + "px";
-  textBox.style.top = Math.min(t + 6, innerHeight - 70) + "px";
+  const z = scale, size = textSize(), f = size * z, lh = lineGap(size) * z;
+  const [l, base] = toClient(txt.x, txt.baseline);
+  textInput.style.fontSize = f + "px";
+  textInput.style.lineHeight = lh + "px";
+  textInput.style.width = Math.max(3 * GRID, W - txt.x - GRID) * z + 4 + "px";
+  textInput.style.height = "auto"; textInput.style.height = Math.max(lh, textInput.scrollHeight) + "px";
+  textBox.style.left = l - 2 + "px";
+  textBox.style.top = base - (lh / 2 + 0.35 * f) - 1 + "px";
 }
 addEventListener("scroll", () => { if (txt) placeText(); }, { passive: true });
 addEventListener("resize", () => { if (txt) placeText(); });
 function closeText() {
-  const box = txt?.box;
   txt = null;
   textBox.classList.remove("show");
   textInput.value = "";
   if (document.activeElement === textInput) textInput.blur();
-  if (box) redrawRange(box[1], box[3]);
 }
-/// Setzt den Text als Striche (ein Schritt fürs Rückgängig). Ohne Verbindung bleibt das Feld offen
+/// Setzt den Text als Schreibschrift-Striche (ein Schritt fürs Rückgängig). Ohne Verbindung bleibt das Feld offen
 async function commitText() {
   if (!txt) return;
-  if (!txt.wires.length) return closeText();
+  if (!textInput.value.trim()) return closeText();
   if (!ws || ws.readyState !== 1) { toast("Nicht verbunden: Der Text wird gesetzt, sobald die Verbindung wieder da ist (Enter).", 3000); return; }
-  const wires = txt.wires;
+  if (!font) {
+    try { await loadSchrift(); } catch { toast("Die Schrift lädt gerade nicht. Bitte gleich noch einmal Enter.", 3000); return; }
+  }
+  const wires = buildTextWires();
   closeText();
-  await replaceStrokes([], wires);
-  ensurePages();
+  if (wires.length) { await replaceStrokes([], wires); ensurePages(); }
 }
 textInput.addEventListener("input", textChanged);
 textInput.addEventListener("keydown", (e) => {

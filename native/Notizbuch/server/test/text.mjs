@@ -83,10 +83,14 @@ await page.waitForTimeout(300);
 ok(await page.evaluate(() => !document.getElementById("eraser").classList.contains("on") && !document.getElementById("lasso").classList.contains("on")),
   "e, l, p im Text schalten keine Werkzeuge um");
 ok((await serverStrokes(doc)).size === 0, "vor Enter ist nichts gesendet");
-const preview = await page.evaluate(() => txt && { n: txt.wires.length, baseline: txt.baseline, x: txt.x });
-ok(preview && preview.n > 15, "Vorschau hat Striche", preview);
+const preview = await page.evaluate(async () => { await loadSchrift(); return txt && { n: buildTextWires().length, baseline: txt.baseline, x: txt.x, fs: parseFloat(textInput.style.fontSize), sc: scale }; });
+ok(preview && preview.n > 15, "Text ergibt Striche", preview);
+const tb = await page.locator("#text-input").boundingBox();
+ok(Math.abs(tb.x - (box.x + preview.x * sc)) < 4 && tb.y < box.y + (preview.baseline - GAP) * sc && tb.y + tb.height > box.y + (preview.baseline - GAP) * sc,
+  "Eingabefeld liegt an der Stelle des Texts (über der Grundlinie)", { tb, base: box.y + (preview.baseline - GAP) * sc });
 const size = await page.evaluate(() => textSize());
 ok(Math.abs(size - 12 * W / 595.28) < 0.01, "Notizbuch: Schrift 12 pt (gedruckt auf A4)", size);
+ok(Math.abs(preview.fs - size * preview.sc) < 0.05, "gedruckte Buchstaben beim Tippen in derselben Größe", preview);
 ok(preview && Math.abs(preview.baseline - (GAP + 5 * GRID)) < 0.01, "Grundlinie rastet auf der Karolinie ein", preview);
 if (SHOTS) await page.screenshot({ path: `${SHOTS}/text-vorschau.png` });
 
@@ -118,7 +122,7 @@ await click(200, GAP + 10 * GRID);
 await page.keyboard.type("Erste Zeile");
 await page.keyboard.press("Shift+Enter");
 await page.keyboard.type("zweite");
-const two = await page.evaluate(() => ({ n: txt.wires.length, b: txt.baseline }));
+const two = await page.evaluate(() => ({ n: buildTextWires().length, b: txt.baseline }));
 await page.keyboard.press("Enter");
 m = await settle(doc, two.n);
 const w2 = [...m.values()];
@@ -135,13 +139,13 @@ await page.waitForTimeout(500);
 ok((await serverStrokes(doc)).size === two.n && !(await page.locator("#text-box").isVisible()), "Esc verwirft den Text");
 await click(100, GAP + 20 * GRID);
 await page.keyboard.type("x");
-const nx = await page.evaluate(() => txt.wires.length);
+const nx = await page.evaluate(() => buildTextWires().length);
 await click(450, GAP + 15 * GRID);
 m = await settle(doc, two.n + nx);
-ok(m.size === two.n + nx && (await page.locator("#text-box").isVisible()), "Klick woanders setzt den offenen Text, neues Feld offen", { size: m.size, want: two.n + nx, nx, vis: await page.locator("#text-box").isVisible(), t: await page.evaluate(() => txt && txt.wires.length) });
+ok(m.size === two.n + nx && (await page.locator("#text-box").isVisible()), "Klick woanders setzt den offenen Text, neues Feld offen", { size: m.size, want: two.n + nx, nx, vis: await page.locator("#text-box").isVisible(), t: await page.evaluate(() => txt && buildTextWires().length) });
 // Werkzeug wechseln setzt ebenfalls (Lasso per Knopf)
 await page.keyboard.type("y");
-const ny = await page.evaluate(() => txt.wires.length);
+const ny = await page.evaluate(() => buildTextWires().length);
 await page.click("#lasso");
 m = await settle(doc, two.n + nx + ny);
 ok(m.size === two.n + nx + ny && !(await page.locator("#text-box").isVisible()), "Werkzeugwechsel setzt den offenen Text");
