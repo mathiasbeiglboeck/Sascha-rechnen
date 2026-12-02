@@ -37,7 +37,7 @@ struct LibraryView: View {
                     if currentFolder == nil {
                         ForEach(folders, id: \.self) { name in
                             FolderCard(name: name, count: store.documents.filter { $0.folder == name }.count,
-                                       isTemp: name == DocumentStore.tempFolder)
+                                       isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name))
                                 .onTapGesture { currentFolder = name }
                                 .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
                                 .contextMenu {
@@ -496,21 +496,39 @@ struct FolderCard: View {
     let name: String
     let count: Int
     var isTemp = false
+    /// Ein Projekt-Ordner (ein Ordner am Mac und ein eigener Claude, claude.ai-Projekt liefert hinein): eigene Farbe
+    var isProject = false
+
+    /// Projekt-Ordner: ein ruhiges Blau, passend zur Tinte; sonst das Papierbraun
+    private var paper: Color {
+        isProject ? Color(red: 0.84, green: 0.89, blue: 0.96) : Color(red: 0.89, green: 0.87, blue: 0.80)
+    }
+    private var ink: Color {
+        isProject ? Color(red: 0.13, green: 0.36, blue: 0.66) : Color(red: 0.55, green: 0.52, blue: 0.44)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6).fill(Color(red: 0.89, green: 0.87, blue: 0.80))
+                RoundedRectangle(cornerRadius: 6).fill(paper)
                 Image(systemName: isTemp ? "clock.arrow.circlepath" : "folder.fill")
                     .font(.system(size: 54))
-                    .foregroundStyle(Color(red: 0.55, green: 0.52, blue: 0.44))
+                    .foregroundStyle(ink)
+                if isProject {
+                    // Das Zeichen des Projekts: ein Claude am Mac gehört dazu
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .offset(y: 4)
+                }
             }
             .aspectRatio(210 / 297, contentMode: .fit)
             .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
 
             Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
-            Text((count == 1 ? "1 Dokument" : "\(count) Dokumente") + (isTemp ? " · löscht nach 2 Wochen" : ""))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text((isProject ? "Projekt · " : "") + (count == 1 ? "1 Dokument" : "\(count) Dokumente")
+                 + (isTemp ? " · löscht nach 2 Wochen" : ""))
+                .font(.caption).foregroundStyle(isProject ? ink : .secondary).lineLimit(1)
         }
         .contentShape(Rectangle())
     }

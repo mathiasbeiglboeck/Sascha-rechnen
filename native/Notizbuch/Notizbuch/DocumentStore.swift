@@ -43,6 +43,28 @@ final class DocumentStore: ObservableObject {
     /// Zählt Schreibvorgänge der Zeichnung je Dokument (für Vorschaubilder; `modified` ändert sich
     /// bei übernommenen fremden Strichen nicht)
     @Published private(set) var inkVersions: [UUID: Int] = [:]
+    /// Projekt-Ordner (meldet der Helfer am Mac über den Server): Ordner im Notizbuch, klein geschrieben → Name des
+    /// Ordners am Mac. Die Bibliothek zeigt sie in eigener Farbe; gemerkt für den Start ohne Netz
+    @Published private(set) var projectFolders: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: "projectFolders") as? [String: String]) ?? [:]
+
+    func setProjectFolders(_ list: [ProjectFolder]) {
+        var map: [String: String] = [:]
+        for p in list { map[Self.folderKey(p.ordner)] = p.name ?? p.ordner }
+        guard map != projectFolders else { return }
+        projectFolders = map
+        UserDefaults.standard.set(map, forKey: "projectFolders")
+    }
+
+    /// Wie der Helfer und der Server Ordner vergleichen: ohne Leerraum am Rand, Groß/klein egal
+    static func folderKey(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(with: Locale(identifier: "de"))
+    }
+
+    func isProject(_ folder: String?) -> Bool {
+        guard let folder else { return false }
+        return projectFolders[Self.folderKey(folder)] != nil
+    }
     let root: URL
     private let fm = FileManager.default
     /// Schreibt Zeichnungen und den Sync-Stand im Hintergrund, der Reihe nach
