@@ -1114,7 +1114,7 @@ final class SyncEngine: ObservableObject {
             /// Die Seiten um die Frage (AskContext); ohne sie fehlen beide
             var span: [Int]?
             var pages: [Int]?
-            /// "write": „Claude schreiben lassen“
+            /// "write": „Claude schreiben lassen“ bzw. im LaTeX-Modus CLD; "suggest": CLC, CLC+ (Vorschlag im LaTeX)
             var mode: String?
         }
         let meta = Meta(anchor: ask.anchor, pv: ask.pv, effort: ask.effort, created: ask.created, from: ask.from ?? "",

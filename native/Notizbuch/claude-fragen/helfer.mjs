@@ -1028,7 +1028,17 @@ Quellen in diesem Ordner mit Edit bzw. Write. Der Helfer setzt das Dokument dana
 der App aus; meldet LaTeX einen Fehler, bekommst du ihn in diesem Chat und behebst ihn. Ändere nur, worum er bittet, \
 im Stil des Dokuments, und lass die Präambel in Ruhe, wenn es nicht nötig ist.
 - oder eine Frage (etwa „stimmt das?“, „was sagt der alte Antrag dazu?“): Dann antwortest du nur und änderst nichts.
-Im Zweifel: Ein Imperativ ist ein Auftrag, ein Fragezeichen eine Frage.
+Im Zweifel: Ein Imperativ ist ein Auftrag, ein Fragezeichen eine Frage. Hat er im Menü ausdrücklich gewählt, steht das \
+in der Nachricht: CLD (direkt ändern) oder CLC/CLC+ (nur einen Vorschlag schreiben, siehe unten).
+
+Vorschläge (CLC, CLC+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
+Quelle, direkt nach dem Absatz (bzw. der Umgebung) der markierten Stelle, als \\nbVorschlag{…} – im Stil des \
+Dokuments, als fertiger Ersatztext für die markierte Stelle, keine Erklärung darin. \\nbVorschlag setzt den Text grün \
+ab. Fehlt die Definition im Dokument, ergänze sie einmal in der Präambel (das ist die eine erlaubte Änderung dort):
+  \\usepackage{xcolor} (nur falls weder xcolor noch color geladen ist)
+  \\providecommand{\\nbVorschlag}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Vorschlag:} #1}\\par\\smallskip}
+Schreibt er später zu einem grünen Vorschlag etwa „übernehmen“ (meist mit CLD), ersetzt du den ursprünglichen Text \
+durch den Vorschlag und entfernst den \\nbVorschlag-Block; „weg“ oder „verwerfen“ entfernt nur den Block.
 
 So gehst du vor:
 - Sieh dir zuerst mit Read das Bild der Nachricht an, dann die Stelle in der Quelle (die Nachricht zur Frage nennt \
@@ -1074,7 +1084,13 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
     spot ? `- Unter der markierten Stelle liegt ${spot.file}, Zeile${spot.from === spot.to ? ` ${spot.from}` : `n ${spot.from} bis ${spot.to}`}.`
       : "- Die Stelle ließ sich keiner Quellzeile zuordnen; finde sie über den Text im Bild.",
   ];
-  if (job.mode === "write") lines.push("Er hat „LaTeX ändern lassen“ (CL) gewählt: Es ist ein Auftrag, ändere die Quelle.");
+  const suggest = job.mode === "suggest";
+  if (job.mode === "write") lines.push("Er hat CLD („LaTeX direkt ändern“) gewählt: Es ist ein Auftrag, ändere die Quelle.");
+  if (suggest) {
+    lines.push(`Er hat ${job.effort === "thorough" ? "CLC+" : "CLC"} („Vorschlag schreiben“) gewählt: Ändere den bestehenden ` +
+      "Text nicht, sondern schreib deinen Ersetzungsvorschlag als \\nbVorschlag{…} direkt unter den Absatz der markierten " +
+      "Stelle (siehe Systemhinweis). In der Antwort ein Satz, wo der Vorschlag steht.");
+  }
   lines.push("", job.effort === "thorough" ? "Arbeite gründlich." : "Arbeite zügig.");
   const tools = ["Read", "Edit", "Write", "Glob", "Grep", ...(config.web !== false ? ["WebSearch"] : [])].join(",");
   const runOnce = async (text) => {
@@ -1111,10 +1127,10 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   if (LX.projectStamp(project) === before) return { ...result, latex: true };
   // Geändert: gleich neu setzen; bei einem LaTeX-Fehler bekommt Claude ihn zurück (höchstens zweimal)
   // Das Dokument des Auftrags: danach der Auftrag selbst und Korrekturen an umgeschriebenen Stellen weg (aufgehoben in
-  // .notizbuch/<Name>/geloescht/), nur einmal, im ersten gelungenen Lauf
-  let cleaned = false, erased = 0;
+  // .notizbuch/<Name>/geloescht/), nur einmal, im ersten gelungenen Lauf. Bei einem Vorschlag (CLC) bleibt alles stehen
+  let cleaned = suggest, erased = 0;
   for (let round = 0; ; round++) {
-    const built = await LX.buildProject(project, "Auftrag",
+    const built = await LX.buildProject(project, suggest ? "Vorschlag" : "Auftrag",
       cleaned ? {} : { file, erase: job.anchor, dropChanged: true });
     const mine = built.find((b) => b.file === file);
     if (mine && mine.ok) { cleaned = true; erased += mine.erased || 0; }
@@ -1129,9 +1145,10 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
       bad.map((b) => `${b.file}:\n${String(b.error || "").slice(0, 3000)}`).join("\n\n"));
     if (!fix.ok) break;
   }
-  const hash = await LX.commit(project, `Auftrag vom iPad (${job.doc.title || file}): ${text.split("\n")[0].slice(0, 120)}`)
-    .catch(() => null);
-  log(job.id, `LaTeX-Auftrag umgesetzt in ${project.name}${hash ? ` (git ${hash})` : ""}, ${erased} Striche weggeräumt`);
+  const hash = await LX.commit(project, `${suggest ? "Vorschlag" : "Auftrag"} vom iPad (${job.doc.title || file}): ` +
+    text.split("\n")[0].slice(0, 120)).catch(() => null);
+  log(job.id, suggest ? `LaTeX-Vorschlag geschrieben in ${project.name}${hash ? ` (git ${hash})` : ""}`
+    : `LaTeX-Auftrag umgesetzt in ${project.name}${hash ? ` (git ${hash})` : ""}, ${erased} Striche weggeräumt`);
   return { ...result, text, latex: true };
 }
 

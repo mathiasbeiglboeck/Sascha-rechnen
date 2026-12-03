@@ -2505,9 +2505,10 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// „Claude fragen“ und „Claude gründlich fragen“ vorn im Menü einer Lasso-Auswahl, dazu „Claude schreiben lassen“
     /// (schnell und gründlich): Die markierte Schrift ist dann ein Auftrag, Claude schreibt ins Dokument. Die Liste einer
     /// Auswahl zeigt sie als Kürzel (C?, C?+, CS, CS+; Wunsch 27.11.), Bedienungshilfen und UIKits Menü den Titel.
-    /// „LaTeX ändern lassen“ (CL, CL+; Wunsch 30.11.): Auftrag, die LaTeX-Quelle zu ändern; nur in Dokumenten, die der
-    /// Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+ nicht: Claude schreibt dort nicht ins Dokument). Für Server
-    /// und Helfer ist beides ein Auftrag („write“), in einem LaTeX-Dokument ändert der Helfer dann die Quelle
+    /// Im LaTeX-Modus (Wunsch 3.12., vorher CL, CL+): CLD ändert die LaTeX-Quelle direkt und räumt den Kommentar weg
+    /// („write“), CLC und CLC+ (gründlich) lassen Text und Kommentar stehen und schreiben einen grünen Ersetzungsvorschlag
+    /// unter die Stelle („suggest“). Nur in Dokumenten, die der Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+
+    /// nicht: Claude schreibt dort nicht ins Dokument)
     private func askMenuItems(_ context: SelectionMenuContext) -> [UIMenuElement] {
         askEntries().map { entry in
             UIAction(title: entry.title, image: UIImage(systemName: entry.symbol),
@@ -2526,8 +2527,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
             ("thorough", nil, "Claude gründlich fragen", "C?+", "text.bubble", true),
             ("quick", "write", "Claude schreiben lassen", "CS", "pencil.line", !latex),
             ("thorough", "write", "Claude gründlich schreiben lassen", "CS+", "square.and.pencil", !latex),
-            ("quick", "write", "LaTeX ändern lassen", "CL", "doc.text", latex),
-            ("thorough", "write", "LaTeX gründlich ändern lassen", "CL+", "doc.richtext", latex),
+            ("quick", "write", "LaTeX direkt ändern lassen", "CLD", "doc.text", latex),
+            ("quick", "suggest", "LaTeX-Vorschlag schreiben lassen", "CLC", "text.badge.plus", latex),
+            ("thorough", "suggest", "LaTeX-Vorschlag gründlich schreiben lassen", "CLC+", "doc.richtext", latex),
         ]
     }
 
@@ -2761,7 +2763,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
                 }
                 // Die Markierung gleich; hinauf geht die Frage, sobald die Seiten um sie fertig sind
                 asks.add(id, ask, preparing: true)
-                let what = mode == "write" ? "Auftrag" : "Frage"
+                let what = mode == "write" ? "Auftrag" : mode == "suggest" ? "Bitte um Vorschlag" : "Frage"
                 flash(effort == "thorough" ? "\(what) an Claude geschickt (gründlich)" : "\(what) an Claude geschickt", 2)
             } catch {
                 flash("Frage konnte nicht vorbereitet werden: \(error.localizedDescription)", 3)

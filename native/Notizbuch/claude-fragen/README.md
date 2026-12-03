@@ -196,6 +196,11 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
   WebSearch; keine Shell). Er entscheidet selbst, ob die Nachricht ein Auftrag oder eine Frage ist, liest CLAUDE.md
   (gemeinsames Gedächtnis mit den Threads) und schreibt Aufträge in AUFTRAEGE.md. Danach setzt der Helfer sofort neu,
   gibt LaTeX-Fehler bis zu zweimal an Claude zurück und sichert den Stand mit git (legt das Archiv beim ersten Mal an).
+- Im Lasso-Menü eines solchen Dokuments (die App erkennt es an den Sprungmarken `nbTeX`/`nbS<n>` im PDF): **CLD**
+  (mode `write`) ändert die Quelle direkt, danach räumt der Helfer den Kommentar und Korrekturen an umgeschriebenen
+  Zeilen weg; **CLC**/**CLC+** (mode `suggest`, schnell/gründlich) lassen Text und Kommentar stehen, Claude schreibt
+  einen grünen Ersetzungsvorschlag `\nbVorschlag{…}` unter den Absatz (Definition ergänzt Claude einmal in der
+  Präambel); „übernehmen“ + CLD ersetzt den Text durch den Vorschlag. CS, CS+ sind dort ausgegraut.
 - Zustand je Dokument in `<Projekt>/.notizbuch/<Name>/` (zustand.json, stand/, bau/, a4/, fehler.txt beim letzten Fehler).
 - Einstellungen in config.json des Helfers, alle wahlweise: `"latex": {"an": false}` schaltet ab, `"wurzeln"`, `"texbin"`
   (Vorgabe /Library/TeX/texbin), `"sekunden"`, `"ruhe"`.
