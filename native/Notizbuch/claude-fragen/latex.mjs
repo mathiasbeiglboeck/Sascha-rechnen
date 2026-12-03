@@ -40,11 +40,16 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
 \def\nb@m#1#2{\put(0,-#1){\nb@dest{nbS#2}\multiput(10,0)(7,0){6}{\rule{4.5pt}{0.9pt}}\put(10,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}%
   \multiput(\strip@pt\dimexpr\paperwidth-50pt\relax,0)(7,0){6}{\rule{4.5pt}{0.9pt}}%
   \put(\strip@pt\dimexpr\paperwidth-50pt\relax,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}}}
+\def\nb@standzeile{\put(\strip@pt\dimexpr\paperwidth-24pt\relax,-14){\makebox(0,0)[r]{\normalfont\fontsize{7}{8}\selectfont
+  \ifdefined\textcolor\textcolor[gray]{0.5}{\nb@stand}\else\nb@stand\fi}}}
 \nb@hook{%
   \ifdefined\nbMarken\InputIfFileExists{\nbMarken}{}{}\fi
   \@ifundefined{nb@allemarken}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \nb@allemarken\fi}\fi}%
   % Kennzeichen „vom Helfer aus LaTeX gesetzt“: Die App bietet dann im Lasso-Menü CL, CL+ an
   \ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \put(0,0){\nb@dest{nbTeX}}\fi}\fi
+  % Graue Zeile oben rechts: wann gesetzt, wann die Quelle zuletzt gespeichert wurde (stand.tex vom Helfer)
+  \ifdefined\nbStand\InputIfFileExists{\nbStand}{}{}\fi
+  \@ifundefined{nb@stand}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \nb@standzeile\fi}\fi}%
   \@ifundefined{nb@hoehe}{\gdef\nb@hoehe{14450pt}}{}%
   \global\paperheight=\nb@hoehe\relax
   \@ifundefined{pdfpageheight}{}{\global\pdfpageheight=\paperheight}%
@@ -486,6 +491,36 @@ export function marksTeX(starts) {
   return `\\makeatletter\\gdef\\nb@allemarken{${starts.map((s) => `\\nb@m{${s.y.toFixed(2)}}{${s.page}}`).join("")}}\\makeatother\n`;
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Die graue Zeile oben auf der langen Seite (Englisch, auch für Koautoren): „Built 3 Dec 14:05 · source saved 14:04“.
+/// Zeiten in der Zeitzone des Macs; das Datum der Quelle nur, wenn es ein anderer Tag ist
+export function standText(builtMs, sourceMs) {
+  const two = (n) => String(n).padStart(2, "0");
+  const day = (d) => `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  const time = (d) => `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const b = new Date(builtMs);
+  let text = `Built ${day(b)} ${time(b)}`;
+  if (sourceMs) {
+    const s = new Date(sourceMs);
+    text += ` \\ensuremath{\\cdot} source saved ${day(s) === day(b) && s.getFullYear() === b.getFullYear() ? "" : day(s) + " "}${time(s)}`;
+  }
+  return text;
+}
+
+export function standTeX(builtMs, sourceMs) {
+  return `\\makeatletter\\gdef\\nb@stand{${standText(builtMs, sourceMs)}}\\makeatother\n`;
+}
+
+/// Jüngste Änderungszeit der Quellen (ms), 0 wenn keine da ist
+export function newestSource(dir, files) {
+  let t = 0;
+  for (const f of files) {
+    try { t = Math.max(t, fs.statSync(path.join(dir, f)).mtimeMs); } catch {}
+  }
+  return t;
+}
+
 // ---------- Der Teil mit Zustand ----------
 
 export function create({ api, upload, log, getConfig, now = Date.now, run = runFile }) {
@@ -547,7 +582,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
     const a4ok = a4.ok && fs.existsSync(a4pdf) && fs.existsSync(a4sync);
     const marks = path.relative(project.dir, path.join(dir, "marken.tex"));
-    const pretex = `\\def\\nbMarken{${marks}}\\input{.notizbuch/nb-lang.tex}`;
+    const stand = path.relative(project.dir, path.join(dir, "stand.tex"));
+    const pretex = `\\def\\nbMarken{${marks}}\\def\\nbStand{${stand}}\\input{.notizbuch/nb-lang.tex}`;
     let res = await latexmk(out, pretex);
     const pdf = path.join(out, job + ".pdf"), synctex = path.join(out, job + ".synctex.gz");
     // Die Linien: Lage aus diesem Satz; ändern sie sich, noch ein Lauf (sie verschieben nichts, sie liegen im Hintergrund)
@@ -627,6 +663,12 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const zustandFile = path.join(dir, "zustand.json");
       const zustand = readJSON(zustandFile, {});
       const t0 = now();
+      // Graue Zeile: nur neu, wenn sich die Quellen geändert haben (sonst setzt latexmk nicht neu und das PDF bleibt gleich)
+      const before = (watched.get(key) || {}).inputs || zustand.inputs || [file];
+      const standFile = path.join(dir, "stand.tex");
+      if (!fs.existsSync(standFile) || String(zustand.hash || "").split(":")[0] !== hashFiles(project.dir, before)) {
+        fs.writeFileSync(standFile, standTeX(t0, newestSource(project.dir, before)));
+      }
       const r = await compile(project, file);
       const inputs = r.fls ? projectInputs(r.fls, project.dir) : [file];
       watched.set(key, { stamp: stamp(project.dir, inputs), inputs });
@@ -753,7 +795,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       fs.copyFileSync(r.synctex, path.join(stand + ".neu", "synctex.gz"));
       fs.rmSync(stand, { recursive: true, force: true });
       fs.renameSync(stand + ".neu", stand);
-      writeJSON(zustandFile, { doc: meta.id, hash, pages, version, gesetzt: new Date(now()).toISOString() });
+      writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, gesetzt: new Date(now()).toISOString() });
       return { ok: true, doc: meta.id, moved, changed, erased };
     } finally {
       busy.delete(key);

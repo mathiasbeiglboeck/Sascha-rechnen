@@ -188,6 +188,9 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
   Notizbuch, mit gestrichelten Linien „S. n“ am Rand, wo im A4-PDF eine Seite beginnt. Die Präambel bleibt unverändert
   (`.notizbuch/nb-lang.tex` wird mit `latexmk -usepretex` davorgesetzt). `% !TEX program = xelatex` bzw. `lualatex` in den
   ersten Zeilen wählt die Engine.
+- Oben rechts auf der langen Seite steht klein und grau „Built 3 Dec 14:05 · source saved 14:04“: wann gesetzt wurde und
+  wann die Quellen zuletzt gespeichert wurden (Zeit des Macs; `.notizbuch/<Name>/stand.tex`). Neu nur, wenn sich die
+  Quellen geändert haben. Das A4-PDF bekommt die Zeile nicht.
 - Die Striche im Notizbuch wandern mit: Jede Gruppe hängt über SyncTeX an einer Quellzeile; über den Zeilen-Diff alt → neu
   rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Wurde ihre Zeile umgeschrieben, an den Anfang der
   neuen Fassung. Keine Server- oder App-Änderung nötig.

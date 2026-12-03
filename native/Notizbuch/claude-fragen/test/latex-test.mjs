@@ -34,6 +34,13 @@ const ok = (cond, name, extra = "") => {
   ok(s.p[0][1] === 12 && s.dy === 10 && L.strokeID(s) !== L.strokeID(w), "verschieben mit dy und neuer ID");
 }
 
+{
+  const t = new Date(2026, 11, 3, 14, 5).getTime();
+  ok(L.standText(t, new Date(2026, 11, 3, 14, 4).getTime()) === "Built 3 Dec 14:05 \\ensuremath{\\cdot} source saved 14:04", "graue Zeile", L.standText(t, t));
+  ok(L.standText(t, new Date(2026, 11, 2, 9, 7).getTime()).endsWith("source saved 2 Dec 09:07"), "Quelle von einem anderen Tag");
+  ok(L.standText(t, 0) === "Built 3 Dec 14:05", "ohne Quelle");
+}
+
 // ---------- mit LaTeX ----------
 const texbin = process.argv[2] || (fs.existsSync("/Library/TeX/texbin/latexmk") ? "/Library/TeX/texbin" : "/usr/bin");
 if (!fs.existsSync(path.join(texbin, "latexmk"))) {
@@ -86,6 +93,13 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     const dests = execFileSync(bin, ["-dests", path.join(proj, ".notizbuch", "antrag", "bau", "antrag.pdf")], { encoding: "utf8" });
     ok(/\bnbS2\b/.test(dests) && !/\bnbS3\b/.test(dests), "Sprungmarke nbS2 im PDF", dests);
     ok(/^\s*1 \[ XYZ\s+0\s+\d+ null\s*\] "nbTeX"$/m.test(dests), "Kennzeichen nbTeX oben auf Seite 1", dests);
+  }
+  // Graue Zeile oben: gesetzt und Quelle gespeichert
+  for (const bin of ["/usr/bin/pdftotext", "/opt/homebrew/bin/pdftotext", "/usr/local/bin/pdftotext"].filter((b) => fs.existsSync(b)).slice(0, 1)) {
+    const text = execFileSync(bin, [path.join(proj, ".notizbuch", "antrag", "bau", "antrag.pdf"), "-"], { encoding: "utf8" });
+    ok(/Built \d+ \w{3} \d\d:\d\d · source saved \d\d:\d\d/.test(text), "graue Zeile im langen PDF", text.slice(0, 200));
+    const a4 = execFileSync(bin, [path.join(proj, "antrag.pdf"), "-"], { encoding: "utf8" });
+    ok(!/source saved/.test(a4), "nicht im A4-PDF");
   }
   ok(meta && meta.folder === "Exciting Games" && meta.kind === "pdf" && meta.pageCount === 1, "Dokument im Ordner, eine Seite", JSON.stringify(meta));
   const zustand = JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "antrag", "zustand.json"), "utf8"));
