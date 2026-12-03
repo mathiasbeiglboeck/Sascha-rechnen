@@ -537,7 +537,41 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   const busy = new Set(); // Dokumente, die gerade gesetzt werden (Schlüssel: Projektordner + Datei)
   const watched = new Map(); // Schlüssel → {stamp, since}
   const held = new Set(); // Projektordner, in denen gerade ein Auftrag läuft: erst danach setzen (buildProject)
+  const lastBuilt = new Map(); // Schlüssel → Zeit des letzten Setzlaufs (für den Mindestabstand, siehe gapMs)
+  const throttled = new Set(); // Schlüssel, deren Warten auf den Mindestabstand schon im Protokoll steht
   let timer = null;
+
+  // Schreib-Budget: Der Gratis-Tarif des Servers erlaubt 100.000 geschriebene Zeilen am Tag (Neubeginn 00:00 UTC), und
+  // ist es aufgebraucht, steht der Server für alle still. Jeder verschobene Strich kostet etwa 5 Zeilen (neuer Strich mit
+  // zwei Indizes, Grabstein des alten mit einem), ein gelöschter etwa 2. Am 3.12. verschoben 43 Setzläufe (Koautoren
+  // speicherten laufend in iCloud) 19.000 Striche und brauchten so das Limit allein auf. Darum zählt der Helfer mit, was
+  // er heute geschrieben hat, und setzt bei Änderungen an den Quellen umso seltener neu, je mehr es schon war.
+  // Aufträge (CLD, CLC, …) setzen weiterhin sofort.
+  const budgetFile = () => path.join(process.env.BETTERNOTES_HELFER_HOME ||
+    path.join(os.homedir(), "Library", "Application Support", "BetterNotes-Helfer"), "schreib-budget.json");
+  const today = () => new Date(now()).toISOString().slice(0, 10);
+  function budget() {
+    const b = readJSON(budgetFile(), null);
+    return b && b.tag === today() ? b : { tag: today(), zeilen: 0, striche: 0 };
+  }
+  function spend(moved, erased) {
+    if (!moved && !erased) return;
+    const b = budget();
+    b.zeilen += moved * 5 + erased * 2 + 2;
+    b.striche += moved + erased;
+    try {
+      fs.mkdirSync(path.dirname(budgetFile()), { recursive: true });
+      writeJSON(budgetFile(), b);
+    } catch (e) { log(`LaTeX: Schreib-Budget nicht gespeichert: ${e.message}`); }
+    const c = cfg();
+    if (b.zeilen >= c.budgetHart) log(`LaTeX: heute schon ${b.zeilen} Zeilen am Server geschrieben (${b.striche} Striche): neu gesetzt wird bei Änderungen der Quellen nur noch stündlich`);
+    else if (b.zeilen >= c.budgetWeich) log(`LaTeX: heute schon ${b.zeilen} Zeilen am Server geschrieben (${b.striche} Striche): neu gesetzt wird bei Änderungen der Quellen nur noch alle 10 Minuten`);
+  }
+  /// Mindestabstand zwischen zwei Setzläufen desselben Dokuments nach Änderungen der Quellen
+  function gapMs() {
+    const c = cfg(), z = budget().zeilen;
+    return 1000 * (z >= c.budgetHart ? 3600 : z >= c.budgetWeich ? 600 : c.abstand);
+  }
 
   const cfg = () => {
     const c = getConfig().latex || {};
@@ -552,7 +586,10 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       roots: (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map((r) => r.replace(/^~(?=$|\/)/, home)),
       texbin: c.texbin || "/Library/TeX/texbin",
       seconds: c.sekunden || 3,
-      quiet: c.ruhe || 2,
+      quiet: c.ruhe || 10,
+      abstand: c.abstand || 60, // Sekunden zwischen zwei Setzläufen eines Dokuments nach Änderungen der Quellen
+      budgetWeich: c.budgetWeich || 25000, // geschriebene Zeilen am Tag, ab denen nur noch alle 10 Minuten
+      budgetHart: c.budgetHart || 50000, // … und ab denen nur noch stündlich neu gesetzt wird
       icloud: (c.icloud || path.join(home, "Library", "Mobile Documents", "com~apple~CloudDocs")).replace(/^~(?=$|\/)/, home),
     };
   };
@@ -771,6 +808,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           const all = await strokes(zustand.doc);
           erased = await eraseStrokes(dir, zustand.doc, wiresOf(all).filter((it) => inside(it.box, rect)), all.top);
           if (erased) log(`LaTeX: ${project.name}/${file}: ${erased} Striche des Auftrags gelöscht`);
+          spend(0, erased);
         }
         return { ok: true, unchanged: true, erased };
       }
@@ -860,6 +898,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           }
         }
         if (gone.length) erased = await eraseStrokes(dir, meta.id, gone, all.top);
+        spend(moved, erased);
         log(`LaTeX: ${project.name}/${file} neu gesetzt (${pageCount} S., ${moved} Striche verschoben, ${changed} an ` +
           `umgeschriebenen Stellen, ${erased} gelöscht, ${Math.round((now() - t0) / 1000)} s, ${why})`);
       }
@@ -903,6 +942,17 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           watched.set(key, { ...(w || { inputs }), pending: { stamp: s, since: now() } });
           if (w || zustand) continue;
         } else if (now() - pending.since < c.quiet * 1000) continue;
+        // Mindestabstand zum letzten Setzlauf (wächst mit dem heute schon Geschriebenen, siehe gapMs)
+        const gap = gapMs(), wait = (lastBuilt.get(key) || 0) + gap - now();
+        if (wait > 0) {
+          if (gap > c.abstand * 1000 && !throttled.has(key)) {
+            throttled.add(key);
+            log(`LaTeX: ${project.name}/${file} geändert, neu gesetzt wird wegen des Server-Limits in ${Math.ceil(wait / 60000)} min`);
+          }
+          continue;
+        }
+        throttled.delete(key);
+        lastBuilt.set(key, now());
         try {
           await build(project, file, w ? "geändert" : "Start");
         } catch (e) {
@@ -1018,7 +1068,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
 
   const hold = (dir, on) => { if (on) held.add(dir); else held.delete(dir); };
 
-  return { start, tick, build, compile, hold, icloudSync, findDoc, sourceSpot, projectStamp, buildProject, commit };
+  return { start, tick, build, compile, hold, icloudSync, findDoc, sourceSpot, projectStamp, buildProject, commit, budget, spend, gapMs };
 }
 
 function runFile(bin, args, { cwd, env, timeout }) {
