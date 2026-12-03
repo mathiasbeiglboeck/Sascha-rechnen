@@ -191,6 +191,14 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
 - Oben rechts auf der langen Seite steht klein und grau „Built 3 Dec 14:05 · source saved 14:04“: wann gesetzt wurde und
   wann die Quellen zuletzt gespeichert wurden (Zeit des Macs; `.notizbuch/<Name>/stand.tex`). Neu nur, wenn sich die
   Quellen geändert haben. Das A4-PDF bekommt die Zeile nicht.
+- Gleitumgebungen (figure, table, algorithm) stehen auf der langen Seite an Ort und Stelle: mit float.sty als `[H]`,
+  sonst als minipage; ein `[t]` landete sonst meterweit oben. Das A4-PDF bleibt wie gewohnt, ein eigener Block in der
+  Präambel ist nicht mehr nötig.
+- iCloud: `notizbuch.json` mit `"icloud": {"<Datei im Projekt>": "<Pfad in iCloud Drive>"}` (relativ zu iCloud Drive,
+  oder absolut/`~`). Der Helfer gleicht alle 3 s ab: in iCloud geändert (Pro oder Air) → hierher, hier geändert (Auftrag,
+  Connector) → nach iCloud; Änderungszeit wird mitkopiert. Beide geändert: iCloud gilt, die Fassung von hier liegt in
+  iCloud daneben als „<Name> (notebook 3 Dec 14.05).tex“. Beim ersten Abgleich gilt iCloud, die alte Fassung von hier
+  liegt in `.notizbuch/icloud-alt/`. git und `.notizbuch` bleiben am Mac des Helfers (nur einer, der Pro).
 - Die Striche im Notizbuch wandern mit: Jede Gruppe hängt über SyncTeX an einer Quellzeile; über den Zeilen-Diff alt → neu
   rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Wurde ihre Zeile umgeschrieben, an den Anfang der
   neuen Fassung. Keine Server- oder App-Änderung nötig.

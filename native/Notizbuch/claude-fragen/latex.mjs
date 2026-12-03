@@ -42,7 +42,17 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
   \put(\strip@pt\dimexpr\paperwidth-50pt\relax,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}}}
 \def\nb@standzeile{\put(\strip@pt\dimexpr\paperwidth-24pt\relax,-14){\makebox(0,0)[r]{\normalfont\fontsize{7}{8}\selectfont
   \ifdefined\textcolor\textcolor[gray]{0.5}{\nb@stand}\else\nb@stand\fi}}}
+% Gleitumgebungen an Ort und Stelle: Auf der meterlangen Seite landete [t] sonst ganz oben, [b] ganz unten.
+% Mit float.sty: [H] (eigene Namen nb@fl@…, damit ein solcher Block in der Präambel nicht doppelt greift);
+% sonst eine minipage an Ort und Stelle. Nur auf der langen Seite, das A4-PDF bleibt wie gewohnt.
+\def\nb@hier@H#1{\@ifundefined{#1}{}{\expandafter\let\csname nb@fl@#1\expandafter\endcsname\csname #1\endcsname
+  \expandafter\def\csname #1\endcsname{\@ifnextchar[{\nb@hier@skip{#1}}{\csname nb@fl@#1\endcsname[H]}}}}
+\def\nb@hier@skip#1[#2]{\csname nb@fl@#1\endcsname[H]}
+\def\nb@inplace#1{\@ifundefined{#1}{}{\expandafter\def\csname #1\endcsname{\@ifnextchar[{\nb@inplace@a{#1}}{\nb@inplace@a{#1}[]}}%
+  \expandafter\def\csname end#1\endcsname{\end{minipage}\par\addvspace{\intextsep}}}}
+\def\nb@inplace@a#1[#2]{\par\addvspace{\intextsep}\noindent\begin{minipage}{\linewidth}\def\@captype{#1}}
 \nb@hook{%
+  \@ifpackageloaded{float}{\nb@hier@H{figure}\nb@hier@H{table}\nb@hier@H{algorithm}}{\nb@inplace{figure}\nb@inplace{table}}%
   \ifdefined\nbMarken\InputIfFileExists{\nbMarken}{}{}\fi
   \@ifundefined{nb@allemarken}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \nb@allemarken\fi}\fi}%
   % Kennzeichen „vom Helfer aus LaTeX gesetzt“: Die App bietet dann im Lasso-Menü CL, CL+ an
@@ -543,8 +553,78 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       texbin: c.texbin || "/Library/TeX/texbin",
       seconds: c.sekunden || 3,
       quiet: c.ruhe || 2,
+      icloud: (c.icloud || path.join(home, "Library", "Mobile Documents", "com~apple~CloudDocs")).replace(/^~(?=$|\/)/, home),
     };
   };
+
+  /// iCloud-Abgleich (notizbuch.json: "icloud": {"<Datei im Projekt>": "<Datei in iCloud Drive>"}): Die Quellen liegen in
+  /// iCloud (bearbeitet an Pro oder Air), gesetzt wird hier. Geänderte Seite gewinnt; haben sich beide geändert, gewinnt
+  /// iCloud und die Fassung von hier liegt daneben als „<Name> (notebook <Zeit>)“. git und .notizbuch bleiben hier.
+  /// Die Änderungszeit wird mitkopiert (graue Zeile: „source saved“ = wann am Laptop gespeichert).
+  function icloudSync(project) {
+    const map = project.cfg && project.cfg.icloud;
+    if (!map || typeof map !== "object") return 0;
+    const home = os.homedir();
+    const stateFile = path.join(project.dir, ".notizbuch", "icloud.json");
+    const state = readJSON(stateFile, {});
+    let copied = 0, dirty = false;
+    const sha = (b) => createHash("sha256").update(b).digest("hex");
+    const read = (f) => { try { return fs.readFileSync(f); } catch { return null; } };
+    const copy = (from, to, buf) => {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to + ".nb-tmp", buf);
+      fs.renameSync(to + ".nb-tmp", to);
+      try { const st = fs.statSync(from); fs.utimesSync(to, st.atime, st.mtime); } catch {}
+      copied++;
+    };
+    const when = () => { const d = new Date(now()); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, "0")}.${String(d.getMinutes()).padStart(2, "0")}`; };
+    for (const [rel, where] of Object.entries(map)) {
+      const clean = path.normalize(String(rel));
+      if (clean.startsWith("..") || path.isAbsolute(clean) || clean.startsWith(".")) continue;
+      const local = path.join(project.dir, clean);
+      const w = String(where).replace(/^~(?=$|\/)/, home);
+      const remote = path.isAbsolute(w) ? w : path.join(cfg().icloud, w);
+      const r = read(remote);
+      if (!r) {
+        if (state["!" + rel] !== "fehlt") { log(`LaTeX: ${project.name}: ${where} nicht in iCloud (oder nicht lesbar)`); state["!" + rel] = "fehlt"; dirty = true; }
+        continue;
+      }
+      if (state["!" + rel]) { delete state["!" + rel]; dirty = true; }
+      const l = read(local);
+      const hl = l && sha(l), hr = sha(r), last = state[rel];
+      if (hl === hr) {
+        if (last !== hr) { state[rel] = hr; dirty = true; }
+        continue;
+      }
+      if (l && last && hr === last) {
+        copy(local, remote, l); // hier geändert (Auftrag, Claude, Connector) → nach iCloud
+        log(`LaTeX: ${project.name}/${rel} → iCloud`);
+        state[rel] = hl;
+      } else {
+        if (l && last && hl !== last) {
+          // Beide geändert: iCloud gewinnt, die Fassung von hier daneben in iCloud
+          const ext = path.extname(remote);
+          const aside = remote.slice(0, remote.length - ext.length) + ` (notebook ${when()})` + ext;
+          fs.writeFileSync(aside, l);
+          log(`LaTeX: ${project.name}/${rel}: hier und in iCloud geändert, iCloud gilt, Fassung von hier als ${path.basename(aside)}`);
+        } else if (l && !last) {
+          // Erster Abgleich mit Unterschied: iCloud gilt, die Fassung von hier aufheben
+          const keep = path.join(project.dir, ".notizbuch", "icloud-alt");
+          fs.mkdirSync(keep, { recursive: true });
+          fs.writeFileSync(path.join(keep, `${new Date(now()).toISOString().replace(/[:.]/g, "-")}-${path.basename(rel)}`), l);
+        }
+        copy(remote, local, r);
+        log(`LaTeX: ${project.name}/${rel} ← iCloud`);
+        state[rel] = hr;
+      }
+      dirty = true;
+    }
+    if (dirty) {
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      writeJSON(stateFile, state);
+    }
+    return copied;
+  }
 
   function docDir(project, file) {
     return path.join(project.dir, ".notizbuch", file.replace(/\.tex$/, ""));
@@ -808,6 +888,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     if (!c.on) return;
     for (const project of findProjects(c.roots, log)) {
       if (held.has(project.dir)) continue;
+      try { icloudSync(project); } catch (e) { log(`LaTeX: ${project.name}: iCloud-Abgleich: ${e.message}`); }
       for (const file of mainFiles(project)) {
         const key = path.join(project.dir, file);
         if (busy.has(key)) continue;
@@ -937,7 +1018,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
 
   const hold = (dir, on) => { if (on) held.add(dir); else held.delete(dir); };
 
-  return { start, tick, build, compile, hold, findDoc, sourceSpot, projectStamp, buildProject, commit };
+  return { start, tick, build, compile, hold, icloudSync, findDoc, sourceSpot, projectStamp, buildProject, commit };
 }
 
 function runFile(bin, args, { cwd, env, timeout }) {
