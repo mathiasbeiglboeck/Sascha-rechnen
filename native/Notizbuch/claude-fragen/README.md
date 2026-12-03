@@ -207,8 +207,8 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
   WebSearch; keine Shell). Er entscheidet selbst, ob die Nachricht ein Auftrag oder eine Frage ist, liest CLAUDE.md
   (gemeinsames Gedächtnis mit den Threads) und schreibt Aufträge in AUFTRAEGE.md. Danach setzt der Helfer sofort neu,
   gibt LaTeX-Fehler bis zu zweimal an Claude zurück und sichert den Stand mit git (legt das Archiv beim ersten Mal an).
-- Im Lasso-Menü eines solchen Dokuments (die App erkennt es an den Sprungmarken `nbTeX`/`nbS<n>` im PDF): **CLD**
-  (mode `write`) ändert die Quelle direkt, danach räumt der Helfer den Kommentar und Korrekturen an umgeschriebenen
+- Im Lasso-Menü eines solchen Dokuments (die App erkennt es an den Sprungmarken `nbTeX`/`nbS<n>` im PDF): **CLD**/**CLD+**
+  (mode `write`, schnell/gründlich) ändert die Quelle direkt, danach räumt der Helfer den Kommentar und Korrekturen an umgeschriebenen
   Zeilen weg; **CLC**/**CLC+** (mode `suggest`, schnell/gründlich) lassen Text und Kommentar stehen, Claude schreibt
   einen grünen Ersetzungsvorschlag `\nbSuggestion{…}` (Beschriftung „Suggestion:“, im Dokument nie Deutsch) unter den Absatz (Definition ergänzt Claude einmal in der
   Präambel); **CLA** (mode `approve`) übernimmt den markierten Vorschlag: ersetzt den ursprünglichen Text, entfernt

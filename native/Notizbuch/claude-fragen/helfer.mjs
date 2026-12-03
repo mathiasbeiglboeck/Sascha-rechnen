@@ -1029,7 +1029,7 @@ der App aus; meldet LaTeX einen Fehler, bekommst du ihn in diesem Chat und beheb
 im Stil des Dokuments, und lass die Präambel in Ruhe, wenn es nicht nötig ist.
 - oder eine Frage (etwa „stimmt das?“, „was sagt der alte Antrag dazu?“): Dann antwortest du nur und änderst nichts.
 Im Zweifel: Ein Imperativ ist ein Auftrag, ein Fragezeichen eine Frage. Hat er im Menü ausdrücklich gewählt, steht das \
-in der Nachricht: CLD (direkt ändern), CLC/CLC+ (nur einen Vorschlag schreiben) CLA (Vorschlag übernehmen) oder CLX (Vorschlag verwerfen), \
+in der Nachricht: CLD/CLD+ (direkt ändern), CLC/CLC+ (nur einen Vorschlag schreiben) CLA (Vorschlag übernehmen) oder CLX (Vorschlag verwerfen), \
 siehe unten.
 
 Vorschläge (CLC, CLC+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
@@ -1092,7 +1092,10 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
       : "- Die Stelle ließ sich keiner Quellzeile zuordnen; finde sie über den Text im Bild.",
   ];
   const suggest = job.mode === "suggest";
-  if (job.mode === "write") lines.push("Er hat CLD („LaTeX direkt ändern“) gewählt: Es ist ein Auftrag, ändere die Quelle.");
+  if (job.mode === "write") {
+    lines.push(`Er hat ${job.effort === "thorough" ? "CLD+" : "CLD"} („LaTeX direkt ändern“) gewählt: Es ist ein Auftrag, ` +
+      "ändere die Quelle.");
+  }
   if (job.mode === "approve") {
     lines.push("Er hat CLA („Vorschlag übernehmen“) gewählt: Ersetze den ursprünglichen Text durch den markierten " +
       "\\nbSuggestion (ohne grüne Farbe) und entferne den Block (siehe Systemhinweis). Gibt es dort keinen Vorschlag, " +

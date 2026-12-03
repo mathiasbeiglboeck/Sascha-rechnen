@@ -2506,7 +2506,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// (schnell und gründlich): Die markierte Schrift ist dann ein Auftrag, Claude schreibt ins Dokument. Die Liste einer
     /// Auswahl zeigt sie als Kürzel (C?, C?+, CS, CS+; Wunsch 27.11.), Bedienungshilfen und UIKits Menü den Titel.
     /// Im LaTeX-Modus (Wunsch 3.12., vorher CL, CL+): CLD ändert die LaTeX-Quelle direkt und räumt den Kommentar weg
-    /// („write“), CLC und CLC+ (gründlich) lassen Text und Kommentar stehen und schreiben einen grünen Ersetzungsvorschlag
+    /// („write“; CLD+ dasselbe gründlich), CLC und CLC+ (gründlich) lassen Text und Kommentar stehen und schreiben einen grünen Ersetzungsvorschlag
     /// unter die Stelle („suggest“), CLA übernimmt einen solchen Vorschlag: ersetzt den Text, macht ihn schwarz und räumt
     /// den Kommentar weg („approve“), CLX verwirft ihn: nur der grüne Block kommt weg („discard“). Nur in Dokumenten, die der Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+
     /// nicht: Claude schreibt dort nicht ins Dokument)
@@ -2529,6 +2529,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
             ("quick", "write", "Claude schreiben lassen", "CS", "pencil.line", !latex),
             ("thorough", "write", "Claude gründlich schreiben lassen", "CS+", "square.and.pencil", !latex),
             ("quick", "write", "LaTeX direkt ändern lassen", "CLD", "doc.text", latex),
+            ("thorough", "write", "LaTeX gründlich direkt ändern lassen", "CLD+", "doc.text.magnifyingglass", latex),
             ("quick", "suggest", "LaTeX-Vorschlag schreiben lassen", "CLC", "text.badge.plus", latex),
             ("thorough", "suggest", "LaTeX-Vorschlag gründlich schreiben lassen", "CLC+", "doc.richtext", latex),
             ("quick", "approve", "LaTeX-Vorschlag übernehmen", "CLA", "checkmark.seal", latex),
