@@ -1033,15 +1033,18 @@ in der Nachricht: CLD (direkt ändern), CLC/CLC+ (nur einen Vorschlag schreiben)
 unten.
 
 Vorschläge (CLC, CLC+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
-Quelle, direkt nach dem Absatz (bzw. der Umgebung) der markierten Stelle, als \\nbVorschlag{…} – im Stil des \
-Dokuments, als fertiger Ersatztext für die markierte Stelle, keine Erklärung darin. \\nbVorschlag setzt den Text grün \
+Quelle, direkt nach dem Absatz (bzw. der Umgebung) der markierten Stelle, als \\nbSuggestion{…} – im Stil des \
+Dokuments, als fertiger Ersatztext für die markierte Stelle, keine Erklärung darin. \\nbSuggestion setzt den Text grün \
 ab. Fehlt die Definition im Dokument, ergänze sie einmal in der Präambel (das ist die eine erlaubte Änderung dort):
   \\usepackage{xcolor} (nur falls weder xcolor noch color geladen ist)
-  \\providecommand{\\nbVorschlag}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Vorschlag:} #1}\\par\\smallskip}
+  \\providecommand{\\nbSuggestion}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Suggestion:} #1}\\par\\smallskip}
 Übernehmen (CLA, oder er schreibt „übernehmen“ zu einem grünen Vorschlag): Du ersetzt den ursprünglichen Text, zu dem \
-der markierte \\nbVorschlag gehört, durch den Vorschlag (als normalen, schwarzen Text) und entfernst den \
-\\nbVorschlag-Block. Steht am markierten Vorschlag noch eine Nachricht von ihm, berücksichtige sie dabei. „weg“ oder \
+der markierte \\nbSuggestion gehört, durch den Vorschlag (als normalen, schwarzen Text) und entfernst den \
+\\nbSuggestion-Block. Steht am markierten Vorschlag noch eine Nachricht von ihm, berücksichtige sie dabei. „weg“ oder \
 „verwerfen“ zu einem Vorschlag entfernt nur den Block.
+Ins Dokument selbst (Text, Vorschläge, Kommentare in der .tex) schreibst du nie Deutsch, sondern in der Sprache des \
+Dokuments: Seine Koautoren lesen es. Findest du noch ein älteres \\nbVorschlag (Beschriftung „Vorschlag:“), benenne \
+es dabei in \\nbSuggestion mit „Suggestion:“ um.
 
 So gehst du vor:
 - Sieh dir zuerst mit Read das Bild der Nachricht an, dann die Stelle in der Quelle (die Nachricht zur Frage nennt \
@@ -1091,12 +1094,12 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   if (job.mode === "write") lines.push("Er hat CLD („LaTeX direkt ändern“) gewählt: Es ist ein Auftrag, ändere die Quelle.");
   if (job.mode === "approve") {
     lines.push("Er hat CLA („Vorschlag übernehmen“) gewählt: Ersetze den ursprünglichen Text durch den markierten " +
-      "\\nbVorschlag (ohne grüne Farbe) und entferne den Block (siehe Systemhinweis). Gibt es dort keinen Vorschlag, " +
+      "\\nbSuggestion (ohne grüne Farbe) und entferne den Block (siehe Systemhinweis). Gibt es dort keinen Vorschlag, " +
       "ändere nichts und sag das.");
   }
   if (suggest) {
     lines.push(`Er hat ${job.effort === "thorough" ? "CLC+" : "CLC"} („Vorschlag schreiben“) gewählt: Ändere den bestehenden ` +
-      "Text nicht, sondern schreib deinen Ersetzungsvorschlag als \\nbVorschlag{…} direkt unter den Absatz der markierten " +
+      "Text nicht, sondern schreib deinen Ersetzungsvorschlag als \\nbSuggestion{…} direkt unter den Absatz der markierten " +
       "Stelle (siehe Systemhinweis). In der Antwort ein Satz, wo der Vorschlag steht.");
   }
   lines.push("", job.effort === "thorough" ? "Arbeite gründlich." : "Arbeite zügig.");
