@@ -84,6 +84,11 @@ async function main() {
     const got = (await api("GET", `/api/doc/${doc}/asks`)).data.asks.find((x) => x.id === sg);
     ok(got.status === "answered" && !("notes" in got), "suggest: keine Notizen", got);
   }
+  {
+    const ap = uuid();
+    r = await createAsk(doc, ap, { anchor, pv: 0, effort: "quick", created: 4, from: "iPad", mode: "approve" });
+    ok(r.status === 200 && r.data.asks.find((a) => a.id === ap)?.mode === "approve", "mode approve kommt an", r.data);
+  }
 
   const notes = [
     { page: 1, x: 0.82, y: 0.3, w: 0.16, text: "Vorzeichen! $-2$", color: "red", size: "small", box: [0.1, 0.28, 0.5, 0.33] },

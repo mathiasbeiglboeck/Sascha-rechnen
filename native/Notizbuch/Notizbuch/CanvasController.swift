@@ -2507,7 +2507,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// Auswahl zeigt sie als Kürzel (C?, C?+, CS, CS+; Wunsch 27.11.), Bedienungshilfen und UIKits Menü den Titel.
     /// Im LaTeX-Modus (Wunsch 3.12., vorher CL, CL+): CLD ändert die LaTeX-Quelle direkt und räumt den Kommentar weg
     /// („write“), CLC und CLC+ (gründlich) lassen Text und Kommentar stehen und schreiben einen grünen Ersetzungsvorschlag
-    /// unter die Stelle („suggest“). Nur in Dokumenten, die der Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+
+    /// unter die Stelle („suggest“), CLA übernimmt einen solchen Vorschlag: ersetzt den Text, macht ihn schwarz und räumt
+    /// den Kommentar weg („approve“). Nur in Dokumenten, die der Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+
     /// nicht: Claude schreibt dort nicht ins Dokument)
     private func askMenuItems(_ context: SelectionMenuContext) -> [UIMenuElement] {
         askEntries().map { entry in
@@ -2530,6 +2531,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
             ("quick", "write", "LaTeX direkt ändern lassen", "CLD", "doc.text", latex),
             ("quick", "suggest", "LaTeX-Vorschlag schreiben lassen", "CLC", "text.badge.plus", latex),
             ("thorough", "suggest", "LaTeX-Vorschlag gründlich schreiben lassen", "CLC+", "doc.richtext", latex),
+            ("quick", "approve", "LaTeX-Vorschlag übernehmen", "CLA", "checkmark.seal", latex),
         ]
     }
 
@@ -2763,7 +2765,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
                 }
                 // Die Markierung gleich; hinauf geht die Frage, sobald die Seiten um sie fertig sind
                 asks.add(id, ask, preparing: true)
-                let what = mode == "write" ? "Auftrag" : mode == "suggest" ? "Bitte um Vorschlag" : "Frage"
+                let what = mode == "write" ? "Auftrag" : mode == "suggest" ? "Bitte um Vorschlag"
+                    : mode == "approve" ? "Übernahme" : "Frage"
                 flash(effort == "thorough" ? "\(what) an Claude geschickt (gründlich)" : "\(what) an Claude geschickt", 2)
             } catch {
                 flash("Frage konnte nicht vorbereitet werden: \(error.localizedDescription)", 3)

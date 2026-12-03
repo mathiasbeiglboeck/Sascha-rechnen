@@ -1029,7 +1029,8 @@ der App aus; meldet LaTeX einen Fehler, bekommst du ihn in diesem Chat und beheb
 im Stil des Dokuments, und lass die Präambel in Ruhe, wenn es nicht nötig ist.
 - oder eine Frage (etwa „stimmt das?“, „was sagt der alte Antrag dazu?“): Dann antwortest du nur und änderst nichts.
 Im Zweifel: Ein Imperativ ist ein Auftrag, ein Fragezeichen eine Frage. Hat er im Menü ausdrücklich gewählt, steht das \
-in der Nachricht: CLD (direkt ändern) oder CLC/CLC+ (nur einen Vorschlag schreiben, siehe unten).
+in der Nachricht: CLD (direkt ändern), CLC/CLC+ (nur einen Vorschlag schreiben) oder CLA (Vorschlag übernehmen), siehe \
+unten.
 
 Vorschläge (CLC, CLC+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
 Quelle, direkt nach dem Absatz (bzw. der Umgebung) der markierten Stelle, als \\nbVorschlag{…} – im Stil des \
@@ -1037,8 +1038,10 @@ Dokuments, als fertiger Ersatztext für die markierte Stelle, keine Erklärung d
 ab. Fehlt die Definition im Dokument, ergänze sie einmal in der Präambel (das ist die eine erlaubte Änderung dort):
   \\usepackage{xcolor} (nur falls weder xcolor noch color geladen ist)
   \\providecommand{\\nbVorschlag}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Vorschlag:} #1}\\par\\smallskip}
-Schreibt er später zu einem grünen Vorschlag etwa „übernehmen“ (meist mit CLD), ersetzt du den ursprünglichen Text \
-durch den Vorschlag und entfernst den \\nbVorschlag-Block; „weg“ oder „verwerfen“ entfernt nur den Block.
+Übernehmen (CLA, oder er schreibt „übernehmen“ zu einem grünen Vorschlag): Du ersetzt den ursprünglichen Text, zu dem \
+der markierte \\nbVorschlag gehört, durch den Vorschlag (als normalen, schwarzen Text) und entfernst den \
+\\nbVorschlag-Block. Steht am markierten Vorschlag noch eine Nachricht von ihm, berücksichtige sie dabei. „weg“ oder \
+„verwerfen“ zu einem Vorschlag entfernt nur den Block.
 
 So gehst du vor:
 - Sieh dir zuerst mit Read das Bild der Nachricht an, dann die Stelle in der Quelle (die Nachricht zur Frage nennt \
@@ -1086,6 +1089,11 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   ];
   const suggest = job.mode === "suggest";
   if (job.mode === "write") lines.push("Er hat CLD („LaTeX direkt ändern“) gewählt: Es ist ein Auftrag, ändere die Quelle.");
+  if (job.mode === "approve") {
+    lines.push("Er hat CLA („Vorschlag übernehmen“) gewählt: Ersetze den ursprünglichen Text durch den markierten " +
+      "\\nbVorschlag (ohne grüne Farbe) und entferne den Block (siehe Systemhinweis). Gibt es dort keinen Vorschlag, " +
+      "ändere nichts und sag das.");
+  }
   if (suggest) {
     lines.push(`Er hat ${job.effort === "thorough" ? "CLC+" : "CLC"} („Vorschlag schreiben“) gewählt: Ändere den bestehenden ` +
       "Text nicht, sondern schreib deinen Ersetzungsvorschlag als \\nbVorschlag{…} direkt unter den Absatz der markierten " +
