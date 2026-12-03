@@ -92,6 +92,17 @@ async function main() {
     await api("POST", `/api/doc/${todo}/sync`, { json: { since: 0, add: [{ id: `T${i}-${uuid()}`, data: JSON.stringify(w) }], remove: [] } });
   }
 
+  // Ein Projekt-Ordner ohne "art" (wie ein LaTeX-Projekt, etwa SKR), sein Chat stammt noch aus dem LaTeX-Modus
+  const SKR = path.join(ROOT, "SKR"), FS = "skr" + F.slice(2);
+  fs.mkdirSync(SKR, { recursive: true });
+  fs.writeFileSync(path.join(SKR, "notizbuch.json"), JSON.stringify({ ordner: FS }));
+  const altChat = crypto.randomUUID();
+  fs.mkdirSync(path.join(FAKE, "sessions"), { recursive: true });
+  fs.writeFileSync(path.join(FAKE, "sessions", altChat), "");
+  fs.writeFileSync(path.join(HOME, "state.json"), JSON.stringify({ docs: {}, latex: { [fs.realpathSync(SKR)]: { session: altChat } } }));
+  const skizze = uuid();
+  await put(skizze, { title: "Skizze", kind: "notebook", pageCount: 1, folder: FS });
+
   const out = fs.openSync(path.join(TMP, "helfer.out"), "a");
   helper = spawn(process.execPath, [path.join(S, "..", "helfer.mjs")], {
     env: { ...process.env, BETTERNOTES_HELFER_HOME: HOME, BETTERNOTES_HELFER_ECHO: "1",
@@ -137,6 +148,13 @@ async function main() {
   const c3 = asks().at(-1);
   ok(c3 && c3.cwd === path.join(HOME, "chats", fremd) && !c3.args.includes("--add-dir"), "eigener Chat im Chat-Ordner", c3?.cwd);
   ok(!/übrigen Dokumente/.test(arg(c3, "-p")), "ohne die übrigen Dokumente");
+
+  console.log("== Frage aus einem Projekt-Ordner ohne art: derselbe Projekt-Claude, alter LaTeX-Chat geht weiter");
+  const a4 = await createAsk(skizze);
+  ok(await answered(skizze, a4), "beantwortet");
+  const c4 = asks().at(-1);
+  ok(c4 && c4.cwd === fs.realpathSync(SKR), "läuft im Projekt-Ordner", c4?.cwd);
+  ok(c4 && asks().some((c) => c.cwd === fs.realpathSync(SKR) && arg(c, "--resume") === altChat), "setzt den Chat aus dem LaTeX-Modus fort", c4?.args.filter((a) => a.length < 80));
 
   console.log("== LaTeX-Modus lässt den Themenordner in Ruhe");
   ok(!fs.existsSync(path.join(ME, ".notizbuch")) && !fs.existsSync(path.join(ME, ".git")), "kein .notizbuch, kein git");

@@ -125,27 +125,37 @@ Einrichtungslink für Mios iPhone: `zsh native/Notizbuch/claude-fragen/karten-li
 Zwischenablage). In der Lernkarten-App: ⋯ → Vokabelfotos → Link einsetzen.
 Test: `node server/test/karten.mjs` (Server) und `claude-fragen/test/helper-test.mjs` (Abschnitt Vokabelfotos).
 
-## Themenordner (ein Claude für einen ganzen Notizbuch-Ordner)
+## Projekt-Ordner (ein Claude für einen ganzen Notizbuch-Ordner)
 
-Ein Ordner am Mac direkt unter den Wurzeln des LaTeX-Modus (Standard `~/Documents/ClaudeCode`) mit einer `notizbuch.json`
+Ein Ordner am Mac direkt unter den Wurzeln (Standard `~/Documents/ClaudeCode`) mit einer `notizbuch.json`
 
 ```json
-{ "ordner": "me", "art": "fragen" }
+{ "ordner": "SKR" }
 ```
 
-gehört zum Notizbuch-Ordner „me“ (Groß-/Kleinschreibung egal). Alle Fragen aus Dokumenten dieses Ordners gehen an
-**einen** fortlaufenden Claude, der im Mac-Ordner arbeitet:
+gehört zum Notizbuch-Ordner „SKR“ (Groß-/Kleinschreibung egal). Seit 2.12. gibt es nur noch diese eine Sorte, alles
+gleichzeitig möglich (alte Einträge mit `"art": "fragen"` gelten weiter):
 
-- `CLAUDE.md` dort ist das gemeinsame Gedächtnis, auch für die Threads des passenden Projekts in der Claude-App (das
-  Projekt bekommt denselben Mac-Ordner).
-- `NOTIZBUCH.md` ist das Protokoll: Nach jeder Frage schreibt Claude dort Datum, Dokument, Frage und kurz die Antwort hin.
-- Zu jeder Frage bekommt Claude die übrigen Dokumente des Ordners zum Nachlesen (bis zu 15, zuletzt geänderte zuerst):
-  die beschriebenen Seiten, gezeichnet wie die weiteren Seiten, bei PDFs das PDF selbst. Bei Fragen zu Aufgaben liest es
-  immer die Todo-Liste.
-- Claude darf Dateien in diesem Ordner lesen und ändern (nicht `notizbuch.json`), sonst nichts am Mac.
+- **Ein Claude:** Alle Fragen und Aufträge aus allen Dokumenten des Ordners gehen an einen fortlaufenden Claude im
+  Mac-Ordner (aus LaTeX-Dokumenten mit dem LaTeX-Auftrag, aus den übrigen wie bisher bei Themenordnern). Ein Chat von
+  früher (LaTeX-Projekt oder Themenordner) geht weiter.
+- `CLAUDE.md` dort ist das gemeinsame Gedächtnis, auch für das passende claude.ai-Projekt. `NOTIZBUCH.md` ist das
+  Protokoll der Fragen. Zu jeder Frage bekommt Claude die übrigen Dokumente des Ordners zum Nachlesen.
+- **LaTeX:** Jede Haupt-.tex (mit `\documentclass`) wird gesetzt (siehe LaTeX-Modus); `"latex": false` schaltet das ab.
+- **Listen** (Todo, Einkauf) nur, wo `"listen"` steht (oder in einem alten Eintrag mit `"art": "fragen"`).
+- **Sichtbar:** `projekte.mjs` meldet dem Server jede Minute die Projekt-Ordner; die App (ab 194) zeigt sie hellblau mit
+  einem Sternchen und „Projekt“.
+- **Lieferungen vom Connector:** `projekte.mjs` spiegelt die Textdateien (.tex .bib .md .txt .sty .cls .bst .csv, bis
+  400 KB je Datei, 2,5 MB je Projekt, ohne Verstecktes) auf den Server, damit ein claude.ai-Projekt sie lesen kann, und
+  schreibt Dateien, die es mit `notizbuch_projekt_datei_schreiben` schickt, in den Mac-Ordner: nie außerhalb (auch nicht
+  über symbolische Links), nie `notizbuch.json`, mit git-Commit, wo es git gibt oder LaTeX gesetzt wird. Eine .tex setzt
+  der LaTeX-Modus danach von selbst neu. Markdown und PDFs (`notizbuch_projekt_ablegen`) gehen direkt in den
+  Notizbuch-Ordner; bei gleichem Titel übernimmt das erste Gerät mit der neuen App die neue Fassung (setzt Markdown,
+  zählt Seiten), dann tauscht der Server das PDF.
 
-Der LaTeX-Modus setzt in einem Themenordner nichts. Test: `test/themen-test.mjs` (gegen einen lokalen Server wie
-`helper-test.mjs`).
+Zuordnung zu einem claude.ai-Projekt: Mathias sagt es im Chat; der Mac-Ordner bekommt die `notizbuch.json`, das
+claude.ai-Projekt einen Satz in seinen Anweisungen („Dein Notizbuch-Projekt ist SKR“). Tests: `test/themen-test.mjs`,
+`test/projekte-test.mjs` (gegen einen lokalen Server wie `helper-test.mjs`), Server `server/test/projekte.mjs`.
 
 ## Listen (listen.mjs, schrift.mjs)
 

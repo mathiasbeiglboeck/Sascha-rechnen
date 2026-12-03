@@ -1,0 +1,180 @@
+// BetterNotes – Projekt-Ordner im Helfer (geladen von helfer.mjs; Server: server/src/projekte.js).
+//
+// Ein Projekt-Ordner ist ein Ordner am Mac direkt unter den Wurzeln (etwa ~/Documents/ClaudeCode/SKR) mit einer
+// notizbuch.json {"ordner": "<Notizbuch-Ordner>"}. Dieses Modul
+// - meldet dem Server, welche Projekt-Ordner es gibt (die App färbt sie ein), welche Dokumente aus LaTeX gesetzt werden
+//   und welche Textdateien im Mac-Ordner liegen,
+// - spiegelt die Textdateien samt Inhalt auf den Server (der Connector liest sie, damit ein claude.ai-Projekt auf dem
+//   neuesten Stand weiterarbeitet),
+// - schreibt Dateien, die über den Connector kommen, in den Mac-Ordner (mit git-Commit; eine .tex setzt latex.mjs danach
+//   von selbst neu) und meldet den Auftrag als erledigt.
+// Es wacht auf, wenn der Server {type: "projekt"} schickt, und sonst jede Minute.
+
+import fs from "node:fs";
+import path from "node:path";
+
+// Wie WRITE_EXT im Server: Diese Endungen werden gespiegelt und dürfen geschrieben werden
+export const TEXT_EXT = [".tex", ".bib", ".md", ".txt", ".sty", ".cls", ".bst", ".csv"];
+const MAX_FILE_BYTES = 400000;
+const MAX_MIRROR_BYTES = 2500000;
+const MAX_FILES = 400;
+const SKIP_DIRS = new Set(["node_modules", "__pycache__"]);
+
+/// Wie safePath im Server: relativ, ohne .., nichts Verstecktes, nicht notizbuch.json, nur Textendungen
+export function safePath(p) {
+  if (typeof p !== "string") return null;
+  const parts = p.replace(/\\/g, "/").split("/").filter((x) => x && x !== ".");
+  if (!parts.length || parts.length > 6) return null;
+  if (parts.some((x) => x === ".." || x.startsWith(".") || x.length > 120 || /[\u0000-\u001f]/.test(x))) return null;
+  const clean = parts.join("/");
+  if (clean.toLowerCase() === "notizbuch.json") return null;
+  const dot = clean.lastIndexOf(".");
+  if (dot < 0 || !TEXT_EXT.includes(clean.slice(dot).toLowerCase())) return null;
+  return clean;
+}
+
+/// Die Textdateien eines Projekts: [{pfad, size, modified}] (Tiefe bis 4, ohne Verstecktes, höchstens MAX_FILES)
+export function textFiles(dir) {
+  const out = [];
+  const walk = (sub, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(path.join(dir, sub), { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (out.length >= MAX_FILES) return;
+      if (e.name.startsWith(".") || SKIP_DIRS.has(e.name)) continue;
+      const rel = sub ? `${sub}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (depth < 4) walk(rel, depth + 1);
+        continue;
+      }
+      if (!e.isFile() || !safePath(rel)) continue;
+      try {
+        const st = fs.statSync(path.join(dir, rel));
+        out.push({ pfad: rel, size: st.size, modified: Math.round(st.mtimeMs) / 1000 });
+      } catch {}
+    }
+  };
+  walk("", 0);
+  return out;
+}
+
+export function create({ api, log, projects, latexDocs, commit, now = Date.now }) {
+  let lastReport = "", lastReportAt = 0;
+  const mirrored = new Map(); // Ordner (klein) → Map pfad → "size:modified", was der Server hat
+  let running = false, again = false;
+
+  async function step(why) {
+    const list = projects();
+    // 1. Aufträge zuerst (danach zeigt der Spiegel schon den neuen Stand)
+    let ops = [];
+    try {
+      ops = ((await api("GET", "/api/projekte")).data.ops || []).filter((o) => o.status === "offen" && o.kind === "datei");
+    } catch (e) {
+      if (e.status === 404) return; // Server ohne Projekt-Ordner (noch nicht aktualisiert)
+      throw e;
+    }
+    for (const op of ops) await runOp(op, list);
+    // 2. Welche Projekte es gibt
+    const report = list.map((p) => {
+      const files = textFiles(p.dir);
+      return { p, files, entry: { ordner: p.folder, name: p.name, latex: latexDocs(p), dateien: files.map((f) => ({ pfad: f.pfad, size: f.size, modified: f.modified })) } };
+    });
+    const text = JSON.stringify(report.map((r) => r.entry));
+    if (text !== lastReport || now() - lastReportAt > 30 * 60000) {
+      await api("PUT", "/api/projekte", { json: { projekte: report.map((r) => r.entry) } });
+      if (text !== lastReport) log(`Projekt-Ordner gemeldet (${why}): ${report.map((r) => r.entry.ordner).join(", ") || "keine"}`);
+      lastReport = text;
+      lastReportAt = now();
+    }
+    // 3. Spiegel der Textdateien
+    const keep = new Set();
+    for (const { p, files } of report) {
+      const k = p.folder.trim().toLocaleLowerCase("de");
+      keep.add(k);
+      const had = mirrored.get(k);
+      const set = [], seen = new Map();
+      let total = 0;
+      for (const f of files) {
+        if (f.size > MAX_FILE_BYTES || total + f.size > MAX_MIRROR_BYTES) continue;
+        total += f.size;
+        const sig = `${f.size}:${f.modified}`;
+        seen.set(f.pfad, sig);
+        if (had && had.get(f.pfad) === sig) continue;
+        let content;
+        try { content = fs.readFileSync(path.join(p.dir, f.pfad), "utf8"); } catch { seen.delete(f.pfad); continue; }
+        set.push({ pfad: f.pfad, text: content, modified: f.modified });
+      }
+      const remove = had ? [...had.keys()].filter((x) => !seen.has(x)) : [];
+      if (!had || set.length || remove.length) {
+        // In Stücken (eine Anfrage höchstens ~1 MB)
+        let first = !had, batch = [], size = 0;
+        const send = async (last) => {
+          await api("PUT", `/api/projekte/${encodeURIComponent(p.folder)}/dateien`,
+            { json: { alle: first, set: batch, remove: last ? remove : [] }, timeout: 120000 });
+          first = false;
+          batch = [];
+          size = 0;
+        };
+        for (const f of set) {
+          if (size + f.text.length > 1000000 && batch.length) await send(false);
+          batch.push(f);
+          size += f.text.length;
+        }
+        await send(true);
+        mirrored.set(k, seen);
+        if (had) log(`Projekt ${p.name}: Spiegel ${set.length} neu, ${remove.length} weg`);
+      }
+    }
+    for (const k of [...mirrored.keys()]) if (!keep.has(k)) mirrored.delete(k);
+  }
+
+  async function runOp(op, list) {
+    const p = list.find((x) => x.folder.trim().toLocaleLowerCase("de") === op.k);
+    const done = (ok, meldung) => api("POST", `/api/projekte/ops/${encodeURIComponent(op.id)}`, { json: { ok, meldung } });
+    if (!p) return done(false, "Diesen Projekt-Ordner gibt es am Mac nicht (mehr)");
+    const rel = safePath(op.pfad);
+    if (!rel || typeof op.inhalt !== "string") return done(false, "Pfad oder Inhalt ungültig");
+    const target = path.join(p.dir, rel);
+    // Kein Ausbruch über einen symbolischen Link im Projekt
+    const parent = path.dirname(target);
+    try {
+      fs.mkdirSync(parent, { recursive: true });
+      const real = fs.realpathSync(parent);
+      if (real !== p.dir && !real.startsWith(p.dir + path.sep)) return done(false, "Pfad zeigt aus dem Projekt hinaus");
+      if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) return done(false, "Ziel ist ein symbolischer Link");
+      // Was andere vorher geändert haben, als eigener Stand
+      await commit(p, "Stand vor einer Lieferung über den Connector").catch(() => null);
+      const tmp = `${target}.notizbuch-${process.pid}.tmp`;
+      fs.writeFileSync(tmp, op.inhalt);
+      fs.renameSync(tmp, target);
+      const hash = await commit(p, `Über den Connector: ${op.nachricht || rel}`).catch(() => null);
+      log(`Projekt ${p.name}: ${rel} geschrieben (${op.inhalt.length} Zeichen${hash ? `, git ${hash}` : ""})`);
+      return done(true, hash ? `geschrieben, git ${hash}` : "geschrieben");
+    } catch (e) {
+      log(`Projekt ${p.name}: ${rel} nicht geschrieben:`, e.message);
+      return done(false, `Am Mac nicht geschrieben: ${e.code || e.message}`);
+    }
+  }
+
+  function wake(why) {
+    if (running) {
+      again = true;
+      return;
+    }
+    running = true;
+    (async () => {
+      do {
+        again = false;
+        try {
+          await step(why);
+        } catch (e) {
+          log("Projekt-Ordner:", e.message || e);
+        }
+      } while (again);
+      running = false;
+    })();
+  }
+
+  return { wake, step };
+}

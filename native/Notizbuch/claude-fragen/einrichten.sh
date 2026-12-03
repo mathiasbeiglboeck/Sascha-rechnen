@@ -45,6 +45,8 @@ cp "$HERE/latex.mjs" "$DEST/latex.mjs"
 # Listen (Todo, Einkauf) mit der Schreibschrift: ebenso eigene Teile
 cp "$HERE/listen.mjs" "$DEST/listen.mjs"
 cp "$HERE/schrift.mjs" "$DEST/schrift.mjs"
+# Projekt-Ordner (projekte.mjs): melden, spiegeln, Lieferungen vom Connector schreiben
+cp "$HERE/projekte.mjs" "$DEST/projekte.mjs"
 mkdir -p "$DEST/schrift"
 cp "$HERE/schrift/EMSFelix.svg" "$HERE/schrift/LIZENZ.txt" "$DEST/schrift/"
 cp "$HERE/helfer.mjs" "$DEST/helfer.mjs"

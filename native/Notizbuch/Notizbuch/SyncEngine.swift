@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import PencilKit
 import os
 
@@ -29,6 +30,21 @@ struct RemoteMeta: Codable {
     var folderSet: Date?
     /// "md": Markdown aus dem Eingang. Solange es kein PDF hat, setzt es das erste Gerät, das es sieht (`typeset`)
     var source: String?
+    /// Eine neue Fassung, die ein Projekt über den Connector geliefert hat und die noch kein Gerät übernommen hat
+    /// (`adoptVersion`); fehlt meistens
+    var neu: PendingVersion?
+}
+
+/// Eine wartende neue Fassung: v = ihr Zeitstempel am Server (ms), type = "md" oder "pdf"
+struct PendingVersion: Codable {
+    var v: Int
+    var type: String
+}
+
+/// Ein Projekt-Ordner, wie ihn der Helfer am Mac meldet: Ordner im Notizbuch und Name des Ordners am Mac
+struct ProjectFolder: Codable {
+    var ordner: String
+    var name: String?
 }
 
 /// Was dieses Gerät über den Sync-Stand eines Dokuments weiß (liegt als sync.json im Dokumentordner)
@@ -678,8 +694,11 @@ final class SyncEngine: ObservableObject {
             for doc in store.documents { seqBefore[doc.id] = state(doc.id).seq }
             let lostBefore = lostAtServer
             let arrivalsBefore = foreignArrivals
-            struct Library: Decodable { var docs: [RemoteMeta] }
-            let remote = try Self.decoder.decode(Library.self, from: try await request("GET", "/api/library")).docs
+            struct Library: Decodable { var docs: [RemoteMeta]; var projekte: [ProjectFolder]? }
+            let library = try Self.decoder.decode(Library.self, from: try await request("GET", "/api/library"))
+            let remote = library.docs
+            // Ältere Server kennen keine Projekt-Ordner: dann bleibt, was zuletzt bekannt war
+            if let projects = library.projekte { store.setProjectFolders(projects) }
             var remoteByID: [UUID: RemoteMeta] = [:]
             for r in remote { remoteByID[r.id] = r }
             remoteSeqs = remoteByID.mapValues { $0.strokeSeq ?? 0 }
@@ -874,6 +893,11 @@ final class SyncEngine: ObservableObject {
                 }
             }
             for r in markdownWaiting { typeset(r) }
+            // Neue Fassungen aus einem Projekt: übernimmt das erste Gerät, das sie sieht (nur bei Dokumenten, die hier liegen)
+            for r in remote where r.neu != nil && r.deleted != true && r.kind == .pdf
+                && store.documents.contains(where: { $0.id == r.id }) {
+                adoptVersion(r)
+            }
 
             // 3. Eigene Dokumente hochladen, wenn neu oder neuer, oder wenn hier eine neuere Seitenänderung liegt
             //    (der Server übernimmt die dann auch in einen sonst neueren Stand)
@@ -951,6 +975,36 @@ final class SyncEngine: ObservableObject {
                 let failures = (typesetRetry[r.id]?.failures ?? 0) + 1
                 typesetRetry[r.id] = (Date().addingTimeInterval(min(60 * pow(2, Double(failures - 1)), 3600)), failures)
                 Log.sync.error("Markdown \(r.id.uuidString, privacy: .public) nicht gesetzt: \(error.localizedDescription, privacy: .public)")
+                typesetting.remove(r.id)
+                return
+            }
+            typesetting.remove(r.id)
+            await syncLibrary()
+        }
+    }
+
+    /// Eine neue Fassung aus einem Projekt (Connector, notizbuch_projekt_ablegen): holen, Markdown auf Seiten setzen bzw.
+    /// das PDF prüfen, Seiten zählen und dem Server geben (PUT /api/neu/<id>?v&pages). Erst dann tauscht der Server das
+    /// PDF aus (neue pdfVersion), und alle Geräte holen es wie jedes neue PDF; die Striche bleiben, wo sie sind. Übernimmt
+    /// ein anderes Gerät schneller, lehnt der Server ab, und der nächste Abgleich holt dessen PDF
+    private func adoptVersion(_ r: RemoteMeta) {
+        guard let neu = r.neu, !typesetting.contains(r.id), (typesetRetry[r.id]?.after ?? .distantPast) <= Date() else { return }
+        typesetting.insert(r.id)
+        Task {
+            do {
+                let data = try await request("GET", "/api/neu/\(Self.path(r.id))")
+                let pdf = neu.type == "md"
+                    ? try await MarkdownTypesetter.pdf(from: try MarkdownTypesetter.text(of: data), title: r.title) : data
+                guard let doc = PDFDocument(data: pdf), doc.pageCount > 0 else {
+                    throw NSError(domain: "Notizbuch", code: 1, userInfo: [NSLocalizedDescriptionKey: "Die neue Fassung ist kein lesbares PDF"])
+                }
+                _ = try await request("PUT", "/api/neu/\(Self.path(r.id))?v=\(neu.v)&pages=\(doc.pageCount)", body: pdf,
+                                      contentType: "application/pdf")
+                typesetRetry[r.id] = nil
+            } catch {
+                let failures = (typesetRetry[r.id]?.failures ?? 0) + 1
+                typesetRetry[r.id] = (Date().addingTimeInterval(min(60 * pow(2, Double(failures - 1)), 3600)), failures)
+                Log.sync.error("Neue Fassung \(r.id.uuidString, privacy: .public) nicht übernommen: \(error.localizedDescription, privacy: .public)")
                 typesetting.remove(r.id)
                 return
             }

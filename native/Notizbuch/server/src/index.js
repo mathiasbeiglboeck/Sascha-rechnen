@@ -25,6 +25,7 @@ import listenHTML from "./liste.html";
 import { LIST_ICONS } from "./listen-icons.js";
 import { SCHRIFT } from "./schrift.js";
 import { listenMethods, setupListen } from "./listen.js";
+import { projekteMethods, setupProjekte } from "./projekte.js";
 
 const CHUNK = 1024 * 1024;
 const RECIPIENTS = ["claude", "chatgpt"];
@@ -200,6 +201,7 @@ export class Store extends DurableObject {
       CREATE INDEX IF NOT EXISTS lern_log_seq ON lern_log (seq);
     `);
     setupListen(this.sql);
+    setupProjekte(this.sql);
     // Lebenszeichen des Helfers am Mac: beantwortet, ohne das Objekt zu wecken (kostet so gut wie nichts)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -258,6 +260,13 @@ export class Store extends DurableObject {
       }
       // Listen (Todo, Einkauf): Stand vom Helfer, Aufträge von überall (siehe listen.js)
       if (area === "listen") return await this.listenRoute(request, id, sub, extra);
+      // Projekt-Ordner: Stand vom Helfer, Lieferungen vom Connector (siehe projekte.js)
+      if (area === "projekte") return await this.projekteRoute(request, url, id, sub, extra);
+      // Eine neue Fassung eines Dokuments (projekte.js): die App holt sie und legt das übernommene PDF ab
+      if (area === "neu" && id && !sub && method === "GET") return this.blobResponse(`neu/${id}`);
+      if (area === "neu" && id && !sub && method === "PUT") {
+        return json(this.takeVersion(id, await request.arrayBuffer(), url.searchParams.get("v"), url.searchParams.get("pages")));
+      }
       if (area === "share" && id && method === "POST") return json({ token: this.shareToken(id) });
       if (area === "share" && id && method === "DELETE") {
         this.sql.exec("DELETE FROM shares WHERE doc = ?", id);
@@ -265,7 +274,7 @@ export class Store extends DurableObject {
         return json({ ok: true });
       }
 
-      if (area === "library" && !id && method === "GET") return json({ docs: this.library() });
+      if (area === "library" && !id && method === "GET") return json({ docs: this.library(), projekte: this.projectFolders() });
       if (area === "library" && id && method === "PUT") return json(this.putMeta(id, await request.json()));
 
       if (area === "doc" && id && sub === "sync" && method === "POST") return json(this.syncDoc(id, await request.json()));
@@ -313,10 +322,13 @@ export class Store extends DurableObject {
     // Höchste Änderungsnummer je Dokument einzeln über den Index (doc, seq): eine gelesene Zeile je Dokument.
     // Ein GROUP BY über alle Striche las bei jedem Abgleich der Bibliothek (alle 20 s je Gerät) jeden Strich samt
     // Grabsteinen und erschöpfte so das Tageslimit des Gratis-Tarifs (5 Millionen gelesene Zeilen am Tag).
+    // Wartende neue Fassungen (projekte.js) in einer Abfrage, nur die Zeilen mit neu/…
+    const neu = this.pendingVersions();
     return this.sql.exec("SELECT id, meta FROM docs").toArray().map((r) => ({
       ...JSON.parse(r.meta),
       strokeSeq: this.sql.exec("SELECT MAX(seq) AS s FROM strokes WHERE doc = ?", r.id).one().s || 0,
       hasPDF: this.sql.exec("SELECT 1 FROM blobmeta WHERE key = ?", `pdf/${r.id}`).toArray().length > 0,
+      ...(neu.has(r.id) ? { neu: neu.get(r.id) } : {}),
     }));
   }
 
@@ -1211,20 +1223,24 @@ export class Store extends DurableObject {
     if (!isPDF && !markdownRequested(request, url)) {
       throw new Error("Das ist kein PDF. Markdown bitte mit ?type=md (oder Content-Type: text/markdown) schicken");
     }
+    // Was Claude oder ChatGPT schicken, landet im Ordner „temp“ (die App löscht es dort nach 2 Wochen)
+    const text = isPDF ? null : markdownText(bytes);
+    const title = url.searchParams.get("title") || (text && markdownTitle(text)) || "Aus dem Eingang";
+    return this.inboxCreate(bytes, { isPDF, text, title, folder: "temp" });
+  }
+
+  /// Ein neues Dokument aus dem Eingang bzw. einer Lieferung an ein Projekt (projekte.js) im Ordner `folder`
+  inboxCreate(bytes, { isPDF, text, title, folder }) {
     const id = crypto.randomUUID().toUpperCase();
     const now = Date.now() / 1000;
-    // Was Claude oder ChatGPT schicken, landet im Ordner „temp“ (die App löscht es dort nach 2 Wochen)
-    const meta = { id, title: "", kind: "pdf", created: now, modified: now, pageCount: 0, layoutVersion: 2, folder: "temp" };
+    const meta = { id, title: clipTitle(title), kind: "pdf", created: now, modified: now, pageCount: 0, layoutVersion: 2, folder };
     if (isPDF) {
-      meta.title = clipTitle(url.searchParams.get("title") || "Aus dem Eingang");
       this.putBlob(`pdf/${id}`, bytes, "application/pdf");
       this.putMeta(id, meta);
       return { id, title: meta.title };
     }
     // Markdown: ein PDF-Dokument, das noch kein PDF hat. Das erste Gerät mit einer App, die Markdown kennt, setzt es
     // und lädt das PDF hoch (putFirstPDF); ältere Apps übergehen PDF-Dokumente ohne PDF, sehen es also erst danach
-    const text = markdownText(bytes);
-    meta.title = clipTitle(url.searchParams.get("title") || markdownTitle(text) || "Aus dem Eingang");
     meta.source = "md";
     const utf8 = new TextEncoder().encode(text);
     this.ctx.storage.transactionSync(() => {
@@ -1306,7 +1322,7 @@ export class Store extends DurableObject {
 
 /// Name eines Dokuments aus dem Eingang: höchstens 200 Zeichen, ohne ein halbes Zeichenpaar am Ende (etwa von einem
 /// Emoji). Das ergäbe JSON, das die Apps nicht lesen können, und damit hielte die ganze Bibliothek auf allen Geräten an
-function clipTitle(s) {
+export function clipTitle(s) {
   return clip(s, 200);
 }
 
@@ -1324,7 +1340,7 @@ function markdownRequested(request, url) {
 }
 
 /// Der Text eines Markdown aus dem Eingang: UTF-8 (ein BOM fällt weg), nicht leer, nicht zu groß, keine Binärdatei
-function markdownText(bytes) {
+export function markdownText(bytes) {
   if (bytes.byteLength > MAX_MARKDOWN_BYTES) throw new Error(`Markdown zu groß (höchstens ${MAX_MARKDOWN_BYTES / 1024} KB)`);
   let text;
   try {
@@ -1339,7 +1355,7 @@ function markdownText(bytes) {
 
 /// Name für Markdown ohne ?title: title im Vorspann (YAML zwischen --- am Anfang), sonst die erste Überschrift
 /// (# bis ###) außerhalb von Codeblöcken, ohne Markdown-Zeichen
-function markdownTitle(text) {
+export function markdownTitle(text) {
   const lines = text.split(/\r\n?|\n/);
   let start = 0;
   if (/^---[ \t]*$/.test(lines[0])) {
@@ -1589,3 +1605,4 @@ function takeStructure(target, other) {
 }
 
 Object.assign(Store.prototype, listenMethods);
+Object.assign(Store.prototype, projekteMethods);

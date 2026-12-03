@@ -155,6 +155,8 @@ let LX = null;
 let LXmod = null;
 // listen.mjs (Todo- und Einkaufsliste): sein Teil mit Zustand; null, wenn es fehlt
 let LS = null;
+// Projekt-Ordner (projekte.mjs): melden, Textdateien spiegeln, Lieferungen vom Connector schreiben
+let PJ = null;
 
 // ---------- Server ----------
 
@@ -228,6 +230,7 @@ function connect() {
     }
     if (msg.type === "ask") wake("neue Frage");
     else if (msg.type === "liste" || msg.type === "liste-striche") LS?.wake(msg.type);
+    else if (msg.type === "projekt") PJ?.wake("Lieferung");
     else if (msg.type === "cancel" && typeof msg.id === "string") cancel(msg.id);
   });
   const closed = () => {
@@ -1058,8 +1061,7 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
     return { ok: false, setup: true, error: "Claude Code ist am Mac nicht zu finden. Im Terminal claude installieren und anmelden." };
   }
   const caps = await claudeCaps(bin);
-  state.latex = state.latex || {};
-  const proj = (state.latex[project.dir] = state.latex[project.dir] || {});
+  const proj = projectChat(project.dir);
   const spot = LX.sourceSpot(project, file, job.anchor);
   // Was andere (Threads, Mathias) seit dem letzten Mal geändert haben, als eigener Stand vor dem Auftrag
   await LX.commit(project, "Stand vor einem Auftrag vom iPad").catch(() => null);
@@ -1142,6 +1144,25 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
 
 let libCache = { at: 0, docs: null };
 
+/// Der eine fortlaufende Chat eines Projekt-Ordners (Mathias' Wunsch 2.12.: ein Claude je Projekt, gleich ob die Frage
+/// aus einem LaTeX-Dokument oder einem anderen Dokument des Ordners kommt). Übernimmt einen Chat von früher, als
+/// LaTeX-Projekte (state.latex) und Themenordner (state.themen) getrennt waren.
+function projectChat(dir) {
+  state.projekte = state.projekte || {};
+  if (!state.projekte[dir]) {
+    const old = state.latex?.[dir]?.session || state.themen?.[dir]?.session;
+    state.projekte[dir] = old ? { session: old } : {};
+  }
+  return state.projekte[dir];
+}
+
+/// Die Wurzeln, unter denen die Projekt-Ordner am Mac liegen (direkte Unterordner mit notizbuch.json)
+function projectRoots() {
+  const c = config.latex || {};
+  const home = os.homedir();
+  return (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map((r) => r.replace(/^~(?=$|\/)/, home));
+}
+
 /// Ordner des Dokuments im Notizbuch (aus der Bibliothek, höchstens 30 s alt); null, wenn keiner oder nicht erreichbar
 async function docFolder(id) {
   if (!libCache.docs || Date.now() - libCache.at > 30000 || !libCache.docs.some((d) => d.id === id)) {
@@ -1161,11 +1182,10 @@ async function findTopic(job) {
   if (!LXmod) return null;
   const c = config.latex || {};
   if (c.an === false) return null;
-  const home = os.homedir();
-  const roots = (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map((r) => r.replace(/^~(?=$|\/)/, home));
+  // Jeder Projekt-Ordner (auch einer mit LaTeX): Fragen aus seinen übrigen Dokumenten gehen an denselben Claude
   let topics;
   try {
-    topics = LXmod.findProjects(roots).filter((p) => p.cfg?.art === "fragen");
+    topics = LXmod.findProjects(projectRoots()).filter((p) => !p.cfg?.kaputt);
   } catch {
     return null;
   }
@@ -1297,8 +1317,7 @@ async function topicClaude(job, dir, files, level, topic, claimed = Date.now()) 
   if (!bin) {
     return { ok: false, setup: true, error: "Claude Code ist am Mac nicht zu finden. Im Terminal claude installieren und anmelden." };
   }
-  state.themen = state.themen || {};
-  const th = (state.themen[topic.dir] = state.themen[topic.dir] || {});
+  const th = projectChat(topic.dir);
   const doc = (state.docs[job.doc.id] = state.docs[job.doc.id] || {});
   log(job.id, `Themenordner ${topic.name} (Notizbuch-Ordner „${topic.folder}“)`);
   const others = await folderDocs(job, dir, topic, claimed);
@@ -2381,11 +2400,9 @@ try {
     HOME, api, log, getConfig: () => config, W: W2, findClaude, claudeCaps, runClaude, parseResult,
     topics: () => {
       if (!LXmod) return [];
-      const c = config.latex || {};
-      const home = os.homedir();
-      const roots = (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map((r) => r.replace(/^~(?=$|\/)/, home));
       try {
-        return LXmod.findProjects(roots).filter((p) => p.cfg?.art === "fragen");
+        // Listen nur, wo notizbuch.json sie nennt ("listen"), oder in einem alten Themenordner ("art": "fragen")
+        return LXmod.findProjects(projectRoots()).filter((p) => p.cfg?.listen || p.cfg?.art === "fragen");
       } catch {
         return [];
       }
@@ -2397,6 +2414,40 @@ try {
   LS = null;
   log("Listen aus:", e.message);
 }
+
+// Projekt-Ordner (projekte.mjs). Fehlt das Modul oder geht es nicht, läuft alles andere wie bisher
+try {
+  if (!LXmod || !LX) throw new Error("ohne LaTeX-Modul");
+  const X = await import(new URL("./projekte.mjs", import.meta.url));
+  PJ = X.create({
+    api, log,
+    projects: () => {
+      if ((config.latex || {}).an === false) return [];
+      try {
+        return LXmod.findProjects(projectRoots()).filter((p) => !p.cfg?.kaputt);
+      } catch {
+        return [];
+      }
+    },
+    // Die Dokumente, die der LaTeX-Modus ins Notizbuch setzt: [{doc, datei}]
+    latexDocs: (p) => LXmod.mainFiles(p).map((datei) => {
+      try {
+        const z = JSON.parse(fs.readFileSync(path.join(p.dir, ".notizbuch", datei.replace(/\.tex$/, ""), "zustand.json"), "utf8"));
+        return typeof z?.doc === "string" ? { doc: z.doc, datei } : null;
+      } catch {
+        return null;
+      }
+    }).filter(Boolean),
+    // git nur, wo es schon eines gibt oder LaTeX gesetzt wird (sonst landeten etwa PDFs eines Themenordners im Archiv)
+    commit: (p, message) => (fs.existsSync(path.join(p.dir, ".git")) || LXmod.mainFiles(p).length ? LX.commit(p, message) : Promise.resolve(null)),
+  });
+  PJ.wake("Start");
+  setInterval(() => PJ.wake("Zeit"), 60000);
+} catch (e) {
+  PJ = null;
+  log("Projekt-Ordner aus:", e.message);
+}
+
 prune();
 {
   const bin = findClaude();

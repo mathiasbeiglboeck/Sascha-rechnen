@@ -377,9 +377,8 @@ export function findProjects(roots, log = null) {
 
 /// Haupt-.tex eines Projekts: die in notizbuch.json genannten, sonst jede .tex direkt im Ordner mit \documentclass
 export function mainFiles(project) {
-  // Ein Themenordner (notizbuch.json mit "art": "fragen", etwa ME) setzt nichts: Er gibt nur den Fragen aus seinem
-  // Notizbuch-Ordner einen gemeinsamen Claude (helfer.mjs, topicClaude)
-  if (project.cfg?.art === "fragen") return [];
+  // Jeder Projekt-Ordner setzt seine .tex (seit 2.12. eine Sorte Projekt-Ordner; "latex": false schaltet es ab)
+  if (project.cfg?.latex === false) return [];
   if (Array.isArray(project.files)) return project.files.filter((f) => typeof f === "string" && f.endsWith(".tex"));
   let names = [];
   try { names = fs.readdirSync(project.dir); } catch { return []; }
