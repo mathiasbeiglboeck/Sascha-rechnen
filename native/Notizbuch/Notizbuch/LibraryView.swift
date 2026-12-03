@@ -14,7 +14,10 @@ struct LibraryView: View {
     @State private var importing = false
     @State private var renaming: NoteDocument?
     @State private var newTitle = ""
+    /// Gerade gelöscht, noch rückgängig zu machen: schon unsichtbar, endgültig weg erst nach ein paar Sekunden
+    /// (Wunsch 3.12.: Löschen ohne Nachfrage, dafür kurz „Rückgängig“)
     @State private var deleting: NoteDocument?
+    @State private var deleteTimer: Task<Void, Never>?
     @State private var importError: String?
     /// So viele importierte Markdown-Dateien werden gerade auf Seiten gesetzt
     @State private var typesetting = 0
@@ -36,7 +39,7 @@ struct LibraryView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 24)], spacing: 28) {
                     if currentFolder == nil {
                         ForEach(folders, id: \.self) { name in
-                            FolderCard(name: name, count: store.documents.filter { $0.folder == name }.count,
+                            FolderCard(name: name, count: shownDocs.filter { $0.folder == name }.count,
                                        isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name))
                                 .onTapGesture { currentFolder = name }
                                 .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
@@ -64,7 +67,7 @@ struct LibraryView: View {
                                 } label: { Label("Umbenennen", systemImage: "pencil") }
                                 moveMenu(doc)
                                 Button(role: .destructive) {
-                                    deleting = doc
+                                    startDelete(doc)
                                 } label: { Label("Löschen", systemImage: "trash") }
                             }
                     }
@@ -101,6 +104,8 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: scenePhase) { _, phase in
+                // Im Hintergrund wird nicht mehr rückgängig gemacht: jetzt endgültig löschen
+                if phase != .active { commitDelete() }
                 if phase == .active {
                     Task {
                         let before = sync.lastSync
@@ -236,14 +241,25 @@ struct LibraryView: View {
                     }
                 }
             }
-            .confirmationDialog("„\(deleting?.title ?? "")“ löschen?",
-                                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                                titleVisibility: .visible) {
-                Button("Löschen", role: .destructive) { if let doc = deleting {
-                    sync.noteDeleted(doc.id)
-                    store.delete(doc)
-                } }
+            .overlay(alignment: .bottom) {
+                if let doc = deleting {
+                    HStack(spacing: 16) {
+                        Text("„\(doc.title)“ gelöscht")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button("Rückgängig") { undoDelete() }
+                            .fontWeight(.semibold)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(radius: 6, y: 2)
+                    .padding(.bottom, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .animation(.easeOut(duration: 0.2), value: deleting?.id)
             .alert("Neuer Ordner", isPresented: $askingFolderName) {
                 TextField("Name", text: $folderName)
                 Button("Abbrechen", role: .cancel) { moving = nil }
@@ -350,7 +366,41 @@ extension LibraryView {
     }
 
     private var visibleDocs: [NoteDocument] {
-        store.documents.filter { $0.folder == currentFolder }
+        shownDocs.filter { $0.folder == currentFolder }
+    }
+
+    /// Alle Dokumente ohne das gerade gelöschte
+    private var shownDocs: [NoteDocument] {
+        guard let gone = deleting?.id else { return store.documents }
+        return store.documents.filter { $0.id != gone }
+    }
+
+    /// Sofort weg aus der Übersicht, ohne Nachfrage; ein paar Sekunden lang lässt es sich zurückholen
+    private func startDelete(_ doc: NoteDocument) {
+        commitDelete()
+        deleting = doc
+        deleteTimer = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            commitDelete()
+        }
+    }
+
+    private func undoDelete() {
+        deleteTimer?.cancel()
+        deleteTimer = nil
+        deleting = nil
+    }
+
+    /// Das gerade gelöschte Dokument endgültig löschen (auch am Server und auf den anderen Geräten)
+    private func commitDelete() {
+        deleteTimer?.cancel()
+        deleteTimer = nil
+        guard let gone = deleting else { return }
+        deleting = nil
+        let doc = store.documents.first { $0.id == gone.id } ?? gone
+        sync.noteDeleted(doc.id)
+        store.delete(doc)
     }
 
     @ViewBuilder
