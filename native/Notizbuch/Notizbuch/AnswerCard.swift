@@ -45,7 +45,6 @@ final class AnswerCardController: UIHostingController<AnswerCard> {
 struct AnswerCard: View {
     @ObservedObject var model: AnswerCardModel
     @ObservedObject var asks: AskStore
-    @State private var confirmDelete = false
     @State private var copied = false
 
     var body: some View {
@@ -63,15 +62,6 @@ struct AnswerCard: View {
             copied = false
             markSeen(asks.ask(model.doc, model.askID))
         }
-        .confirmationDialog("Markierung löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) { model.onDelete(model.askID) }
-        } message: {
-            Text(ask?.isWaiting == true
-                 ? "Die Frage wird zurückgezogen, auf allen Geräten."
-                 : ask?.notes?.isEmpty == false
-                 ? "Markierung, Antwort und was Claude ins Dokument geschrieben hat, verschwinden auf allen Geräten."
-                 : "Markierung und Antwort verschwinden auf allen Geräten.")
-        }
     }
 
     private func header(_ ask: Ask?) -> some View {
@@ -87,8 +77,11 @@ struct AnswerCard: View {
             }
             Spacer()
             if let ask {
+                let canCopy = ask.isAnswered && ask.answer != nil
+                let ownNote = model.note.flatMap { note in ask.notes?.contains(where: { $0.wire == note.wire }) == true ? note : nil }
+                if canCopy || ownNote != nil {
                 Menu {
-                    if ask.isAnswered, let answer = ask.answer {
+                    if canCopy, let answer = ask.answer {
                         Button {
                             UIPasteboard.general.string = answer
                             copied = true
@@ -96,17 +89,12 @@ struct AnswerCard: View {
                             Label(copied ? "Kopiert" : "Antwort kopieren", systemImage: "doc.on.doc")
                         }
                     }
-                    if let note = model.note, ask.notes?.contains(where: { $0.wire == note.wire }) == true {
+                    if let note = ownNote {
                         Button(role: .destructive) {
                             model.onDeleteNote(ask.id, note)
                         } label: {
                             Label("Diese Notiz entfernen", systemImage: "eraser")
                         }
-                    }
-                    Button(role: .destructive) {
-                        confirmDelete = true
-                    } label: {
-                        Label(ask.isWaiting ? "Frage zurückziehen" : "Markierung löschen", systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -115,6 +103,19 @@ struct AnswerCard: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Mehr")
+                }
+                // Markierung löschen mit einem Tipp, ohne Nachfrage (Wunsch 3.12.): auf allen Geräten, samt Antwort und
+                // dem, was Claude ins Dokument geschrieben hat; eine wartende Frage wird zurückgezogen
+                Button(role: .destructive) {
+                    model.onDelete(model.askID)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.title3)
+                        .foregroundStyle(.red)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(ask.isWaiting ? "Frage zurückziehen" : "Markierung löschen")
             }
         }
         .padding(.leading, 16)
