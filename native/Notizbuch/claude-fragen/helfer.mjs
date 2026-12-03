@@ -1143,8 +1143,9 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   if (LX.projectStamp(project) === before) return { ...result, latex: true };
   // Geändert: gleich neu setzen; bei einem LaTeX-Fehler bekommt Claude ihn zurück (höchstens zweimal)
   // Das Dokument des Auftrags: danach der Auftrag selbst und Korrekturen an umgeschriebenen Stellen weg (aufgehoben in
-  // .notizbuch/<Name>/geloescht/), nur einmal, im ersten gelungenen Lauf. Bei einem Vorschlag (CLC) bleibt alles stehen
-  let cleaned = suggest, erased = 0;
+  // .notizbuch/<Name>/geloescht/), nur einmal, im ersten gelungenen Lauf. Bei einem Vorschlag (CLC) bleibt alles stehen,
+  // beim Verwerfen (CLX) auch: Sein Kommentar bleibt, nur der grüne Block ist weg (Mathias 3.12.)
+  let cleaned = suggest || job.mode === "discard", erased = 0;
   for (let round = 0; ; round++) {
     const built = await LX.buildProject(project, suggest ? "Vorschlag" : "Auftrag",
       cleaned ? {} : { file, erase: job.anchor, dropChanged: true });

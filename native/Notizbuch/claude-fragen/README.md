@@ -212,7 +212,7 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
   Zeilen weg; **CLC**/**CLC+** (mode `suggest`, schnell/gründlich) lassen Text und Kommentar stehen, Claude schreibt
   einen grünen Ersetzungsvorschlag `\nbSuggestion{…}` (Beschriftung „Suggestion:“, im Dokument nie Deutsch) unter den Absatz (Definition ergänzt Claude einmal in der
   Präambel); **CLA** (mode `approve`) übernimmt den markierten Vorschlag: ersetzt den ursprünglichen Text, entfernt
-  den Block und räumt wie bei CLD den Kommentar weg; **CLX** (mode `discard`) entfernt nur den grünen Block. CS, CS+ sind dort ausgegraut.
+  den Block und räumt wie bei CLD den Kommentar weg; **CLX** (mode `discard`) entfernt nur den grünen Block, sein handschriftlicher Kommentar bleibt stehen. CS, CS+ sind dort ausgegraut.
 - Zustand je Dokument in `<Projekt>/.notizbuch/<Name>/` (zustand.json, stand/, bau/, a4/, fehler.txt beim letzten Fehler).
 - Einstellungen in config.json des Helfers, alle wahlweise: `"latex": {"an": false}` schaltet ab, `"wurzeln"`, `"texbin"`
   (Vorgabe /Library/TeX/texbin), `"sekunden"`, `"ruhe"`.
