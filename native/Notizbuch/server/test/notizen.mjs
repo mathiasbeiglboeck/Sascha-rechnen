@@ -88,6 +88,9 @@ async function main() {
     const ap = uuid();
     r = await createAsk(doc, ap, { anchor, pv: 0, effort: "quick", created: 4, from: "iPad", mode: "approve" });
     ok(r.status === 200 && r.data.asks.find((a) => a.id === ap)?.mode === "approve", "mode approve kommt an", r.data);
+    const dc = uuid();
+    r = await createAsk(doc, dc, { anchor, pv: 0, effort: "quick", created: 5, from: "iPad", mode: "discard" });
+    ok(r.status === 200 && r.data.asks.find((a) => a.id === dc)?.mode === "discard", "mode discard kommt an", r.data);
   }
 
   const notes = [

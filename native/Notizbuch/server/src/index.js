@@ -44,7 +44,7 @@ const MAX_ANSWER_CHARS = 200000;
 const MAX_MARKDOWN_BYTES = 512 * 1024;
 const EFFORTS = ["quick", "thorough"];
 // „Claude schreiben lassen“: Claude antwortet mit Notizen, die die App gedruckt auf die Seiten setzt (siehe cleanNotes)
-const MODES = ["write", "suggest", "approve"]; // LaTeX-Modus: suggest = Vorschlag (CLC, CLC+), approve = übernehmen (CLA)
+const MODES = ["write", "suggest", "approve", "discard"]; // LaTeX-Modus: suggest = Vorschlag (CLC, CLC+), approve = übernehmen (CLA), discard = verwerfen (CLX)
 const MAX_NOTES = 100;
 const MAX_NOTE_CHARS = 8000;
 /// So oft schreibt Claude eine Antwort noch einmal, weil sich die Seiten änderten, während es schrieb (answerAsk)

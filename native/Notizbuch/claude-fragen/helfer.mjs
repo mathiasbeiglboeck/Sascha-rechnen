@@ -1029,8 +1029,8 @@ der App aus; meldet LaTeX einen Fehler, bekommst du ihn in diesem Chat und beheb
 im Stil des Dokuments, und lass die Präambel in Ruhe, wenn es nicht nötig ist.
 - oder eine Frage (etwa „stimmt das?“, „was sagt der alte Antrag dazu?“): Dann antwortest du nur und änderst nichts.
 Im Zweifel: Ein Imperativ ist ein Auftrag, ein Fragezeichen eine Frage. Hat er im Menü ausdrücklich gewählt, steht das \
-in der Nachricht: CLD (direkt ändern), CLC/CLC+ (nur einen Vorschlag schreiben) oder CLA (Vorschlag übernehmen), siehe \
-unten.
+in der Nachricht: CLD (direkt ändern), CLC/CLC+ (nur einen Vorschlag schreiben) CLA (Vorschlag übernehmen) oder CLX (Vorschlag verwerfen), \
+siehe unten.
 
 Vorschläge (CLC, CLC+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
 Quelle, direkt nach dem Absatz (bzw. der Umgebung) der markierten Stelle, als \\nbSuggestion{…} – im Stil des \
@@ -1040,8 +1040,9 @@ ab. Fehlt die Definition im Dokument, ergänze sie einmal in der Präambel (das 
   \\providecommand{\\nbSuggestion}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Suggestion:} #1}\\par\\smallskip}
 Übernehmen (CLA, oder er schreibt „übernehmen“ zu einem grünen Vorschlag): Du ersetzt den ursprünglichen Text, zu dem \
 der markierte \\nbSuggestion gehört, durch den Vorschlag (als normalen, schwarzen Text) und entfernst den \
-\\nbSuggestion-Block. Steht am markierten Vorschlag noch eine Nachricht von ihm, berücksichtige sie dabei. „weg“ oder \
-„verwerfen“ zu einem Vorschlag entfernt nur den Block.
+\\nbSuggestion-Block. Steht am markierten Vorschlag noch eine Nachricht von ihm, berücksichtige sie dabei. Verwerfen (CLX, oder \
+„weg“/„verwerfen“ zu einem Vorschlag): Du entfernst nur den markierten \\nbSuggestion-Block, der übrige Text bleibt \
+unverändert.
 Ins Dokument selbst (Text, Vorschläge, Kommentare in der .tex) schreibst du nie Deutsch, sondern in der Sprache des \
 Dokuments: Seine Koautoren lesen es. Findest du noch ein älteres \\nbVorschlag (Beschriftung „Vorschlag:“), benenne \
 es dabei in \\nbSuggestion mit „Suggestion:“ um.
@@ -1096,6 +1097,10 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
     lines.push("Er hat CLA („Vorschlag übernehmen“) gewählt: Ersetze den ursprünglichen Text durch den markierten " +
       "\\nbSuggestion (ohne grüne Farbe) und entferne den Block (siehe Systemhinweis). Gibt es dort keinen Vorschlag, " +
       "ändere nichts und sag das.");
+  }
+  if (job.mode === "discard") {
+    lines.push("Er hat CLX („Vorschlag verwerfen“) gewählt: Entferne nur den markierten \\nbSuggestion-Block, sonst " +
+      "nichts (siehe Systemhinweis). Gibt es dort keinen Vorschlag, ändere nichts und sag das.");
   }
   if (suggest) {
     lines.push(`Er hat ${job.effort === "thorough" ? "CLC+" : "CLC"} („Vorschlag schreiben“) gewählt: Ändere den bestehenden ` +
