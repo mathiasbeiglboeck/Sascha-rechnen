@@ -70,6 +70,35 @@ if (!fs.existsSync(path.join(texbin, "latexmk")) || !pdftotext) {
   }
 }
 
+// ---------- Dokument über mehrere lange Seiten: Linien „S. n“ und Sprungmarken auch ab der zweiten ----------
+if (fs.existsSync(path.join(texbin, "latexmk")) && pdftotext) {
+  const words = "game strategy equilibrium probability Markov chain optimal transport martingale value".split(" ");
+  const par = (k) => Array.from({ length: 140 }, (_, i) => words[(i * 7 + k) % words.length]).join(" ") + ".";
+  const paras = Array.from({ length: 150 }, (_, k) => (k % 15 === 0 ? `\\section{Part ${k / 15 + 1}}\n` : "") + par(k) + "\n");
+  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "SKR", dateien: ["lang.tex"] }));
+  fs.writeFileSync(path.join(proj, "lang.tex"), ["\\documentclass[11pt]{article}", "\\usepackage[a4paper,margin=2cm]{geometry}",
+    "\\begin{document}", "\\pagenumbering{roman}", "\\title{Long}\\maketitle", "\\pagenumbering{arabic}", ...paras, "\\end{document}", ""].join("\n"));
+  const project = L.findProjects([path.dirname(proj)])[0];
+  const r = await H.build(project, "lang.tex", "Test");
+  ok(r.ok, "langes Dokument setzbar", JSON.stringify(r).slice(0, 600));
+  const pdf = path.join(proj, ".notizbuch", "lang", "bau", "lang.pdf");
+  const pdfinfo = pdftotext.replace(/pdftotext$/, "pdfinfo");
+  const info = execFileSync(pdfinfo, [pdf], { encoding: "utf8" });
+  const longPages = Number(/Pages:\s+(\d+)/.exec(info)[1]);
+  const a4 = Number(/Pages:\s+(\d+)/.exec(execFileSync(pdfinfo, [path.join(proj, "lang.pdf")], { encoding: "utf8" }))[1]);
+  ok(longPages >= 2 && a4 > 20, "mehrere lange Seiten", `${longPages} lang, ${a4} A4`);
+  const dests = execFileSync(pdfinfo, ["-dests", pdf], { encoding: "utf8" });
+  const onPage = (k) => [...dests.matchAll(/^\s*(\d+) \[[^\]]*\] "nbS(\d+)"$/gm)].filter((m) => Number(m[1]) === k).map((m) => Number(m[2]));
+  const all = [...Array(longPages).keys()].flatMap((i) => onPage(i + 1)).sort((x, y) => x - y);
+  ok(onPage(2).length > 0, "Sprungmarken auch auf der zweiten langen Seite", dests);
+  ok(all.length >= a4 - 2 && all.every((n, i) => i === 0 || n > all[i - 1]), "fast jede A4-Seite hat ihre Marke", `${all.join(",")} von ${a4}`);
+  const p2 = execFileSync(pdftotext, ["-f", "2", "-l", "2", pdf, "-"], { encoding: "utf8" });
+  ok(/S\. \d+/.test(p2), "Beschriftung „S. n“ auf der zweiten langen Seite");
+  ok(/^\s*1 \[[^\]]*\] "nbTeX"$/m.test(dests) && !/^\s*2 \[[^\]]*\] "nbTeX"$/m.test(dests), "nbTeX nur auf Seite 1");
+  const p1 = execFileSync(pdftotext, ["-f", "1", "-l", "1", pdf, "-"], { encoding: "utf8" });
+  ok(/Built/.test(p1) && !/Built/.test(p2), "graue Zeile nur auf Seite 1");
+}
+
 // ---------- iCloud-Abgleich ----------
 {
   const remote = path.join(icloud, "SKR", "paper.tex"), local = path.join(proj, "paper.tex");

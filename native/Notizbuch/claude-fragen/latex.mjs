@@ -51,15 +51,20 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
 \def\nb@inplace#1{\@ifundefined{#1}{}{\expandafter\def\csname #1\endcsname{\@ifnextchar[{\nb@inplace@a{#1}}{\nb@inplace@a{#1}[]}}%
   \expandafter\def\csname end#1\endcsname{\end{minipage}\par\addvspace{\intextsep}}}}
 \def\nb@inplace@a#1[#2]{\par\addvspace{\intextsep}\noindent\begin{minipage}{\linewidth}\def\@captype{#1}}
+% Die wievielte lange Seite gerade ausgegeben wird (nicht \value{page}: \pagenumbering setzt den Zähler zurück)
+\newcount\nb@ship
 \nb@hook{%
+  \ifdefined\AddToHook\AddToHook{shipout/background}{\global\advance\nb@ship\@ne}\fi
   \@ifpackageloaded{float}{\nb@hier@H{figure}\nb@hier@H{table}\nb@hier@H{algorithm}}{\nb@inplace{figure}\nb@inplace{table}}%
   \ifdefined\nbMarken\InputIfFileExists{\nbMarken}{}{}\fi
-  \@ifundefined{nb@allemarken}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \nb@allemarken\fi}\fi}%
+  % Linien je lange Seite: \nb@marken@<k> (marken.tex); eine alte marken.tex kannte nur Seite 1
+  \@ifundefined{nb@allemarken}{}{\global\expandafter\let\csname nb@marken@1\endcsname\nb@allemarken}%
+  \ifdefined\AddToHook\AddToHook{shipout/background}{\@ifundefined{nb@marken@\the\nb@ship}{}{\csname nb@marken@\the\nb@ship\endcsname}}\fi
   % Kennzeichen „vom Helfer aus LaTeX gesetzt“: Die App bietet dann im Lasso-Menü CL, CL+ an
-  \ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \put(0,0){\nb@dest{nbTeX}}\fi}\fi
+  \ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\nb@ship=\@ne \put(0,0){\nb@dest{nbTeX}}\fi}\fi
   % Graue Zeile oben rechts: wann gesetzt, wann die Quelle zuletzt gespeichert wurde (stand.tex vom Helfer)
   \ifdefined\nbStand\InputIfFileExists{\nbStand}{}{}\fi
-  \@ifundefined{nb@stand}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\value{page}=1 \nb@standzeile\fi}\fi}%
+  \@ifundefined{nb@stand}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\nb@ship=\@ne \nb@standzeile\fi}\fi}%
   \@ifundefined{nb@hoehe}{\gdef\nb@hoehe{14450pt}}{}%
   \global\paperheight=\nb@hoehe\relax
   \@ifundefined{pdfpageheight}{}{\global\pdfpageheight=\paperheight}%
@@ -484,21 +489,28 @@ export function pageStarts(a4, long, projectDir) {
       return !(last && r.n <= 6 && prev && prev.page === r.page && r.top - prev.bottom > 15);
     });
   };
-  const a = ordinals(body(inProject(a4))), l = ordinals(body(inProject(long).filter((r) => r.page === 1)));
+  const a = ordinals(body(inProject(a4))), l = ordinals(body(inProject(long)));
   const byKey = new Map(l.map((r) => [r.key, r]));
   const out = [];
   const pages = Math.max(0, ...a.map((r) => r.page));
   for (let p = 2; p <= pages; p++) {
     const first = a.find((r) => r.page === p);
     const hit = first && byKey.get(first.key);
-    if (hit) out.push({ page: p, y: Math.max(0, hit.top / PT_TO_BP - 3) });
+    // long: die lange Seite, auf der die A4-Seite beginnt (ein Dokument über 5 m hat mehrere)
+    if (hit) out.push({ page: p, long: hit.page, y: Math.max(0, hit.top / PT_TO_BP - 3) });
   }
   return out;
 }
 
 export function marksTeX(starts) {
   // Wird mitten im Dokument gelesen, wo @ kein Buchstabe ist
-  return `\\makeatletter\\gdef\\nb@allemarken{${starts.map((s) => `\\nb@m{${s.y.toFixed(2)}}{${s.page}}`).join("")}}\\makeatother\n`;
+  const byLong = new Map();
+  for (const s of starts) {
+    const k = s.long || 1;
+    byLong.set(k, (byLong.get(k) || "") + `\\nb@m{${s.y.toFixed(2)}}{${s.page}}`);
+  }
+  const defs = [...byLong].map(([k, m]) => `\\expandafter\\gdef\\csname nb@marken@${k}\\endcsname{${m}}`).join("");
+  return `\\makeatletter${defs}\\makeatother\n`;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
