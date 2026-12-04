@@ -74,6 +74,8 @@ html,body { margin:0; background:var(--bg); color:var(--text); font-family:var(-
 #pages { max-width:1100px; margin:0 auto; padding:6px 0 40px; }
 .page { position:relative; background:#fff; margin:0 auto 6px; }
 .page canvas { position:absolute; inset:0; width:100%; height:100%; }
+/* Lange Seiten (LaTeX): Hintergrund und Tinte bekommen nur einen Ausschnitt um die sichtbare Stelle, siehe wake() */
+.page canvas.bg, .page canvas.draw { bottom:auto; pointer-events:none; }
 .page svg.ptr { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:hidden; }
 .page svg.ptr path { fill:none; stroke-linecap:round; stroke-linejoin:round; }
 body.pointing .page canvas.ink { cursor:crosshair; }
@@ -419,12 +421,14 @@ function buildPages() {
   }
   while (els.length < frames.length) {
     const div = document.createElement("div"); div.className = "page";
-    const bg = document.createElement("canvas"), ink = document.createElement("canvas"); ink.className = "ink";
-    for (const c of [bg, ink]) { c.width = 0; c.height = 0; }
+    // bg und draw tragen die Bilder, ink (ohne Bildspeicher) nimmt Stift und Finger über die ganze Seite an
+    const bg = document.createElement("canvas"), draw = document.createElement("canvas"), ink = document.createElement("canvas");
+    bg.className = "bg"; draw.className = "draw"; ink.className = "ink";
+    for (const c of [bg, draw, ink]) { c.width = 0; c.height = 0; }
     const ptr = document.createElementNS(SVGNS, "svg"); ptr.setAttribute("class", "ptr");
     ptr.setAttribute("preserveAspectRatio", "none");
-    div.append(bg, ink, ptr); holder.appendChild(div);
-    const el = { div, bg, ink, ptr, rendered: 0, live: false, index: els.length };
+    div.append(bg, draw, ink, ptr); holder.appendChild(div);
+    const el = { div, bg, draw, ink, ptr, rendered: 0, live: false, index: els.length, y0: 0, y1: 0 };
     els.push(el); attachDrawing(el); observer.observe(div);
   }
   els.forEach((el, i) => {
@@ -441,19 +445,51 @@ function isVisible(div) { const r = div.getBoundingClientRect(); return r.bottom
 // Nur Seiten in Sichtweite bekommen Bildspeicher. Sonst geht Safari am iPad
 // bei vielen Seiten der Speicher aus („Diese Seite kann nicht geöffnet werden“).
 function pixelRatio() { return Math.min(devicePixelRatio || 1, 2); }
-function wake(el) {
-  if (!el || el.live) return;
+// Lange Seiten (LaTeX-Modus, eine Seite ist dort oft 20 A4 hoch) bekämen sonst Bilder mit 100 Mio. Pixeln und mehr:
+// Safari am iPad zeichnet über rund 16 Mio. Pixel gar nichts mehr, und bis dahin rechnet pdf.js ewig. Solche Seiten
+// bekommen nur einen Ausschnitt (sichtbarer Bereich und WIN_MARGIN darüber und darunter), der beim Scrollen mitwandert.
+const WIN_FULL = 3000, WIN_MARGIN = 1200; // CSS-Pixel
+function visibleRange(el) {
+  const f = frames[el.index], r = el.div.getBoundingClientRect();
+  const a = Math.max(0, -r.top / scale), b = Math.min(f.h, (innerHeight - r.top) / scale);
+  return [Math.min(a, f.h), Math.max(b, 0)];
+}
+function wantedWindow(el) {
+  const f = frames[el.index];
+  if (f.h * scale <= WIN_FULL) return [0, f.h];
+  const [a, b] = visibleRange(el), m = WIN_MARGIN / scale;
+  return [Math.max(0, Math.min(a, f.h) - m), Math.min(f.h, Math.max(b, 0) + m)];
+}
+function wake(el, win) {
+  if (!el || (el.live && !win)) return;
   const f = frames[el.index], r = pixelRatio();
+  [el.y0, el.y1] = win || wantedWindow(el);
   el.task?.cancel();
-  for (const c of [el.bg, el.ink]) { c.width = Math.round(W * scale * r); c.height = Math.round(f.h * scale * r); }
+  for (const c of [el.bg, el.draw]) {
+    c.width = Math.round(W * scale * r); c.height = Math.max(1, Math.round((el.y1 - el.y0) * scale * r));
+    c.style.top = el.y0 * scale + "px"; c.style.height = (el.y1 - el.y0) * scale + "px";
+  }
   el.live = true; el.rendered = 0; el.gen = (el.gen || 0) + 1;
   renderBackground(el);
   drawInk(el.index);
 }
+// Beim Scrollen: Ausschnitt einer langen Seite nachziehen, sobald das Sichtbare nicht mehr ganz darin liegt
+function moveWindows() {
+  for (const el of els) {
+    if (!el.live || frames[el.index].h * scale <= WIN_FULL) continue;
+    const [a, b] = visibleRange(el);
+    if (a < el.y0 - 0.5 && el.y0 > 0 || b > el.y1 + 0.5 && el.y1 < frames[el.index].h) wake(el, wantedWindow(el));
+  }
+}
+let windowFrame = 0;
+const queueWindows = () => { if (!windowFrame) windowFrame = requestAnimationFrame(() => { windowFrame = 0; moveWindows(); }); };
+addEventListener("scroll", queueWindows, { passive: true });
+addEventListener("resize", queueWindows);
+window.visualViewport?.addEventListener("scroll", queueWindows);
 function sleep(el) {
   if (!el || !el.live) return;
   el.task?.cancel();
-  for (const c of [el.bg, el.ink]) { c.width = 0; c.height = 0; }
+  for (const c of [el.bg, el.draw]) { c.width = 0; c.height = 0; }
   el.live = false; el.rendered = 0;
 }
 const observer = new IntersectionObserver((entries) => {
@@ -474,7 +510,7 @@ async function renderBackground(el) {
     try { page = await source.getPage(el.index + 1); } catch { return; } // PDF inzwischen ersetzt
     if (!el.live || el.gen !== gen || pdf !== source) return;
     const vp = page.getViewport({ scale: el.bg.width / page.getViewport({ scale: 1 }).width });
-    const task = page.render({ canvasContext: ctx, viewport: vp });
+    const task = page.render({ canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, 0, -el.y0 * s] });
     el.task = task;
     try { await task.promise; } catch {} // abgebrochen, weil die Seite aus dem Blick ist
     if (el.task === task) el.task = null;
@@ -483,7 +519,7 @@ async function renderBackground(el) {
     ctx.strokeStyle = "#d1d1d1"; ctx.lineWidth = Math.max(1, 0.5 * s);
     ctx.beginPath();
     for (let x = GRID; x < W; x += GRID) { ctx.moveTo(x * s, 0); ctx.lineTo(x * s, el.bg.height); }
-    for (let y = GRID; y < frames[el.index].h; y += GRID) { ctx.moveTo(0, y * s); ctx.lineTo(el.bg.width, y * s); }
+    for (let y = Math.ceil(el.y0 / GRID) * GRID || GRID; y < el.y1; y += GRID) { ctx.moveTo(0, (y - el.y0) * s); ctx.lineTo(el.bg.width, (y - el.y0) * s); }
     ctx.stroke();
   }
 }
@@ -511,16 +547,16 @@ function drawWire(ctx, wire, s, offY) {
 function drawInk(i) {
   const el = els[i], f = frames[i];
   if (!el || !el.live) return;
-  const ctx = el.ink.getContext("2d"), s = el.ink.width / W;
-  ctx.clearRect(0, 0, el.ink.width, el.ink.height);
+  const ctx = el.draw.getContext("2d"), s = el.draw.width / W, top = f.y + el.y0, bottom = f.y + el.y1;
+  ctx.clearRect(0, 0, el.draw.width, el.draw.height);
   for (const id of order) {
     const st = strokes.get(id);
     // Beim Verschieben mit dem Lasso werden die ausgewählten Striche versetzt gezeichnet
     const d = drag && drag.ids.has(id) ? drag : null;
     const dy = d ? d.dy : 0;
-    if (st.bbox.y1 + dy < f.y || st.bbox.y0 + dy > f.y + f.h) continue;
-    if (d) { ctx.save(); ctx.translate(d.dx * s, d.dy * s); drawWire(ctx, st.wire, s, f.y); ctx.restore(); }
-    else drawWire(ctx, st.wire, s, f.y);
+    if (st.bbox.y1 + dy < top || st.bbox.y0 + dy > bottom) continue;
+    if (d) { ctx.save(); ctx.translate(d.dx * s, d.dy * s); drawWire(ctx, st.wire, s, top); ctx.restore(); }
+    else drawWire(ctx, st.wire, s, top);
   }
 }
 function redrawRange(y0, y1) {
@@ -1077,9 +1113,9 @@ function attachDrawing(el) {
       const t = Math.round((performance.now() - t0)) / 1000;
       cur.pts.push([x, y, t, cur.pen ? penWidth(cur.w, ev) : cur.w, cur.w, 1, 1, 0, 1.571]);
     }
-    const ctx = el.ink.getContext("2d");
+    const ctx = el.draw.getContext("2d");
     cur.drawn = true;
-    drawWire(ctx, { c: [...COLORS[color], 1], p: cur.pts.slice(-3) }, el.ink.width / W, frames[el.index].y);
+    drawWire(ctx, { c: [...COLORS[color], 1], p: cur.pts.slice(-3) }, el.draw.width / W, frames[el.index].y + el.y0);
   });
   const end = async (e) => {
     if (finger !== null && e && e.pointerId !== finger) return;
