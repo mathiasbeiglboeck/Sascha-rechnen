@@ -51,10 +51,16 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
 \def\nb@inplace#1{\@ifundefined{#1}{}{\expandafter\def\csname #1\endcsname{\@ifnextchar[{\nb@inplace@a{#1}}{\nb@inplace@a{#1}[]}}%
   \expandafter\def\csname end#1\endcsname{\end{minipage}\par\addvspace{\intextsep}}}}
 \def\nb@inplace@a#1[#2]{\par\addvspace{\intextsep}\noindent\begin{minipage}{\linewidth}\def\@captype{#1}}
+\def\nb@leer#1{\@ifundefined{ps@#1}{}{\global\expandafter\let\csname ps@#1\endcsname\ps@empty}}
+\def\nb@keinekopfzeilen{\@ifundefined{ps@empty}{}{\nb@leer{plain}\nb@leer{headings}\nb@leer{myheadings}\nb@leer{firstpage}%
+  \nb@leer{fancy}\nb@leer{fancyplain}\nb@leer{titlepage}\nb@leer{scrheadings}\nb@leer{scrplain}\pagestyle{empty}}}
 % Die wievielte lange Seite gerade ausgegeben wird (nicht \value{page}: \pagenumbering setzt den Zähler zurück)
 \newcount\nb@ship
 \nb@hook{%
   \ifdefined\AddToHook\AddToHook{shipout/background}{\global\advance\nb@ship\@ne}\fi
+  % Keine Kopf- und Fußzeilen auf der langen Seite: Sie stünden an ihrer A4-Stelle mitten im Text (amsart: eine „1“
+  % über der ersten Abbildung, die Kopfzeile oben auf der zweiten langen Seite). Das A4-PDF bleibt wie gewohnt.
+  \nb@keinekopfzeilen
   \@ifpackageloaded{float}{\nb@hier@H{figure}\nb@hier@H{table}\nb@hier@H{algorithm}}{\nb@inplace{figure}\nb@inplace{table}}%
   \ifdefined\nbMarken\InputIfFileExists{\nbMarken}{}{}\fi
   % Linien je lange Seite: \nb@marken@<k> (marken.tex); eine alte marken.tex kannte nur Seite 1
@@ -480,13 +486,20 @@ export function pageStarts(a4, long, projectDir) {
       return { ...r, key: `${k}\n${i}` };
     });
   };
-  // Ohne leere Zeilen (Kopfzeilen) und ohne Fußzeilen: die letzte Zeile einer Seite, wenig Inhalt, mit Abstand darüber
+  // Ohne leere Zeilen, ohne Fußzeilen (die letzte Zeile einer Seite, wenig Inhalt, mit Abstand darüber) und ohne
+  // Kopfzeilen (amsart, fancyhdr: die erste Zeile einer Seite mit Abstand darunter). SyncTeX ordnet eine Kopfzeile der
+  // Quellzeile zu, die TeX beim Ausgeben der Seite gerade las, also etwa dem Anfang der NÄCHSTEN Seite: Als erste Zeile
+  // der Seite genommen, fehlte die Linie „S. n“ oder saß eine Seite zu tief (JUX, 4.12.)
   const body = (rows) => {
     const out = rows.filter((r) => r.n > 0);
     return out.filter((r, i) => {
       const next = out[i + 1], prev = out[i - 1];
       const last = !next || next.page !== r.page;
-      return !(last && r.n <= 6 && prev && prev.page === r.page && r.top - prev.bottom > 15);
+      const first = !prev || prev.page !== r.page;
+      if (last && r.n <= 6 && prev && prev.page === r.page && r.top - prev.bottom > 15) return false;
+      if (first && next && next.page === r.page && next.top - r.bottom > 8 &&
+          ((r.tag === next.tag && r.line > next.line) || r.top < 110)) return false;
+      return true;
     });
   };
   const a = ordinals(body(inProject(a4))), l = ordinals(body(inProject(long)));
