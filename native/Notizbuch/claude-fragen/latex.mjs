@@ -71,6 +71,9 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
   % Graue Zeile oben rechts: wann gesetzt, wann die Quelle zuletzt gespeichert wurde (stand.tex vom Helfer)
   \ifdefined\nbStand\InputIfFileExists{\nbStand}{}{}\fi
   \@ifundefined{nb@stand}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\nb@ship=\@ne \nb@standzeile\fi}\fi}%
+  \@ifundefined{nb@letztehoehe}{}{\ifdefined\AddToHook\AddToHook{shipout/background}{\ifnum\nb@ship=\nb@letzte\relax
+    \@ifundefined{pdfpageheight}{}{\global\pdfpageheight=\nb@letztehoehe\relax}%
+    \@ifundefined{pageheight}{}{\global\pageheight=\nb@letztehoehe\relax}\fi}\fi}%
   \@ifundefined{nb@hoehe}{\gdef\nb@hoehe{14450pt}}{}%
   \global\paperheight=\nb@hoehe\relax
   \@ifundefined{pdfpageheight}{}{\global\pdfpageheight=\paperheight}%
@@ -83,6 +86,10 @@ export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor
   \immediate\write\@auxout{\gdef\string\nb@seite{\the\paperwidth/\the\paperheight}}%
   \ifnum\value{page}>1
     \immediate\write\@auxout{\gdef\string\nb@hoehe{14450pt}}%
+    % Die letzte lange Seite nur so hoch wie ihr Inhalt (sonst meterweise leer, und die Übersicht zeigt dort ein
+    % riesiges letztes Stück): Nummer und Höhe für den nächsten Lauf
+    \ifnum\nb@ship>\z@\immediate\write\@auxout{\gdef\string\nb@letzte{\the\numexpr\nb@ship+1\relax}%
+      \gdef\string\nb@letztehoehe{\the\dimexpr\topmargin+1in+\headheight+\headsep+\pagetotal+\pagedepth+2cm\relax}}\fi
   \else
     \immediate\write\@auxout{\gdef\string\nb@hoehe{\the\dimexpr\topmargin+1in+\headheight+\headsep+\pagetotal+\pagedepth+2cm\relax}}%
   \fi
