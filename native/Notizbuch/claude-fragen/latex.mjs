@@ -505,7 +505,7 @@ export function pageStarts(a4, long, projectDir) {
       const first = !prev || prev.page !== r.page;
       if (last && r.n <= 6 && prev && prev.page === r.page && r.top - prev.bottom > 15) return false;
       if (first && next && next.page === r.page && next.top - r.bottom > 8 &&
-          ((r.tag === next.tag && r.line > next.line) || r.top < 110)) return false;
+          r.tag === next.tag && r.line > next.line) return false; // nur so: eine Überschrift oben ist keine Kopfzeile
       return true;
     });
   };
