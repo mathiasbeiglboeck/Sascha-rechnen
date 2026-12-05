@@ -8,7 +8,7 @@
 // Dieses Modul liest das A4-PDF (pdfTeX, XeTeX, LuaTeX: auch mit Objekt- und Querverweis-Strömen), macht aus jeder
 // Seite ein Formular-XObject, das auf den Streifen beschnitten ist, und schreibt ein neues PDF. Links (\ref, \cite,
 // URLs) wandern mit, ebenso die benannten Sprungziele. Dazu kommen die Linien „p. n“ an jeder Naht, die Sprungmarken
-// nbS<n> (Seitenübersicht der App) und nbTeX (Lasso-Menü CLD …), und oben rechts die graue Zeile „Built …“.
+// nbS<n> (Seitenübersicht der App) und nbTeX (Lasso-Menü Edit …), und oben rechts die graue Zeile „Built …“.
 // Keine Abhängigkeiten außer Node.
 
 import zlib from "node:zlib";

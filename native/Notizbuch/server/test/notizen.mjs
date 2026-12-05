@@ -74,7 +74,7 @@ async function main() {
   ok(r.status === 200 && r.data.asks.find((a) => a.id === w)?.mode === "write", "mode write kommt an", r.data);
   r = await createAsk(doc, q, { anchor, pv: 0, effort: "quick", created: 2, from: "iPad", mode: "quatsch" });
   ok(r.status === 200 && !("mode" in r.data.asks.find((a) => a.id === q)), "unbekannter mode fällt weg", r.data);
-  // Vorschlag im LaTeX-Modus (CLC): mode kommt an, aber Notizen speichert der Server dafür nicht
+  // Vorschlag im LaTeX-Modus (Suggestion): mode kommt an, aber Notizen speichert der Server dafür nicht
   const sg = uuid();
   r = await createAsk(doc, sg, { anchor, pv: 0, effort: "thorough", created: 3, from: "iPad", mode: "suggest" });
   ok(r.status === 200 && r.data.asks.find((a) => a.id === sg)?.mode === "suggest", "mode suggest kommt an", r.data);
