@@ -158,6 +158,60 @@ body.phone #tools #export { height:26px; }
   body:not(.phone) #tools:has(#status svg) #title { max-width:min(163px, calc(100vw - 681px)); }
   body:not(.phone) #tools:has(#paste:not([hidden])):has(#status.live svg) #title { max-width:min(163px, calc(100vw - 717px)); }
 }
+/* Suche im gedruckten Text eines PDFs: Lupe in der Leiste (nur bei PDFs) oder Cmd/Strg+F öffnet ein Feld unter der
+   Leiste. Es liegt über den Seiten und schiebt nichts weg. Am Telefon steht die Lupe wie „Sichern“ oben, beim
+   Bearbeiten nicht (die Leiste ist dort voll) */
+#tools #search[hidden] { display:none; }
+body.phone.editing #tools #search { display:none; }
+@media (max-width:700px) { #tools #search { order:-2; } }
+/* Ohne Verbindung wie „Sichern“ nicht in der Leiste: Die Leiste ist dann wie bisher (Strg+F geht weiter) */
+#tools:has(#status:not(.live)) #search { display:none; }
+/* Platz für die Lupe: Der Name gibt genau ihre Breite her, nach denselben Regeln wie für „Einfügen“ oben (Lupe und
+   Einfügen sind gleich breit). Bei Gästen ohne Einfügen wie bisher mit Einfügen, mit beiden noch einmal die Breite */
+@media (min-width:701px) and (max-width:820px) {
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#status.live) #title { max-width:max(48px, min(83px, calc(100vw - 646px))); }
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#paste:not([hidden])):has(#status.live) #title,
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#status.live svg) #title { max-width:max(48px, min(83px, calc(100vw - 678px))); }
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#paste:not([hidden])):has(#status.live svg) #title { max-width:max(48px, min(83px, calc(100vw - 710px))); }
+}
+@media (min-width:821px) {
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#status.live) #title { max-width:min(163px, calc(100vw - 685px)); }
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#paste:not([hidden])):has(#status.live) #title { max-width:min(163px, calc(100vw - 721px)); }
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#status.live svg) #title { max-width:min(163px, calc(100vw - 717px)); }
+  body:not(.phone) #tools:has(#search:not([hidden])):has(#paste:not([hidden])):has(#status.live svg) #title { max-width:min(163px, calc(100vw - 753px)); }
+}
+/* Telefon im Nur-Sehen-Modus: Der Name gibt die Breite der Lupe her und darf dafür bis 61 px schmal werden (sonst rückte
+   „Bearbeiten“ bis 360 px in eine zweite Zeile). :where hält die Regel schwächer als die für Gäste und ohne Verbindung */
+@media (max-width:700px) {
+  body.phone:not(.editing) #tools:where(:has(#search:not([hidden]))) #title { max-width:max(61px, min(200px, 45vw, calc(100vw - 289px))); }
+}
+@media (max-width:440px) {
+  body.phone:not(.editing) #tools:where(:has(#search:not([hidden]))) #title { max-width:max(61px, min(200px, 45vw, calc(100vw - 280px))); }
+}
+#find-wrap { position:absolute; left:0; right:0; top:100%; display:flex; justify-content:center; padding:0 10px; pointer-events:none; }
+#find-wrap[hidden] { display:none; }
+#find { pointer-events:auto; display:flex; align-items:center; gap:2px; width:min(400px, 100%); padding:3px 5px 3px 11px;
+  border-radius:19px; background:var(--glass); -webkit-backdrop-filter:blur(18px) saturate(1.6); backdrop-filter:blur(18px) saturate(1.6);
+  box-shadow:0 2px 10px rgba(0,0,0,.09), 0 0 0 .5px rgba(0,0,0,.08); -webkit-tap-highlight-color:transparent; }
+#find > svg { flex:none; width:15px; height:15px; fill:none; stroke:var(--muted); stroke-width:2; stroke-linecap:round; }
+#find-input { flex:1; min-width:0; margin:0; padding:5px 4px; border:0; border-radius:0; outline:none; background:none;
+  color:var(--text); font:14px var(--f); -webkit-appearance:none; appearance:none; }
+#find-input::-webkit-search-cancel-button { -webkit-appearance:none; display:none; }
+#find-input::placeholder { color:var(--muted); }
+/* Safari am Telefon zoomt in jedes Feld mit weniger als 16 px hinein */
+body.phone #find-input { font-size:16px; }
+#find-count { flex:none; font-size:12px; color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums; padding:0 5px; }
+#find button { flex:none; width:28px; height:28px; margin:0; padding:0; border:0; border-radius:7px; background:none; color:var(--text);
+  display:inline-grid; place-items:center; cursor:pointer; -webkit-appearance:none; appearance:none; }
+#find button svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+#find button:disabled { opacity:.35; cursor:default; }
+@media (hover:hover) { #find button:not(:disabled):hover { background-color:var(--hover); } }
+/* Der aktuelle Treffer: Rahmen über allem (die Treffer selbst liegen gelb unter der Tinte, siehe drawFind) */
+.find-ring { position:absolute; box-sizing:border-box; border:2px solid rgba(255,128,0,.95); border-radius:3px; pointer-events:none; }
+/* Kurz aufleuchten, wenn er neu ist: ein Schein, der sich auf den Rahmen zusammenzieht (ein Schatten verschiebt nichts
+   und ragt nicht übers Fenster hinaus, anders als ein vergrößerter Rahmen am Seitenrand) */
+.find-ring.pop { animation:find-pop .45s ease-out; }
+@keyframes find-pop { from { box-shadow:0 0 0 14px rgba(255,150,0,.45); } to { box-shadow:0 0 0 0 rgba(255,150,0,0); } }
 #msg { max-width:520px; margin:80px auto; text-align:center; color:var(--muted); line-height:1.5; padding:0 16px; }
 #toast { position:fixed; left:50%; bottom:calc(18px + env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:8;
   width:max-content; max-width:calc(100% - 32px); box-sizing:border-box; padding:8px 14px; border-radius:16px;
@@ -197,6 +251,9 @@ body.phone #tools #export { height:26px; }
   <button id="export" class="icon" title="Als PDF sichern: alle Seiten mit den Notizen" aria-label="Als PDF sichern">
     <svg viewBox="0 0 24 24"><path d="M12 4.5v10M7.8 10.6l4.2 4.2 4.2-4.2"/><path d="M5 15v2.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V15"/></svg>
   </button>
+  <button id="search" class="icon" hidden title="Search the text of the PDF (Ctrl+F)" aria-label="Search" aria-expanded="false" aria-controls="find">
+    <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+  </button>
   <button id="edit" title="Mit dem Finger zeichnen; zwei Finger scrollen und zoomen">
     <svg viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a1.9 1.9 0 0 1 2.7 0l.5.5a1.9 1.9 0 0 1 0 2.7L8.7 18.5z"/><path d="M14 6.8l3.2 3.2"/></svg>Bearbeiten
   </button>
@@ -204,7 +261,22 @@ body.phone #tools #export { height:26px; }
     <svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>
   </button>
   <i class="br"></i>
-</div></div>
+</div>
+<div id="find-wrap" hidden><div id="find" role="search">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+  <input id="find-input" type="search" placeholder="Search in this PDF" aria-label="Search in this PDF" autocomplete="off"
+    autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+  <span id="find-count" role="status" aria-live="polite"></span>
+  <button id="find-prev" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled>
+    <svg viewBox="0 0 24 24"><path d="M6.5 14.5l5.5-5.5 5.5 5.5"/></svg>
+  </button>
+  <button id="find-next" title="Next match (Enter)" aria-label="Next match" disabled>
+    <svg viewBox="0 0 24 24"><path d="M6.5 9.5l5.5 5.5 5.5-5.5"/></svg>
+  </button>
+  <button id="find-close" title="Close search (Esc)" aria-label="Close search">
+    <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>
+  </button>
+</div></div></div>
 <div id="pages"></div>
 <div id="msg" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
@@ -301,7 +373,9 @@ function setEditing(on) {
 document.getElementById("edit").onclick = () => setEditing(true);
 document.getElementById("view").onclick = () => setEditing(false);
 addEventListener("keydown", (e) => {
-  if (e.target === textInput) return; // Tippen im Text-Werkzeug: die Tasten gehören dem Text
+  // Tippen im Text-Werkzeug oder im Suchfeld: die Tasten gehören dem Text (E schaltete sonst den Radierer ein,
+  // Rückschritt löschte die Auswahl)
+  if (e.target === textInput || e.target === findInput) return;
   if (PHONE && !editing) return; // Nur sehen: auch mit Tastatur nichts ändern
   if (e.metaKey || e.ctrlKey || e.altKey) {
     const k = e.key.toLowerCase();
@@ -364,6 +438,7 @@ function status(t, live = false, guests = 0) {
   if (n > 1) el.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>${n}`);
 }
 function fail(text) {
+  closeFind(); searchBtn.hidden = true;
   document.getElementById("pages").hidden = true;
   const m = document.getElementById("msg"); m.hidden = false; m.textContent = text;
   status("");
@@ -439,6 +514,7 @@ function buildPages() {
   });
   els.forEach((el) => { if (isVisible(el.div)) wake(el); });
   placeSel();
+  placeRings();
 }
 function isVisible(div) { const r = div.getBoundingClientRect(); return r.bottom > -800 && r.top < innerHeight + 800; }
 
@@ -549,6 +625,7 @@ function drawInk(i) {
   if (!el || !el.live) return;
   const ctx = el.draw.getContext("2d"), s = el.draw.width / W, top = f.y + el.y0, bottom = f.y + el.y1;
   ctx.clearRect(0, 0, el.draw.width, el.draw.height);
+  if (find.open && find.byPage[i]) drawFind(ctx, i, s, top, bottom); // Suchtreffer unter der Tinte
   for (const id of order) {
     const st = strokes.get(id);
     // Beim Verschieben mit dem Lasso werden die ausgewählten Striche versetzt gezeichnet
@@ -1431,6 +1508,7 @@ async function load(isReload) {
     if (heights) { pageHeights = heights; pdfWidths = widths; }
     else if (data.kind !== "pdf") pageHeights = Array(notebookPagesNeeded()).fill(A4H);
     layout(); buildPages();
+    findDocChanged();
     // Was live kam, während geladen wurde: nur, was neuer ist als die Momentaufnahme
     const pending = buffer; buffer = null;
     const since = Number(data.seq) || 0;
@@ -1445,6 +1523,398 @@ async function load(isReload) {
     throw e;
   }
 }
+
+// ---------- Suchen im gedruckten Text eines PDFs ----------
+// Lupe in der Leiste oder Cmd/Strg+F öffnet ein Suchfeld unter der Leiste (Wunsch 5.12.: einer Koautorin fehlte das
+// Suchen in der Web-Ansicht). Gesucht wird der Text, den das PDF selbst enthält, keine Handschrift. pdf.js liest ihn
+// erst, wenn die Suche aufgeht, Seite für Seite ab der sichtbaren: Wer nur ansieht, zahlt nichts dafür. Gemerkt wird je
+// Seite der Text (dazu gefaltet zum Vergleichen) und je Stück (ein Lauf in einer Schrift) Ursprung, Richtung und Höhe
+// als Zahlenreihen, bis ein anderes PDF kommt (Seiten geändert, vom Mac neu gesetzt): Das wird neu gelesen. Die Treffer
+// kommen gelb unter die Tinte, auf dieselbe Leinwand wie die Striche (drawFind): kein zusätzliches Bild, und lange
+// Seiten zeichnen auch sie nur in ihrem Ausschnitt. Der aktuelle ist orange und hat einen Rahmen; Enter und Shift+Enter
+// (auch Cmd/Strg+G, F3) springen weiter und zurück. Groß/klein, Akzente (a findet ä und umgekehrt), ß/ss, Ligaturen,
+// Anführungszeichen und Striche spielen keine Rolle, am Zeilenende getrennte Wörter („Wahrscheinlichkeits-“ /
+// „theorie“) werden gefunden. Beschriftungen auf Englisch (Wunsch 5.12.)
+const FIND_MAX = 5000;      // mehr Treffer zählt und zeigt die Suche nicht (etwa bei einem einzelnen Buchstaben)
+const FIND_HIT = "rgba(255,206,0,0.42)", FIND_CUR = "rgba(255,136,0,0.55)";
+const searchBtn = document.getElementById("search"), findWrap = document.getElementById("find-wrap");
+const findInput = document.getElementById("find-input"), findCount = document.getElementById("find-count");
+const findPrev = document.getElementById("find-prev"), findNext = document.getElementById("find-next");
+const find = {
+  open: false,
+  source: null,      // das PDF, zu dem pages gehört
+  pages: [],         // je Seite der gelesene Text (readPage), solange nicht gelesen undefined
+  reading: null,     // das laufende Lesen
+  re: null,          // Suchmuster zum Text im Feld
+  byPage: [],        // Treffer je Seite: {page, s, e, y}, s…e im Text der Seite, y Grundlinie (Seiteneinheiten)
+  hits: [],          // alle Treffer in Dokumentreihenfolge, höchstens FIND_MAX
+  full: false,       // es gäbe mehr als FIND_MAX
+  cur: null,         // der aktuelle Treffer
+  anchor: null,      // {page, y}: Der erste Treffer ab hier wird der aktuelle
+  rects: new Map(),  // Seite -> Flächen der Treffer (pageRects)
+  rings: [],         // Rahmen um den aktuellen Treffer (je Stück einer)
+  textless: false,   // ganz gelesen, und es steht kein Text darin (etwa ein Scan ohne Texterkennung)
+};
+let findTimer = 0;
+if (/Mac|iPhone|iPad/.test(navigator.platform || "")) searchBtn.title = "Search the text of the PDF (⌘F)";
+const NO_TEXT = { text: "", norm: "", map: null, starts: new Int32Array(0), lens: new Int32Array(0), geo: new Float32Array(0), fams: [] };
+
+// Zum Vergleichen: klein, ohne Akzente, ß als ss, Ligaturen aufgelöst, Anführungszeichen und Striche vereinheitlicht,
+// Leerraum als " ", das Zeilenende bleibt "\n" (für getrennte Wörter)
+const FOLDED = new Map();
+function fold(ch) {
+  const c = ch.charCodeAt(0);
+  if (c < 128) {
+    if (c >= 65 && c <= 90) return String.fromCharCode(c + 32);
+    if (c === 10) return "\n";
+    if (c === 96) return ""; // Gravis als eigenes Zeichen: So setzen ältere LaTeX-Schriften Akzente
+    return c < 32 ? " " : ch;
+  }
+  let out = FOLDED.get(ch);
+  if (out === undefined) {
+    if (/^\s$/.test(ch)) out = " ";
+    else if (/^[­¨¯´¸ˆ-˝]$/.test(ch)) out = ""; // weiches Trennzeichen, Akzente allein
+    else if (/^[‘-‛′‵‹›]$/.test(ch)) out = "'";
+    else if (/^[“-‟″‶«»]$/.test(ch)) out = '"';
+    else if (/^[‐-―−]$/.test(ch)) out = "-";
+    else out = ch.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/ß/g, "ss");
+    FOLDED.set(ch, out);
+  }
+  return out;
+}
+/// Gefalteter Text und zu jedem seiner Zeichen die Stelle im Original (null: dieselbe, wie fast immer bei Latein)
+function foldText(text) {
+  const out = [], map = [];
+  let same = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i), two = c >= 0xd800 && c < 0xdc00 && i + 1 < text.length;
+    const f = fold(two ? text.slice(i, i + 2) : text[i]);
+    for (let k = 0; k < f.length; k++) map.push(i);
+    out.push(f);
+    if (two) i++;
+    if (same && map.length !== i + 1) same = false;
+  }
+  const norm = out.join("");
+  return { norm, map: same && norm.length === text.length ? null : Uint32Array.from(map) };
+}
+/// Suchmuster: Wörter wie eingegeben, dazwischen beliebiger Leerraum oder ein Zeilenende. In einem Wort darf an jeder
+/// Stelle ein Trennstrich mit Zeilenende stehen, nach einem Bindestrich ein Zeilenende
+const reEsc = (c) => c.replace(/[\\^$.*+?()[\]{}|\/-]/g, "\\$&");
+function findPattern(query) {
+  const words = foldText(query).norm.split(/[ \n]+/).filter(Boolean);
+  if (!words.length) return null;
+  const word = (w) => {
+    const cs = [...w];
+    return cs.map((c, i) => (i === 0 ? "" : cs[i - 1] === "-" ? "\\n?" : "(?:-\\n)?") + reEsc(c)).join("");
+  };
+  return new RegExp(words.map(word).join("[ \\n]+"), "g");
+}
+
+/// Den Text einer Seite lesen. Je Stück: Grundlinie am Anfang (o), Lauf über das ganze Stück (r), Schrifthöhe nach oben
+/// (v), Ober- und Unterlänge als Anteil davon, alles in Seiteneinheiten
+async function readPage(source, i) {
+  const page = await same(source, source.getPage(i + 1));
+  const content = await same(source, page.getTextContent());
+  const k = W / page.getViewport({ scale: 1 }).width, view = page.getViewport({ scale: k });
+  let text = "";
+  const starts = [], lens = [], geo = [], fams = [];
+  for (const it of content.items) {
+    if (typeof it.str !== "string") continue;
+    if (it.str) {
+      const st = content.styles[it.fontName] || {}, t = pdfjsLib.Util.transform(view.transform, it.transform);
+      let r, v, up, down;
+      if (!st.vertical) {
+        const d = Math.hypot(t[0], t[1]) || 1, len = (it.width || 0) * k;
+        r = [t[0] / d * len, t[1] / d * len]; v = [t[2], t[3]];
+        up = st.ascent > 0.2 && st.ascent < 1.5 ? st.ascent : 0.8;
+        down = st.descent < 0 && st.descent > -0.6 ? -st.descent : 0.2;
+      } else {
+        // Senkrechte Schrift läuft nach unten, ihre Breite liegt mittig um den Ursprung
+        const d = Math.hypot(t[2], t[3]) || 1, len = (it.height || 0) * k;
+        r = [-t[2] / d * len, -t[3] / d * len]; v = [t[0], t[1]]; up = down = 0.5;
+      }
+      starts.push(text.length); lens.push(it.str.length);
+      geo.push(t[4], t[5], r[0], r[1], v[0], v[1], up, down);
+      fams.push(/^[\w -]{1,40}$/.test(st.fontFamily || "") ? st.fontFamily : "sans-serif");
+      text += it.str;
+    }
+    if (it.hasEOL) text += "\n";
+  }
+  const { norm, map } = foldText(text);
+  return { text, norm, map, starts: Int32Array.from(starts), lens: Int32Array.from(lens), geo: Float32Array.from(geo), fams };
+}
+/// Das letzte Stück, das bei at oder davor beginnt (-1: keines)
+function itemAt(t, at) {
+  let lo = 0, hi = t.starts.length - 1, j = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (t.starts[m] <= at) { j = m; lo = m + 1; } else hi = m - 1; }
+  return j;
+}
+function searchPage(i) {
+  const t = find.pages[i];
+  find.byPage[i] = undefined;
+  if (!t || !find.re) return;
+  const re = find.re, list = [], at = (n) => (t.map ? t.map[n] : n);
+  re.lastIndex = 0;
+  for (let m; list.length < FIND_MAX && (m = re.exec(t.norm));) {
+    const s = at(m.index), last = at(m.index + m[0].length - 1), c = t.text.charCodeAt(last), j = itemAt(t, s);
+    list.push({ page: i, s, e: last + (c >= 0xd800 && c < 0xdc00 ? 2 : 1), y: j >= 0 ? t.geo[j * 8 + 1] : 0 });
+  }
+  if (list.length) find.byPage[i] = list;
+}
+/// Wo in einem Stück die ersten n Zeichen enden, als Anteil seiner Länge. Gemessen in einer Ersatzschrift der Art, die
+/// pdf.js angibt (wie seine Textebene es tut): genauer als nach der Zahl der Zeichen
+let measurer = null;
+function fraction(str, fam, n) {
+  if (n <= 0) return 0;
+  if (n >= str.length) return 1;
+  measurer = measurer || document.createElement("canvas").getContext("2d");
+  measurer.font = "100px " + fam;
+  const all = measurer.measureText(str).width;
+  return all > 0 ? Math.min(1, measurer.measureText(str.slice(0, n)).width / all) : n / str.length;
+}
+/// Die Flächen der Treffer einer Seite (Seiteneinheiten ab ihrer Oberkante), je berührtem Stück ein Viereck
+function pageRects(i) {
+  let rs = find.rects.get(i);
+  if (rs) return rs;
+  rs = [];
+  const t = find.pages[i];
+  for (const hit of (t && find.byPage[i]) || []) {
+    for (let j = Math.max(0, itemAt(t, hit.s)); j < t.starts.length && t.starts[j] < hit.e; j++) {
+      const a0 = t.starts[j], n = t.lens[j], a = Math.max(hit.s - a0, 0), b = Math.min(hit.e - a0, n);
+      if (b <= a) continue;
+      const str = t.text.slice(a0, a0 + n), g = t.geo, o = j * 8;
+      const f0 = fraction(str, t.fams[j], a), f1 = fraction(str, t.fams[j], b), p = [];
+      for (const [f, h] of [[f0, g[o + 6]], [f1, g[o + 6]], [f1, -g[o + 7]], [f0, -g[o + 7]]]) {
+        p.push(g[o] + g[o + 2] * f + g[o + 4] * h, g[o + 1] + g[o + 3] * f + g[o + 5] * h);
+      }
+      rs.push({ hit, p, x0: Math.min(p[0], p[2], p[4], p[6]), x1: Math.max(p[0], p[2], p[4], p[6]),
+        y0: Math.min(p[1], p[3], p[5], p[7]), y1: Math.max(p[1], p[3], p[5], p[7]) });
+    }
+  }
+  find.rects.set(i, rs);
+  return rs;
+}
+/// Aus drawInk: die Treffer der Seite i im Ausschnitt top…bottom (Dokumentkoordinaten), unter den Strichen
+function drawFind(ctx, i, s, top, bottom) {
+  const fy = frames[i].y;
+  for (const r of pageRects(i)) {
+    if (r.y1 + fy < top || r.y0 + fy > bottom) continue;
+    const p = r.p;
+    ctx.fillStyle = r.hit === find.cur ? FIND_CUR : FIND_HIT;
+    ctx.beginPath();
+    ctx.moveTo(p[0] * s, (p[1] + fy - top) * s);
+    for (let k = 2; k < 8; k += 2) ctx.lineTo(p[k] * s, (p[k + 1] + fy - top) * s);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+/// Rahmen um den aktuellen Treffer, in Prozent der Seite (bleibt beim Zoomen und bei anderer Fensterbreite richtig).
+/// pop: kurz aufleuchten lassen, damit das Auge ihn findet
+function placeRings(pop = false) {
+  const cur = find.open && find.source === pdf ? find.cur : null, el = cur && els[cur.page], f = cur && frames[cur.page];
+  const rs = el && f ? pageRects(cur.page).filter((r) => r.hit === cur) : [];
+  while (find.rings.length > rs.length) find.rings.pop().remove();
+  rs.forEach((r, k) => {
+    let ring = find.rings[k];
+    if (!ring) { ring = document.createElement("div"); ring.className = "find-ring"; find.rings.push(ring); }
+    if (ring.parentNode !== el.div) el.div.appendChild(ring);
+    const pad = 2;
+    ring.style.left = (r.x0 - pad) / W * 100 + "%"; ring.style.width = (r.x1 - r.x0 + 2 * pad) / W * 100 + "%";
+    ring.style.top = (r.y0 - pad) / f.h * 100 + "%"; ring.style.height = (r.y1 - r.y0 + 2 * pad) / f.h * 100 + "%";
+    if (pop) { ring.classList.remove("pop"); void ring.offsetWidth; ring.classList.add("pop"); }
+  });
+}
+/// Oberer Rand des Sichtbaren: Seite und Stelle darauf (unter der Leiste)
+function viewTop() {
+  const v = window.visualViewport, y = Math.max(v ? v.offsetTop : 0, document.getElementById("bar").getBoundingClientRect().bottom);
+  for (const el of els) {
+    const r = el.div.getBoundingClientRect();
+    if (r.bottom > y) return { page: el.index, y: Math.max(0, (y - r.top) / scale) };
+  }
+  return { page: 0, y: 0 };
+}
+/// Der erste Treffer ab anchor, sobald die Seiten bis dorthin gelesen sind; danach keiner mehr: der erste überhaupt
+function pickCurrent() {
+  const n = find.source ? find.source.numPages : 0, a = find.anchor || { page: 0, y: 0 };
+  const read = (p0, p1) => { for (let p = p0; p <= p1; p++) if (!find.pages[p]) return false; return true; };
+  const after = find.hits.find((h) => h.page > a.page || (h.page === a.page && h.y >= a.y));
+  if (after) return read(a.page, after.page) ? after : null;
+  if (!find.hits.length || !read(a.page, n - 1)) return null;
+  return read(0, find.hits[0].page) ? find.hits[0] : null;
+}
+/// Nach jeder gelesenen Seite (pages: welche) und jeder neuen Eingabe (ohne pages): alle Treffer sammeln, den
+/// aktuellen bestimmen, Markierungen und Zähler nachziehen. Ein neuer aktueller Treffer wird gezeigt
+function collect(pages) {
+  const hits = [];
+  find.full = false;
+  for (const list of find.byPage) {
+    if (!list) continue;
+    for (const h of list) { if (hits.length < FIND_MAX) hits.push(h); else { find.full = true; break; } }
+  }
+  find.hits = hits;
+  if (pages) for (const p of pages) find.rects.delete(p); else find.rects.clear();
+  if (find.cur && !hits.includes(find.cur)) find.cur = null;
+  const picked = !find.cur && find.re ? pickCurrent() : null;
+  if (picked) find.cur = picked;
+  for (const el of els) {
+    if (el.live && (!pages || pages.includes(el.index) || el.index === picked?.page)) drawInk(el.index);
+  }
+  placeRings(!!picked);
+  showCount();
+  if (picked) reveal();
+}
+function showCount() {
+  const n = find.hits.length, more = find.reading || find.full ? "+" : "";
+  let text;
+  if (!find.reading && find.textless) text = "No text in this PDF";
+  else if (!find.re) text = "";
+  else if (n && find.cur) text = `${find.hits.indexOf(find.cur) + 1} of ${n}${more}`;
+  else if (n) text = `${n}${more} found`;
+  else text = find.reading ? "Searching …" : "No results";
+  if (findCount.textContent !== text) findCount.textContent = text;
+  findPrev.disabled = findNext.disabled = !n;
+}
+/// Den aktuellen Treffer zeigen: nur scrollen, wenn er nicht schon gut zu sehen ist, dann in die Mitte. „Folgen“ geht
+/// dabei aus, sonst zöge das iPad die Ansicht beim nächsten Scrollen vom Treffer weg
+function reveal() {
+  const cur = find.cur, el = cur && els[cur.page];
+  if (!el) return;
+  if (follow) { follow = false; followNext = null; document.getElementById("follow").classList.remove("on"); }
+  const rs = pageRects(cur.page).filter((r) => r.hit === cur), d = el.div.getBoundingClientRect();
+  const box = rs.length
+    ? { x0: Math.min(...rs.map((r) => r.x0)), x1: Math.max(...rs.map((r) => r.x1)), y0: Math.min(...rs.map((r) => r.y0)), y1: Math.max(...rs.map((r) => r.y1)) }
+    : { x0: 0, x1: 40, y0: cur.y - 10, y1: cur.y + 3 };
+  const left = d.left + box.x0 * scale, right = d.left + box.x1 * scale, top = d.top + box.y0 * scale, bottom = d.top + box.y1 * scale;
+  const v = window.visualViewport, vx = v ? v.offsetLeft : 0, vy = v ? v.offsetTop : 0, vw = v ? v.width : innerWidth, vh = v ? v.height : innerHeight;
+  const from = Math.max(vy, findWrap.getBoundingClientRect().bottom) + 8, to = vy + vh - 8;
+  let dx = 0, dy = 0;
+  if (top < from || bottom > to) dy = (top + bottom) / 2 - (from + to) / 2;
+  if (left < vx + 8 || right > vx + vw - 8) dx = (left + right) / 2 - (vx + vw / 2);
+  if (dx || dy) scrollBy({ left: dx, top: dy, behavior: "auto" });
+}
+function setCurrent(hit) {
+  const old = find.cur;
+  find.cur = hit;
+  for (const el of els) if (el.live && (el.index === hit.page || el.index === old?.page)) drawInk(el.index);
+  placeRings(true);
+  showCount();
+  reveal();
+}
+function stepFind(dir) {
+  // Gleich nach dem Tippen (Eingabe noch nicht übernommen): Der erste Treffer ist schon der Schritt
+  if (findTimer && setQuery()) return;
+  const n = find.hits.length;
+  if (!n) return;
+  const i = find.cur ? find.hits.indexOf(find.cur) : -1;
+  setCurrent(find.hits[i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n]);
+}
+/// Neue Eingabe: Der erste Treffer ab dem bisherigen (beim Weitertippen bleibt die Stelle), sonst ab dem Sichtbaren.
+/// false, wenn sich am Gesuchten nichts geändert hat (etwa nur ein Leerzeichen am Ende)
+function setQuery() {
+  clearTimeout(findTimer); findTimer = 0;
+  const re = findPattern(findInput.value);
+  if (String(re) === String(find.re)) return false;
+  find.anchor = find.cur ? { page: find.cur.page, y: find.cur.y } : viewTop();
+  find.re = re; find.cur = null;
+  for (let i = 0; i < find.pages.length; i++) searchPage(i);
+  collect();
+  return true;
+}
+function resetFind() {
+  find.source = null; find.pages = []; find.byPage = []; find.hits = []; find.cur = null;
+  find.full = false; find.textless = false; find.rects.clear();
+  placeRings();
+}
+/// Liest die Seiten, die noch fehlen, ab der Seite des Ankers, eine nach der anderen (pdf.js zeichnet dazwischen
+/// weiter). Hört auf, sobald die Suche zugeht (das Gelesene bleibt) oder ein anderes PDF da ist (dann dort von vorn)
+function startReading() {
+  if (find.reading || !pdf || !find.open) return;
+  const source = pdf, n = source.numPages, first = Math.min(find.anchor?.page || 0, n - 1);
+  find.source = source;
+  find.reading = (async () => {
+    for (let k = 0; k < n; k++) {
+      const i = (first + k) % n;
+      if (find.pages[i]) continue;
+      let t;
+      try { t = await readPage(source, i); } catch { if (pdf !== source) return; t = NO_TEXT; } // Seite ohne lesbaren Text
+      if (find.source !== source) return;
+      find.pages[i] = t;
+      if (!find.open) return;
+      searchPage(i);
+      collect([i]);
+      await breathe();
+      if (!find.open || find.source !== source) return;
+    }
+  })().finally(() => {
+    find.reading = null;
+    if (find.source !== source) { if (find.open) startReading(); return; }
+    const all = Array.from({ length: n }, (_, i) => find.pages[i]);
+    if (all.every(Boolean)) find.textless = all.every((t) => !/\S/.test(t.text));
+    if (find.open) collect([]);
+  });
+}
+function openFind() {
+  if (searchBtn.hidden) return;
+  if (!find.open) {
+    find.open = true;
+    findWrap.hidden = false;
+    searchBtn.classList.add("on"); searchBtn.setAttribute("aria-expanded", "true");
+    if (find.source !== pdf) resetFind();
+    // Wieder geöffnet mit dem alten Suchtext: gleich wieder markieren, ab dem Sichtbaren
+    find.anchor = viewTop();
+    find.re = findPattern(findInput.value); find.cur = null;
+    for (let i = 0; i < find.pages.length; i++) searchPage(i);
+    startReading();
+    collect();
+  }
+  findInput.focus({ preventScroll: true });
+  findInput.select();
+}
+function closeFind() {
+  if (!find.open) return;
+  find.open = false;
+  clearTimeout(findTimer); findTimer = 0;
+  findWrap.hidden = true;
+  searchBtn.classList.remove("on"); searchBtn.setAttribute("aria-expanded", "false");
+  find.cur = null; find.byPage = []; find.hits = []; find.rects.clear();
+  placeRings();
+  if (document.activeElement === findInput) findInput.blur();
+  for (const el of els) if (el.live) drawInk(el.index); // Markierungen weg
+}
+/// Nach jedem Laden: Lupe nur bei PDFs. Ein anderes PDF als das gelesene (Seiten geändert, neu gesetzt) wird vergessen
+/// und, solange die Suche offen ist, neu gelesen
+function findDocChanged() {
+  searchBtn.hidden = !doc || doc.kind !== "pdf" || !pdf;
+  if (searchBtn.hidden) closeFind();
+  if (find.source && find.source !== pdf) {
+    const anchor = find.cur ? { page: find.cur.page, y: find.cur.y } : null;
+    resetFind();
+    if (find.open) {
+      find.anchor = anchor || viewTop();
+      find.re = findPattern(findInput.value);
+      startReading();
+      collect();
+    }
+  }
+}
+searchBtn.onclick = () => (find.open ? closeFind() : openFind());
+findNext.onclick = () => stepFind(1);
+findPrev.onclick = () => stepFind(-1);
+document.getElementById("find-close").onclick = closeFind;
+// Mit der Maus bleibt das Feld beim Klick auf ↑ ↓ im Fokus: Enter springt dann gleich weiter
+for (const b of [findPrev, findNext]) b.addEventListener("mousedown", (e) => e.preventDefault());
+findInput.addEventListener("input", () => { clearTimeout(findTimer); findTimer = setTimeout(setQuery, 150); });
+findInput.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  if (e.key === "Enter") { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
+  else if (e.key === "Escape") { e.preventDefault(); closeFind(); }
+});
+// Cmd/Strg+F öffnet die Suche statt der des Browsers (die fände im Bild der Seiten nichts), Cmd/Strg+G und F3 springen
+addEventListener("keydown", (e) => {
+  const mod = (e.metaKey || e.ctrlKey) && !e.altKey, k = String(e.key || "").toLowerCase();
+  if (mod && k === "f" && !e.shiftKey && !searchBtn.hidden) { e.preventDefault(); e.stopPropagation(); openFind(); }
+  else if (find.open && ((mod && k === "g") || e.key === "F3")) { e.preventDefault(); e.stopPropagation(); stepFind(e.shiftKey ? -1 : 1); }
+}, true);
 
 // ---------- Als PDF sichern ----------
 // Alle Seiten mit den Notizen, wie die App exportiert (PDFExport.swift): Notizbuchseiten als A4 mit Karos (ohne die
