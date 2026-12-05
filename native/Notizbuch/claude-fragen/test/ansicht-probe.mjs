@@ -28,8 +28,10 @@ fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
 const base = path.join(root, "ClaudeCode"), dir = path.join(base, "Probe");
 fs.mkdirSync(path.join(root, "iCloud Drive"), { recursive: true });
 fs.mkdirSync(base, { recursive: true });
+// Verknüpfungen werden aufgelöst (dereference): Nichts in der Kopie zeigt noch auf das Original oder nach iCloud
 fs.cpSync(src, dir, {
   recursive: true,
+  dereference: true,
   filter: (p) => p === src || ![".git", ".notizbuch", "notizbuch.json", ".DS_Store"].includes(path.basename(p)),
 });
 fs.mkdirSync(outDir, { recursive: true });
