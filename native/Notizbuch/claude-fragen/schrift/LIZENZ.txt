@@ -2,3 +2,8 @@ EMSFelix.svg: EMS Felix, eine einstrichige Fassung der Schrift „Felipa“ (Fon
 SVG-Fassung von Windell H. Oskay (Evil Mad Scientist Laboratories), unverändert aus dem npm-Paket hersheytext 2.0.0.
 Lizenz: SIL Open Font License 1.1, https://openfontlicense.org (die Schrift darf frei verwendet und weitergegeben werden,
 nicht für sich allein verkauft werden; abgeleitete Schriften nicht unter dem reservierten Namen).
+
+EMSTech.svg: EMS Tech, eine einstrichige Fassung der Handschrift „Architects Daughter“ (Kimberly Geswein), umgesetzt von
+Sheldon B. Michaels, SVG-Fassung von Windell H. Oskay (Evil Mad Scientist Laboratories), unverändert aus dem npm-Paket
+hersheytext 2.0.0. Lizenz: SIL Open Font License 1.1, https://openfontlicense.org (wie oben). Claudes Notizen als Tinte
+(tinte.mjs) schreiben damit.

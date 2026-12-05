@@ -290,7 +290,63 @@ async function main() {
     ok(g.status === "failed" && g.note.length === 1999 && !/\\ud83d"/i.test(r.text), "Fehlertext an einem Zeichenpaar gekürzt", { len: g.note.length });
   }
 
-  for (const d of [doc, wdoc]) {
+  console.log("== Annotate: Notizen als Tinte (ink), mode annotate");
+  const idoc = await newDoc(8);
+  {
+    // annotate (LaTeX-Dokumente) kommt an und speichert Notizen wie write
+    const x = uuid();
+    let r = await createAsk(idoc, x, { anchor: spot(1), pv: 0, effort: "thorough", created: 1, from: "iPad", mode: "annotate" });
+    ok(r.status === 200 && r.data.asks.find((a) => a.id === x)?.mode === "annotate", "mode annotate kommt an", r.data);
+    const c = await claimAsk(x);
+    ok(c.mode === "annotate", "claim nennt mode annotate", c);
+    r = await answerWith(x, c.claim, [note(1, "gedruckt")]);
+    const g = await askOf(idoc, x);
+    ok(r.status === 200 && !r.data.ink && notePages(g).join() === "1", "annotate ohne ink: gedruckte Notizen wie bei write", { r: r.data, g });
+  }
+  {
+    // ink und unveränderte Seiten: keine gedruckten Notizen, Antwort sagt ink: true
+    const x = await writeAsk(idoc, 1, 0);
+    const c = await claimAsk(x);
+    const r = await api("PUT", `/api/asks/${x}/answer`, { json: { claim: c.claim, markdown: "Als Tinte geschrieben.", notes: [note(1, "a"), note(2, "b")], ink: true } });
+    const g = await askOf(idoc, x);
+    ok(r.status === 200 && r.data.ink === true && g.status === "answered" && !g.notes && g.answer === "Als Tinte geschrieben.", "ink: beantwortet ohne gedruckte Notizen, Antwort ink: true", { r: r.data, g });
+  }
+  {
+    // ink ohne Notizen (Claude schrieb nichts): einfach beantwortet, kein ink
+    const x = await writeAsk(idoc, 1, 0);
+    const c = await claimAsk(x);
+    const r = await api("PUT", `/api/asks/${x}/answer`, { json: { claim: c.claim, markdown: "Nichts gefunden.", notes: [], ink: true } });
+    ok(r.status === 200 && !r.data.ink && (await askOf(idoc, x)).status === "answered", "ink ohne Notizen: kein ink", r.data);
+  }
+  {
+    // ink bei einer Frage ohne Notizen-Modus (gewöhnliche Frage): kein ink
+    const x = uuid();
+    await createAsk(idoc, x, { anchor: spot(1), pv: 0, effort: "quick", created: 1, from: "iPad" });
+    const c = await claimAsk(x);
+    const r = await api("PUT", `/api/asks/${x}/answer`, { json: { claim: c.claim, markdown: "Antwort.", notes: [note(1, "a")], ink: true } });
+    const g = await askOf(idoc, x);
+    ok(r.status === 200 && !r.data.ink && !g.notes, "ink bei einer gewöhnlichen Frage: weder ink noch Notizen", { r: r.data, g });
+  }
+  {
+    // Seiten geändert, alle Notizen auf der Seite der Frage: Gedruckte bleiben stehen, Tinte stünde fest → neuer Lauf
+    const x = await writeAsk(idoc, 2, 30);
+    const c = await claimAsk(x);
+    await moveAsks(idoc, { pv: 31, anchors: { [x]: spot(3) } });
+    let r = await api("PUT", `/api/asks/${x}/answer`, { json: { claim: c.claim, markdown: "Erledigt.", notes: [note(2, "a")], ink: true } });
+    ok(r.status === 409 && r.data.code === "pages-changed", "ink nach Seitenänderung: neuer Lauf, auch wenn alle Notizen auf der Seite der Frage stehen", r);
+    // Nach zwei neuen Läufen: gedruckt (auf der Seite der Frage), kein ink
+    let page = 3, pv = 31;
+    for (let i = 0; i < 2; i++) {
+      const cc = await claimAsk(x);
+      pv += 1; page += 1;
+      await moveAsks(idoc, { pv, anchors: { [x]: spot(page) } });
+      r = await api("PUT", `/api/asks/${x}/answer`, { json: { claim: cc.claim, markdown: "Erledigt.", notes: [note(page - 1, "hier")], ink: true } });
+    }
+    const g = await askOf(idoc, x);
+    ok(r.status === 200 && !r.data.ink && g.status === "answered" && notePages(g).join() === String(page), "nach zwei neuen Läufen: gedruckt auf der Seite der Frage, ohne ink", { r: r.data, g });
+  }
+
+  for (const d of [doc, wdoc, idoc]) {
     for (const x of (await api("GET", `/api/doc/${d}/asks`)).data.asks) await api("DELETE", `/api/doc/${d}/asks/${x.id}`);
   }
   console.log(`\n${passes} passed, ${failures} failed`);
