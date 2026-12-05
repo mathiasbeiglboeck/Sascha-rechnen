@@ -683,7 +683,7 @@ struct FolderCard: View {
             Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
             Text((isIcloud ? "iCloud project · " : isProject ? "Project · " : "")
                  + (count == 1 ? "1 document" : "\(count) documents")
-                 + (isTemp ? " · deleted after 2 weeks" : ""))
+                 + (isTemp ? " · kept 2 weeks" : ""))
                 .font(.caption).foregroundStyle(isProject ? ink : .secondary).lineLimit(1)
         }
         .contentShape(Rectangle())
