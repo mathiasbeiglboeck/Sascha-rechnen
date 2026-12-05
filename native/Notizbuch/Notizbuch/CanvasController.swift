@@ -823,7 +823,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             guard let id = obj["id"] as? String, let author = obj["from"] as? String,
                   let pts = obj["pts"] as? [[Double]] else { return }
             let points = pts.compactMap { $0.count >= 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
-            let color = PointerOverlay.color(hex: obj["color"] as? String) ?? PointerOverlay.pink
+            let color = PointerOverlay.color(hex: obj["color"] as? String) ?? PointerOverlay.fallbackColor
             canvas.bringSubviewToFront(pointerOverlay)
             pointerOverlay.add(id: id, author: author, points: points, end: obj["end"] as? Bool ?? false, color: color)
         case "pages":
@@ -2465,7 +2465,7 @@ extension CanvasController {
         holdRing.path = UIBezierPath(arcCenter: CGPoint(x: r, y: r), radius: r + 5, startAngle: -.pi / 2,
                                      endAngle: 1.5 * .pi, clockwise: true).cgPath
         holdRing.fillColor = nil
-        holdRing.strokeColor = UIColor.systemBlue.cgColor
+        holdRing.strokeColor = Palette.blue.cgColor
         holdRing.lineWidth = 2.5
         holdRing.lineCap = .round
         holdRing.strokeEnd = 0
@@ -2498,43 +2498,51 @@ extension CanvasController {
 
 // MARK: Claude fragen: Frage mit dem Lasso markieren, Antwort an ihrer Markierung lesen
 
+/// Ein Eintrag Claudes im Menü einer Auswahl: schnell oder gründlich (`effort`), die Art des Auftrags (`mode`, nil: Frage),
+/// der volle Titel (Bedienungshilfen), das Kürzel in der Liste und ein Symbol (UIKits Menü)
+fileprivate typealias AskMenuEntry = (effort: String, mode: String?, title: String, short: String, symbol: String)
+
 extension CanvasController: UIGestureRecognizerDelegate {
     /// Seitenstand dieses Dokuments jetzt (ms; 0 = nie Seiten geändert)
     private var currentPagesVersion: Int { store.documents.first { $0.id == doc.id }?.pagesVersion ?? 0 }
 
-    /// „Claude fragen“ und „Claude gründlich fragen“ vorn im Menü einer Lasso-Auswahl, dazu „Claude schreiben lassen“
-    /// (schnell und gründlich): Die markierte Schrift ist dann ein Auftrag, Claude schreibt ins Dokument. Die Liste einer
-    /// Auswahl zeigt sie als Kürzel (C?, C?+, CS, CS+; Wunsch 27.11.), Bedienungshilfen und UIKits Menü den Titel.
-    /// Im LaTeX-Modus (Wunsch 3.12., vorher CL, CL+): CLD ändert die LaTeX-Quelle direkt und räumt den Kommentar weg
-    /// („write“; CLD+ dasselbe gründlich), CLC und CLC+ (gründlich) lassen Text und Kommentar stehen und schreiben einen grünen Ersetzungsvorschlag
-    /// unter die Stelle („suggest“), CLA übernimmt einen solchen Vorschlag: ersetzt den Text, macht ihn schwarz und räumt
-    /// den Kommentar weg („approve“), CLX verwirft ihn: nur der grüne Block kommt weg („discard“). Nur in Dokumenten, die der Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+
-    /// nicht: Claude schreibt dort nicht ins Dokument)
+    /// Claudes Einträge vorn im Menü einer Lasso-Auswahl. Die Liste einer Auswahl zeigt sie alle auf einmal als Kürzel
+    /// (Wunsch 27.11., Namen seit 6.12.), Bedienungshilfen und UIKits Menü den Titel. Nur, was im Dokument geht (Wunsch
+    /// 6.12.: einfacher; vorher standen die übrigen ausgegraut da):
+    /// - nur in einem Dokument, das der Helfer aus LaTeX setzt: Edit, Edit+ ändern die Quelle und räumen den Kommentar
+    ///   weg („write“, schnell und gründlich), Suggestion, Suggestion+ lassen Text und Kommentar stehen und schreiben einen
+    ///   grünen Ersetzungsvorschlag unter die Stelle („suggest“). Einen grünen Vorschlag übernimmt er mit einem Hakerl
+    ///   daneben und Edit, verwirft ihn mit einem X und Edit (bis 245 eigene Einträge CLA „approve“ und CLX „discard“;
+    ///   Server und Helfer kennen sie noch)
+    /// - überall Annotate, Annotate+ (früher CS, „Claude schreiben lassen“: Die markierte Schrift ist ein Auftrag, Claude
+    ///   schreibt ins Dokument; in LaTeX-Dokumenten als „annotate“, weil „write“ dort Edit ist) und Ask, Ask+ (fragen)
     private func askMenuItems(_ context: SelectionMenuContext) -> [UIMenuElement] {
         askEntries().map { entry in
             UIAction(title: entry.title, image: UIImage(systemName: entry.symbol),
-                     identifier: InkCanvasView.shortTitleIdentifier(entry.short),
-                     attributes: entry.on ? [] : .disabled) { [weak self] _ in
+                     identifier: InkCanvasView.shortTitleIdentifier(entry.short)) { [weak self] _ in
                 self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
             }
         }
     }
 
-    /// Die Einträge von askMenuItems; `on`: antippbar
-    private func askEntries() -> [(effort: String, mode: String?, title: String, short: String, symbol: String, on: Bool)] {
+    /// Die Einträge von askMenuItems, in ihrer Reihenfolge: Ask, Ask+ immer zuletzt, direkt vor der Schere
+    private func askEntries() -> [AskMenuEntry] {
         let latex = isLaTeXDocument
-        return [
-            ("quick", nil, "Ask Claude", "C?", "questionmark.bubble", true),
-            ("thorough", nil, "Ask Claude Thoroughly", "C?+", "text.bubble", true),
-            ("quick", "write", "Let Claude Write", "CS", "pencil.line", !latex),
-            ("thorough", "write", "Let Claude Write Thoroughly", "CS+", "square.and.pencil", !latex),
-            ("quick", "write", "Edit LaTeX Directly", "CLD", "doc.text", latex),
-            ("thorough", "write", "Edit LaTeX Directly, Thoroughly", "CLD+", "doc.text.magnifyingglass", latex),
-            ("quick", "suggest", "Write LaTeX Suggestion", "CLC", "text.badge.plus", latex),
-            ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "CLC+", "doc.richtext", latex),
-            ("quick", "approve", "Accept LaTeX Suggestion", "CLA", "checkmark.seal", latex),
-            ("quick", "discard", "Discard LaTeX Suggestion", "CLX", "xmark.seal", latex),
+        let edit: [AskMenuEntry] = latex ? [
+            ("quick", "write", "Edit LaTeX", "Edit", "doc.text"),
+            ("thorough", "write", "Edit LaTeX Thoroughly", "Edit+", "doc.text.magnifyingglass"),
+            ("quick", "suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus"),
+            ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "Suggestion+", "doc.richtext"),
+        ] : []
+        let annotate: [AskMenuEntry] = [
+            ("quick", latex ? "annotate" : "write", "Let Claude Annotate", "Annotate", "pencil.line"),
+            ("thorough", latex ? "annotate" : "write", "Let Claude Annotate Thoroughly", "Annotate+", "square.and.pencil"),
         ]
+        let ask: [AskMenuEntry] = [
+            ("quick", nil, "Ask Claude", "Ask", "questionmark.bubble"),
+            ("thorough", nil, "Ask Claude Thoroughly", "Ask+", "text.bubble"),
+        ]
+        return edit + annotate + ask
     }
 
     /// Rechteck des zuletzt gezogenen Lassos auf der Leinwand (nil: keins): Das Menü der Auswahl geht daneben auf. Dazu,
@@ -2767,8 +2775,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
                 }
                 // Die Markierung gleich; hinauf geht die Frage, sobald die Seiten um sie fertig sind
                 asks.add(id, ask, preparing: true)
-                let what = mode == "write" ? "Request" : mode == "suggest" ? "Suggestion request"
-                    : mode == "approve" ? "Accept" : mode == "discard" ? "Discard" : "Question"
+                let what = mode == "suggest" ? "Suggestion request"
+                    : mode == "write" && isLaTeXDocument ? "Edit request"
+                    : mode == "write" || mode == "annotate" ? "Annotation request" : "Question"
                 flash(effort == "thorough" ? "\(what) sent to Claude (thorough)" : "\(what) sent to Claude", 2)
             } catch {
                 flash("Could not prepare the question: \(error.localizedDescription)", 3)
@@ -3411,9 +3420,9 @@ extension CanvasController {
                        + "\(canvas.drawing.strokes.count) Striche, Probeschrift im Fenster "
                        + (box.isNull ? "keine" : "\(canvas.convert(zoomed, to: nil))"))
         case "/menu":
-            // Die Claude-Einträge im Menü einer Auswahl, mit an/aus (CL, CL+ nur in LaTeX-Dokumenten)
+            // Die Claude-Einträge im Menü einer Auswahl (Edit, Suggestion nur in LaTeX-Dokumenten)
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "
-                       + askEntries().map { "\($0.short) \($0.on ? "an" : "aus")" }.joined(separator: ", "))
+                       + askEntries().map { $0.short }.joined(separator: ", "))
         case "/pen":
             // Wie dick die fünf Stufen hier eingestellt werden: PencilKit begrenzt die Breite je Tinte
             let pen = PKInkingTool.InkType.pen.validWidthRange

@@ -1116,7 +1116,9 @@ final class SyncEngine: ObservableObject {
             /// Die Seiten um die Frage (AskContext); ohne sie fehlen beide
             var span: [Int]?
             var pages: [Int]?
-            /// "write": „Claude schreiben lassen“ bzw. im LaTeX-Modus CLD, CLD+; "suggest": CLC, CLC+ (Vorschlag im LaTeX); "approve": CLA; "discard": CLX
+            /// "write": Annotate, Annotate+ („Claude schreiben lassen“) bzw. im LaTeX-Modus Edit, Edit+; "annotate":
+            /// Annotate im LaTeX-Modus; "suggest": Suggestion, Suggestion+ (Vorschlag im LaTeX). "approve" (CLA) und
+            /// "discard" (CLX) schickten nur Apps bis 245
             var mode: String?
         }
         let meta = Meta(anchor: ask.anchor, pv: ask.pv, effort: ask.effort, created: ask.created, from: ask.from ?? "",

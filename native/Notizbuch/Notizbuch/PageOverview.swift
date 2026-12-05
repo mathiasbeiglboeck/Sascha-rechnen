@@ -202,13 +202,13 @@ struct PageOverview: View {
                 .clipShape(RoundedRectangle(cornerRadius: 3))
                 .overlay(
                     RoundedRectangle(cornerRadius: 3)
-                        .stroke(highlight ? Color.accentColor : Color.black.opacity(0.12), lineWidth: highlight ? 3 : 0.5)
+                        .stroke(highlight ? Color.paletteBlue : Color.black.opacity(0.12), lineWidth: highlight ? 3 : 0.5)
                 )
                 .overlay(alignment: .topTrailing) {
                     if selecting {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                             .font(.title2)
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(isSelected ? Color.paletteBlue : Color.secondary)
                             .background(Circle().fill(.white))
                             .padding(6)
                     }

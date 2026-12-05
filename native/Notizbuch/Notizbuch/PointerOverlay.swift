@@ -5,18 +5,16 @@ import UIKit
 /// über die Live-Verbindung an alle anderen. Etwa zehn Sekunden nach dem Absetzen verblassen sie;
 /// wer gleich weiterzeigt, hält alle seine Linien so lange sichtbar.
 ///
-/// Jede Person zeigt in ihrer eigenen Farbe: das iPad immer lila, das iPhone pink, Gäste im Browser
-/// bekommen vom Server je eine andere Farbe.
+/// Jede Person zeigt in ihrer eigenen Farbe: das iPad orange, das iPhone rot (beide aus der Palette der Leiste, seit
+/// 6.12.; vorher lila und pink), Gäste im Browser bekommen vom Server je eine andere Farbe.
 ///
 /// Koordinaten in Seitenpunkten (wie die Seiten), die Ansicht wird mit der Leinwand skaliert.
 final class PointerOverlay: UIView {
-    static let purpleHex = "#9438ff"
-    static let pinkHex = "#ff1f8f"
     /// Für Linien ohne Farbangabe (ältere Geräte)
-    static let pink = color(hex: pinkHex) ?? .systemPink
-    /// Farbe dieses Geräts
-    static var ownHex: String { UIDevice.current.userInterfaceIdiom == .pad ? purpleHex : pinkHex }
-    static var ownColor: UIColor { color(hex: ownHex) ?? pink }
+    static let fallbackColor = Palette.red
+    /// Farbe dieses Geräts (als sRGB-Hex, so geht sie an die anderen)
+    static var ownHex: String { UIDevice.current.userInterfaceIdiom == .pad ? Palette.orangeHex : Palette.redHex }
+    static var ownColor: UIColor { UIDevice.current.userInterfaceIdiom == .pad ? Palette.orange : Palette.red }
 
     /// "#rrggbb" → Farbe (nil bei allem anderen)
     static func color(hex: String?) -> UIColor? {
