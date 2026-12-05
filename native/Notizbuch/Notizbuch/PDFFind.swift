@@ -378,6 +378,8 @@ final class PDFFinder {
     /// Wo die Ansicht oben steht: Seite (ab 0) und Höhe auf ihr in Seitenpunkten. Dort wird zuerst gesucht, und der
     /// erste Treffer danach ist der aktuelle
     var anchor: () -> (page: Int, y: CGFloat) = { (0, 0) }
+    /// Die Tastatur kam, ging oder änderte sich (auch beim Schließen der Suche): `keyboardFrame` ist neu
+    var onKeyboard: () -> Void = {}
     private(set) var isOpen = false
     /// Wo die Tastatur steht (Bildschirmkoordinaten), solange sie zu sehen ist
     private(set) var keyboardFrame: CGRect?
@@ -446,6 +448,7 @@ final class PDFFinder {
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers = []
         keyboardFrame = nil
+        onKeyboard()
         report()
     }
 
@@ -637,6 +640,9 @@ final class PDFFinder {
         return hits[c.index]
     }
 
+    /// Die Flächen des aktuellen Treffers, eine je Zeile, Seitenpunkte (alle Seiten untereinander)
+    var currentRects: [CGRect] { currentHit.map(globalRects) ?? [] }
+
     /// Fläche des aktuellen Treffers, Seitenpunkte (alle Seiten untereinander)
     var currentBounds: CGRect? {
         guard let hit = currentHit else { return nil }
@@ -674,11 +680,19 @@ final class PDFFinder {
         observers.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil,
                                             queue: .main) { [weak self] note in
             let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-            MainActor.assumeIsolated { self?.keyboardFrame = frame }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.keyboardFrame = frame
+                self.onKeyboard()
+            }
         })
         observers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil,
                                             queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.keyboardFrame = nil }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.keyboardFrame = nil
+                self.onKeyboard()
+            }
         })
     }
 
