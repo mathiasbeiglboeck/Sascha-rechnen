@@ -1,7 +1,9 @@
 // Prüft ein Bildschirmfoto des Simulators an der Stelle des aktuellen Treffers (siehe mac-test.md):
 //   node pixel.mjs <foto.png> <x0> <x1> <y0> <y1> [Pixel je Punkt, Vorgabe 2]
 // x0…y1: „im Fenster x … y …“ aus dem Protokoll (Punkte). Ausgabe: Anteile orange (aktueller Treffer samt Rahmen),
-// gelb (andere Treffer) und dunkel (Schrift) im Rechteck und in Streifen 4 bis 10 Punkte daneben; dazu ok/FAIL.
+// hell (andere Treffer, helleres Orange) und dunkel (Schrift) im Rechteck und in Streifen 4 bis 10 Punkte daneben; dazu
+// ok/FAIL. Farben: Orange der Palette (#f59b25, in P3 gespeichert etwa #e89f43) mit 60 % (aktuell), 100 % (Rahmen) und
+// 35 % (andere) auf Weiß.
 import fs from "node:fs";
 import zlib from "node:zlib";
 
@@ -40,8 +42,8 @@ if (!file || [x0, x1, y0, y1].some((v) => !Number.isFinite(v))) {
   process.exit(2);
 }
 const img = readPng(file);
-const orange = ([r, g, b]) => r >= 200 && b <= 175 && g >= b + 30 && g <= r - 25;
-const yellow = ([r, g, b]) => r >= 225 && g >= 215 && b <= 195 && g > r - 25;
+const orange = ([r, g, b]) => r >= 200 && b <= 160 && g >= b + 30 && g <= r - 25;
+const light = ([r, g, b]) => r >= 235 && g >= 205 && g <= 240 && b >= 160 && b <= 205 && r - b >= 40;
 const dark = ([r, g, b]) => r + g + b < 330;
 /// Anteile in einem Rechteck (Punkte)
 function stats(ax, bx, ay, by) {
@@ -49,11 +51,11 @@ function stats(ax, bx, ay, by) {
   for (let y = Math.max(0, Math.round(ay * scale)); y < Math.min(img.height, Math.round(by * scale)); y++) {
     for (let x = Math.max(0, Math.round(ax * scale)); x < Math.min(img.width, Math.round(bx * scale)); x++) {
       const p = img.at(x, y);
-      n++; if (orange(p)) o++; if (yellow(p)) yl++; if (dark(p)) d++;
+      n++; if (orange(p)) o++; if (light(p)) yl++; if (dark(p)) d++;
     }
   }
   const f = (v) => (n ? Math.round((v / n) * 100) / 100 : 0);
-  return { pixel: n, orange: f(o), gelb: f(yl), dunkel: f(d) };
+  return { pixel: n, orange: f(o), hell: f(yl), dunkel: f(d) };
 }
 const inside = stats(x0 + 1, x1 - 1, y0 + 1, y1 - 1);
 const left = stats(x0 - 10, x0 - 4, y0, y1), right = stats(x1 + 4, x1 + 10, y0, y1);

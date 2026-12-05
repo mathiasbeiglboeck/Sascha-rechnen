@@ -69,7 +69,7 @@ Steps (after each: one find.log line, a screenshot, and pixel.mjs where a curren
 |---|---|---|
 | S1 | `u 'import?file=suche.pdf' 3` | The PDF opens. The bar shows a magnifier right of the page overview button. Screenshot s1 |
 | S2 | `u 'find?q=banach&hits=0'` | Field under the bar with „banach“ and „1 of 7“. Current: page 0 nr 0, box about [121,102,186,115] (±3 x, ±6 y). Orange box with ring on BANACH. Keyboard may be up. s2 |
-| S3 | `u 'find?step=next&hits=1'` | „2 of 7“, page 1 nr 0. Page 1 boxes about [93,172,139,186] and [169,172,216,186]. The view jumped to page 2, the other Banach there is yellow. s3 |
+| S3 | `u 'find?step=next&hits=1'` | „2 of 7“, page 1 nr 0. Page 1 boxes about [93,172,139,186] and [169,172,216,186]. The view jumped to page 2, the other Banach there is light orange (paler, no ring). s3 |
 | S4 | `u 'find?step=next&hits=2'` | „4 of 7“ after a second next (run step twice; log both). Page 2 is the rotated text: box about [375,713,391,767] (tall and narrow). s4 |
 | S5 | `u 'find?step=next&hits=4'` (twice more) | „6 of 7“: page 4 (/Rotate 90, shown landscape, 543 points high), box about [700,159,711,197] (tall and narrow, at the right edge near the top). s5 |
 | S6 | `u 'find?step=next&hits=5'` | „7 of 7“: page 5 (CropBox), box about [256,258,338,282]. s6 |
@@ -78,9 +78,9 @@ Steps (after each: one find.log line, a screenshot, and pixel.mjs where a curren
 | S9 | `u 'find?q=well-known'`, `u 'find?q=strasse'`, `u 'find?q=MULLER'`, `u 'find?q=finden'`, `u 'find?q=sans%20serif'` | Each „1 of 1“ (ß = ss, no accents or case, ligature fi) |
 | S10 | `u 'find?q=zzzz'` | „No results“, 0 boxes, no orange on screen. s10 |
 | S11 | `u 'find?submit&q=banach'` | 7 hits again; current is the first hit at or below the top of the view (if the view is still at the top of page 0: „1 of 7“, BANACH) |
-| S12 | `u 'find?close'` | „zu“, 0 Flächen; no field, no yellow or orange on screen. s12 |
+| S12 | `u 'find?close'` | „zu“, 0 Flächen; no field, no orange (light or strong) on screen. s12 |
 | S13 | `u 'status?tap=clock' 2`, `u 'import?file=lang.pdf' 3`, `u 'find?q=zielwort&hits=0'` | „1 of 1“, box about [93,17825,142,17838]; the view jumped to the bottom of the long page, the word is visible and orange. „zuletzt fertig nach“ well under 1000 ms. s13 |
-| S14 | `u 'find?q=line'` | About „1000“ hits: the count shows „n of 1000“ (Top line + 999 filler lines). Scroll a little by hand (drag): yellow boxes on every line, no gaps, nothing frozen. s14 |
+| S14 | `u 'find?q=line'` | About „1000“ hits: the count shows „n of 1000“ (Top line + 999 filler lines). Scroll a little by hand (drag): light orange boxes on every line, no gaps, nothing frozen. s14 |
 | S15 | `u 'find?q=mitte%20des'` | „1 of 1“, box about [93,8955,…,8968] (spans both words) |
 | S16 | `u 'find?close'`, `u 'status?tap=clock' 2`, `u 'import?file=ohnetext.pdf' 3`, `u 'find?q='` | Status „No text in this PDF“ |
 | S17 | `u 'find?close'`, `u 'status?tap=clock' 2`, `u 'new' 3` | A notebook: no magnifier in the bar; `u 'find?q=x'` changes nothing (closed, no field). s17 |

@@ -1,8 +1,8 @@
 import PDFKit
 import UIKit
 
-// Suchen im gedruckten Text eines PDFs (Wunsch 5.12.): Lupe in der Leiste, Treffer gelb unter der Tinte, der aktuelle
-// orange mit Rahmen, vor und zurück. Wie in der Web-Ansicht (server/src/viewer.html): Der Text wird erst gelesen, wenn
+// Suchen im gedruckten Text eines PDFs (Wunsch 5.12.): Lupe in der Leiste, Treffer hellorange unter der Tinte, der aktuelle
+// kräftiger orange mit Rahmen, vor und zurück. Wie in der Web-Ansicht (server/src/viewer.html): Der Text wird erst gelesen, wenn
 // die Suche aufgeht, ab der sichtbaren Seite, im Hintergrund (PDFKit), und ist mit dem Schließen wieder weg. Gesucht
 // wird ohne Groß/klein und Akzente, ß = ss, Ligaturen aufgelöst, auch über einen Trennstrich am Zeilenende hinweg.
 // Handschrift wird nicht durchsucht.
@@ -217,15 +217,16 @@ actor PDFTextSearch {
     }
 }
 
-/// Die Treffer auf den Seiten: gelbe Flächen, der aktuelle orange mit Rahmen, beim Springen ein kurzer Puls. Liegt im
+/// Die Treffer auf den Seiten: hellorange Flächen, der aktuelle kräftiger orange mit Rahmen, beim Springen ein kurzer Puls.
+/// Nur das Orange der Leiste (Palette, Wunsch 6.12.: nur die Farben der Leiste), in drei Stärken. Liegt im
 /// Scrollbereich über den Seiten und unter Notizen und Tinte und wird wie die Seiten mitskaliert (Seitenpunkte). Jede
 /// Fläche ist eine einfarbige Ebene ohne eigenes Bild, und es gibt sie nur in der Nähe des sichtbaren Bereichs: So
 /// kostet auch eine lange Seite mit tausenden Treffern kaum Speicher
 final class FindOverlay: UIView {
-    static let hitColor = UIColor(red: 1, green: 206 / 255, blue: 0, alpha: 0.42).cgColor
-    static let currentColor = UIColor(red: 1, green: 136 / 255, blue: 0, alpha: 0.55).cgColor
-    static let ringColor = UIColor(red: 1, green: 128 / 255, blue: 0, alpha: 0.95).cgColor
-    static let pulseColor = UIColor(red: 1, green: 150 / 255, blue: 0, alpha: 0.45).cgColor
+    static let hitColor = Palette.orange.withAlphaComponent(0.35).cgColor
+    static let currentColor = Palette.orange.withAlphaComponent(0.6).cgColor
+    static let ringColor = Palette.orange.cgColor
+    static let pulseColor = Palette.orange.withAlphaComponent(0.45).cgColor
 
     /// Alle Treffer (Seitenpunkte, alle Seiten untereinander), nach ihrer Oberkante geordnet, und der aktuelle
     private var hits: [CGRect] = []
