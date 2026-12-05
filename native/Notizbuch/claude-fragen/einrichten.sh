@@ -40,7 +40,8 @@ mkdir -p "$DEST"
 chmod 700 "$DEST"
 # Die weiteren Seiten zum Nachlesen liegen in einem eigenen Teil neben dem Helfer (fehlt er, läuft der Helfer ohne sie)
 cp "$HERE/weitere-seiten.mjs" "$DEST/weitere-seiten.mjs"
-# LaTeX-Modus (latex.mjs): ebenso ein eigener Teil
+# LaTeX-Modus (latex.mjs): ebenso ein eigener Teil, mit stapel.mjs (A4-Seiten ohne Ränder gestapelt, iCloud-Projekte)
+cp "$HERE/stapel.mjs" "$DEST/stapel.mjs"
 cp "$HERE/latex.mjs" "$DEST/latex.mjs"
 # Listen (Todo, Einkauf) mit der Schreibschrift: ebenso eigene Teile
 cp "$HERE/listen.mjs" "$DEST/listen.mjs"
