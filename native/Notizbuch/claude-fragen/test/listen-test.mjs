@@ -170,7 +170,7 @@ try {
 
   console.log("== Abhaken auf der Listen-Seite");
   const page = await fetch(`${BASE}/l/${listKey}/todo`);
-  ok(page.status === 200 && (await page.text()).includes("Neuer Eintrag"), "Seite da");
+  ok(page.status === 200 && (await page.text()).includes("New item"), "Seite da");
   ok((await fetch(`${BASE}/l/${"x".repeat(32)}/todo`)).status === 404, "falscher Schlüssel: 404");
   const web = await (await fetch(`${BASE}/l/${listKey}/api`)).json();
   const zahn = web.listen.todo.entries.find((e) => e.text === "Zahnarzt anrufen");

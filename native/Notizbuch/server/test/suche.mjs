@@ -385,7 +385,7 @@ const doc = await pdfDoc("Suchtest", docPdf, 4);
   }
   ok(bad.length === 0, "Computer/iPad 701–1300 px: Lupe kostet den Namen genau ihre Breite", bad.slice(0, 10));
   // Ohne Verbindung: keine Lupe, die Leiste wie bisher
-  const off = await pPdf.evaluate(() => { status("Verbindung unterbrochen …"); const r = getComputedStyle(document.getElementById("search")).display; status("live", true, 1); return r; });
+  const off = await pPdf.evaluate(() => { status("Connection lost …"); const r = getComputedStyle(document.getElementById("search")).display; status("live", true, 1); return r; });
   ok(off === "none", "ohne Verbindung keine Lupe in der Leiste", off);
   await c.close();
 

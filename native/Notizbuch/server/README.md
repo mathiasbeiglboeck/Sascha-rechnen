@@ -36,6 +36,8 @@ Adresse und Schlüssel trägst du dann in der App ein (Zahnrad in der Übersicht
 
 Lokal testen: `echo SECRET=test > .dev.vars && npx wrangler dev`. Connector: `test/mcp.mjs` (Aufruf im Kopf der Datei).
 
+Sprache: Web-Ansicht (`src/viewer.html`) und Listen-Seite (`src/liste.html`) sind wie die App auf Englisch (Wunsch 5.12.). Die Meldungen der API bleiben deutsch (Helfer, Connector); die Listen-Seite übersetzt die, die sie zeigen kann, nach `code`. Namen der Listen (Todo, Einkauf) sind seine Namen und bleiben.
+
 Die Web-Ansicht kann alle Seiten mit den Notizen als PDF sichern (Knopf mit Download-Symbol, solange sie verbunden ist). Das geschieht ganz im Browser mit dem, was die Ansicht schon geladen hat, und pdf-lib, das erst beim ersten Sichern lädt; der Server bekommt davon nichts mit. Test dafür: `test/export.mjs` (Playwright mit Chromium, poppler und python3 mit pypdf; Aufruf im Kopf der Datei).
 
 Suchen (Lupe oder Cmd/Strg+F, nur bei PDFs): findet den gedruckten Text des PDFs, keine Handschrift. pdf.js liest ihn erst beim Öffnen der Suche, Seite für Seite ab der sichtbaren, und behält ihn bis zum nächsten neuen PDF; die Treffer kommen gelb unter die Tinte auf die Leinwand der Striche (keine zusätzlichen Bilder, lange Seiten nur im Ausschnitt), der aktuelle orange mit Rahmen. Enter/Shift+Enter (Cmd/Strg+G, F3) springen, Esc schließt. Groß/klein, Akzente, ß/ss, Ligaturen und am Zeilenende getrennte Wörter spielen keine Rolle. Beschriftungen Englisch. Test: `test/suche.mjs`.

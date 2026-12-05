@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -227,37 +227,37 @@ body.phone #find-input { font-size:16px; }
   <i class="sep"></i>
   <span id="widths"></span>
   <i class="sep"></i>
-  <button id="pointer" class="icon" title="Zeigestift: leuchtet und verschwindet nach etwa zehn Sekunden (Taste P)" aria-label="Zeigestift">
+  <button id="pointer" class="icon" title="Pointer: glows, then fades after about ten seconds (P)" aria-label="Pointer">
     <svg viewBox="0 0 24 24"><path d="M3 16.5c1.6-3.2 3.6-8.5 6.1-8.5 1.7 0 1.3 2.7-.1 5.2-1.3 2.4-1.3 4.6.4 4.6 2.4 0 3.9-8.3 6.6-8.3 1.6 0 1.3 2.4.1 4.6-1 2-.8 3.6.7 3.6 1.5 0 2.6-1.6 3.2-2.8"/></svg>
   </button>
-  <button id="eraser" class="icon" title="Radierer: löscht jeden Strich, den er berührt (Taste E)" aria-label="Radierer">
+  <button id="eraser" class="icon" title="Eraser: removes every stroke it touches (E)" aria-label="Eraser">
     <svg viewBox="0 0 24 24"><path d="M13.6 4.4a1.7 1.7 0 0 1 2.4 0l3.6 3.6a1.7 1.7 0 0 1 0 2.4L11.3 18.7H7.6l-3.2-3.2a1.7 1.7 0 0 1 0-2.4z"/><path d="M8.7 9.3l6 6M11.3 18.7h8.2"/></svg>
   </button>
-  <button id="lasso" class="icon" title="Lasso: Striche umkreisen, dann verschieben, kopieren oder löschen (Taste L)" aria-label="Lasso">
+  <button id="lasso" class="icon" title="Lasso: circle strokes, then move, copy or delete them (L)" aria-label="Lasso">
     <svg viewBox="0 0 24 24"><ellipse cx="12.5" cy="9.5" rx="8" ry="5"/><path d="M7.4 13.3c-1.4 1.1-1.6 2.6-.4 3.4 1.4.9 1.6 2.4.6 3.8"/></svg>
   </button>
-  <button id="text" class="icon" title="Text: auf eine Stelle klicken und tippen, Enter setzt ihn in Schreibschrift (Taste T)" aria-label="Text">
+  <button id="text" class="icon" title="Text: click a spot and type, Enter sets it in handwriting (T)" aria-label="Text">
     <svg viewBox="0 0 24 24"><path d="M5 6.5V5h14v1.5M12 5v14M9.5 19h5"/></svg>
   </button>
-  <button id="paste" class="icon" hidden title="Kopierte Striche einfügen (Strg/Cmd+V)" aria-label="Einfügen">
+  <button id="paste" class="icon" hidden title="Paste copied strokes (Ctrl/Cmd+V)" aria-label="Paste">
     <svg viewBox="0 0 24 24"><path d="M15.5 5H17a1.5 1.5 0 0 1 1.5 1.5v12A1.5 1.5 0 0 1 17 20H7a1.5 1.5 0 0 1-1.5-1.5v-12A1.5 1.5 0 0 1 7 5h1.5"/><rect x="8.5" y="3.5" width="7" height="3" rx="1"/></svg>
   </button>
-  <button id="undo" class="icon" title="Meinen letzten Schritt zurücknehmen (Strg/Cmd+Z)" aria-label="Zurück">
+  <button id="undo" class="icon" title="Undo my last step (Ctrl/Cmd+Z)" aria-label="Undo">
     <svg viewBox="0 0 24 24"><path d="M8.5 4.5L4 9l4.5 4.5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
   </button>
   <i class="sep"></i>
-  <button id="follow" class="on" title="Mitscrollen, wo gerade geschrieben wird">Folgen</button>
-  <span id="status">verbinde …</span>
-  <button id="export" class="icon" title="Als PDF sichern: alle Seiten mit den Notizen" aria-label="Als PDF sichern">
+  <button id="follow" class="on" title="Scroll along to where someone is writing">Follow</button>
+  <span id="status">connecting …</span>
+  <button id="export" class="icon" title="Save as PDF: all pages with the notes" aria-label="Save as PDF">
     <svg viewBox="0 0 24 24"><path d="M12 4.5v10M7.8 10.6l4.2 4.2 4.2-4.2"/><path d="M5 15v2.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V15"/></svg>
   </button>
   <button id="search" class="icon" hidden title="Search the text of the PDF (Ctrl+F)" aria-label="Search" aria-expanded="false" aria-controls="find">
     <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
   </button>
-  <button id="edit" title="Mit dem Finger zeichnen; zwei Finger scrollen und zoomen">
-    <svg viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a1.9 1.9 0 0 1 2.7 0l.5.5a1.9 1.9 0 0 1 0 2.7L8.7 18.5z"/><path d="M14 6.8l3.2 3.2"/></svg>Bearbeiten
+  <button id="edit" title="Draw with one finger; two fingers scroll and zoom">
+    <svg viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a1.9 1.9 0 0 1 2.7 0l.5.5a1.9 1.9 0 0 1 0 2.7L8.7 18.5z"/><path d="M14 6.8l3.2 3.2"/></svg>Edit
   </button>
-  <button id="view" class="icon" title="Nur sehen: ein Finger scrollt" aria-label="Nur sehen">
+  <button id="view" class="icon" title="View only: one finger scrolls" aria-label="View only">
     <svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>
   </button>
   <i class="br"></i>
@@ -282,10 +282,10 @@ body.phone #find-input { font-size:16px; }
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="eraser-cursor"></div>
 <div id="text-box"><textarea id="text-input" rows="1" spellcheck="true" aria-label="Text"></textarea>
-<div id="text-hint">Enter setzt den Text · Shift+Enter neue Zeile · Esc verwirft</div></div>
+<div id="text-hint">Enter sets the text · Shift+Enter new line · Esc discards</div></div>
 <svg id="lasso-svg"><path d=""></path></svg>
 <div id="sel"><div id="sel-bar">
-  <button data-act="cut">Ausschneiden</button><button data-act="copy">Kopieren</button><button data-act="delete">Löschen</button>
+  <button data-act="cut">Cut</button><button data-act="copy">Copy</button><button data-act="delete">Delete</button>
 </div></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -434,7 +434,7 @@ function status(t, live = false, guests = 0) {
   const el = document.getElementById("status"), n = Math.floor(Number(guests)) || 0;
   el.textContent = t;
   el.classList.toggle("live", live);
-  el.title = n > 1 ? `${n} Gäste sehen gerade zu` : "";
+  el.title = n > 1 ? `${n} guests are watching` : "";
   if (n > 1) el.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>${n}`);
 }
 function fail(text) {
@@ -928,9 +928,9 @@ function closeText() {
 async function commitText() {
   if (!txt) return;
   if (!textInput.value.trim()) return closeText();
-  if (!ws || ws.readyState !== 1) { toast("Nicht verbunden: Der Text wird gesetzt, sobald die Verbindung wieder da ist (Enter).", 3000); return; }
+  if (!ws || ws.readyState !== 1) { toast("Not connected: the text is set once the connection is back (Enter).", 3000); return; }
   if (!font) {
-    try { await loadSchrift(); } catch { toast("Die Schrift lädt gerade nicht. Bitte gleich noch einmal Enter.", 3000); return; }
+    try { await loadSchrift(); } catch { toast("The handwriting doesn't load right now. Please press Enter again in a moment.", 3000); return; }
   }
   const wires = buildTextWires();
   closeText();
@@ -1335,9 +1335,9 @@ function connect() {
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + base + "/ws" + query);
   ws.onopen = () => status("live", true);
   ws.onclose = (e) => {
-    if (e.code === 4001) { gone = true; return fail("Das Teilen wurde beendet."); }
+    if (e.code === 4001) { gone = true; return fail("Sharing has ended."); }
     if (gone) return;
-    status("Verbindung unterbrochen …");
+    status("Connection lost …");
     retryLater();
   };
   ws.onmessage = (e) => {
@@ -1366,7 +1366,7 @@ function connect() {
       reload().then(() => { reloadFails = 0; }, () => {
         if (gone || sock !== ws) return;
         sock.onclose = null; sock.onmessage = null; sock.close();
-        status("Verbindung unterbrochen …");
+        status("Connection lost …");
         retryIn(Math.min(3000 * 2 ** reloadFails++, 30000));
       });
     } else if (msg.type === "presence") {
@@ -1461,7 +1461,7 @@ async function reconnect() {
 async function poll() {
   const q = new URLSearchParams({ since: seen, pv: doc.pagesVersion || 0, dv: doc.pdfVersion || 0 });
   const res = await fetch(base + "/changes?" + q, { cache: "no-store" });
-  if (res.status === 404) { gone = true; fail("Das Teilen wurde beendet."); throw new Error("ungültig"); }
+  if (res.status === 404) { gone = true; fail("Sharing has ended."); throw new Error("ungültig"); }
   if (!res.ok) throw new Error("Server antwortet nicht");
   const msg = await res.json();
   if (msg.pages) return reload();
@@ -1473,7 +1473,7 @@ async function load(isReload) {
   let nextPdf = pdf;
   try {
     const res = await fetch(base + "/data", { cache: "no-store" });
-    if (res.status === 404) { gone = true; fail("Dieser Link ist nicht (mehr) gültig."); throw new Error("ungültig"); }
+    if (res.status === 404) { gone = true; fail("This link isn't valid (anymore)."); throw new Error("ungültig"); }
     // Sonst (etwa Tageslimit des Servers erreicht): später noch einmal
     if (!res.ok) throw new Error("Server antwortet nicht");
     const data = await res.json();
@@ -2350,15 +2350,15 @@ function fileName(title) {
     if (bytes > 200) break;
     short += ch;
   }
-  return trim(short) || "Notizen";
+  return trim(short) || "Notes";
 }
 // Warum es nichts mehr zu sichern gibt (wie es die Ansicht selbst sagt)
-const goneText = () => document.getElementById("msg").textContent || "Das Teilen wurde beendet.";
+const goneText = () => document.getElementById("msg").textContent || "Sharing has ended.";
 async function exportPDF(e) {
   // Zweiter Klick eines Doppelklicks: nicht gleich noch einmal sichern
   if (exporting || e?.detail > 1) return;
   if (gone) return toast(goneText(), 3000);
-  if (!doc || !frames.length || (doc.kind === "pdf" && !pdf)) return toast("Das Dokument lädt noch …", 2500);
+  if (!doc || !frames.length || (doc.kind === "pdf" && !pdf)) return toast("The document is still loading …", 2500);
   // aria-disabled statt disabled: Mit der Tastatur bleibt der Fokus so auf dem Knopf
   exporting = true; exportBtn.setAttribute("aria-disabled", "true");
   // Der Stand beim Tippen: Was danach live dazukommt, ist im PDF nicht mehr dabei. Die Bytes des PDFs gleich holen,
@@ -2379,17 +2379,17 @@ async function exportPDF(e) {
   const n = snap.frames.length;
   let raster = false;
   const step = (i) => {
-    toast(raster ? `PDF wird erstellt (Seiten als Bilder) … ${i} von ${n}` : `PDF wird erstellt … ${i} von ${n} Seiten`);
+    toast(raster ? `Creating PDF (pages as images) … ${i} of ${n}` : `Creating PDF … ${i} of ${n} pages`);
     return breathe();
   };
   try {
-    toast("PDF wird erstellt …");
+    toast("Creating PDF …");
     const lib = await loadPdfLib();
     let bytes = null;
     if (snap.kind === "pdf") {
       try {
         const out = await overlayPDF(lib, snap, step);
-        toast("PDF wird gespeichert …");
+        toast("Saving PDF …");
         // Ohne neuen Titel: Der Name der Datei trägt ihn, die Angaben des Originals bleiben, wie sie sind
         bytes = await out.save({ objectsPerTick: Infinity });
       } catch (err) {
@@ -2400,18 +2400,18 @@ async function exportPDF(e) {
     if (!bytes) {
       const out = raster ? await rasterPDF(lib, snap, step) : await notebookPDF(lib, snap, step);
       if (snap.title) try { out.setTitle(snap.title, { showInWindowTitleBar: true }); } catch {}
-      toast("PDF wird gespeichert …");
+      toast("Saving PDF …");
       bytes = await out.save({ objectsPerTick: Infinity });
     }
     // Inzwischen nicht mehr geteilt: dann auch nichts mehr sichern
     if (gone) return toast(goneText(), 3000);
     saveFile(bytes, fileName(snap.title) + ".pdf");
-    toast("PDF gesichert", 2500);
+    toast("PDF saved", 2500);
   } catch (err) {
     // Neues PDF während des Sicherns: pdf.js bricht dann auch mit eigenen Fehlern ab
-    toast(err === CHANGED || (snap.kind === "pdf" && pdf !== snap.source) ? "Das Dokument hat sich gerade geändert. Bitte noch einmal sichern."
-      : err?.message === "pdf-lib fehlt" ? "PDF-Export geht gerade nicht: Ein Baustein dafür lädt nicht (Internet?)"
-      : "PDF-Export hat nicht geklappt", 6000);
+    toast(err === CHANGED || (snap.kind === "pdf" && pdf !== snap.source) ? "The document just changed. Please save again."
+      : err?.message === "pdf-lib fehlt" ? "PDF export isn't available right now: a component doesn't load (internet?)"
+      : "PDF export failed", 6000);
   } finally {
     exporting = false; exportBtn.removeAttribute("aria-disabled");
   }
@@ -2433,7 +2433,7 @@ addEventListener("resize", () => {
     if (w !== lastWidth) { lastWidth = w; buildPages(); }
   }, 200);
 });
-load(false).then(connect).catch(() => { if (!gone) { status("Server antwortet nicht …"); retryLater(); } });
+load(false).then(connect).catch(() => { if (!gone) { status("Server not responding …"); retryLater(); } });
 </script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<title>Liste</title>
+<title>List</title>
 <style>
 :root {
   --bg: #f6f4ee; --card: #fffdf8; --ink: #1d2a3a; --muted: #7b8490; --line: #e4e0d6; --accent: #0a4690;
@@ -52,7 +52,7 @@ details summary::-webkit-details-marker { display: none; }
 </head>
 <body>
 <nav id="tabs"></nav>
-<form id="add" autocomplete="off"><input type="text" id="neu" placeholder="Neuer Eintrag" enterkeyhint="send"><button>+</button></form>
+<form id="add" autocomplete="off"><input type="text" id="neu" placeholder="New item" enterkeyhint="send"><button>+</button></form>
 <div id="err" hidden></div>
 <ul id="open"></ul>
 <details id="donebox"><summary><h2 id="donehead"></h2></summary><ul id="done"></ul></details>
@@ -68,17 +68,21 @@ const local = new Map(); // Eintrag → erledigt (sofort angezeigt, bis der Serv
 const $ = (id) => document.getElementById(id);
 const NAMES = { todo: "Todo", einkauf: "Einkauf" };
 
+// Meldungen des Servers auf Englisch (dort deutsch, auch für den Connector); unbekannte wie gesendet
+const ERRORS = { full: "Too many open requests. Is the Mac asleep?", entry: "This item is no longer there.",
+  unknown: "This list doesn't exist (anymore).", text: "Text missing." };
+const errorText = (j, status) => ERRORS[j.code] || j.error || `Error ${status}`;
 function showError(t) { const e = $("err"); e.hidden = !t; e.textContent = t || ""; }
 
 async function load() {
   try {
     const r = await fetch(`${base}/api`, { cache: "no-store" });
-    if (!r.ok) throw new Error(`Fehler ${r.status}`);
+    if (!r.ok) throw new Error(`Error ${r.status}`);
     data = await r.json();
     showError("");
     render();
   } catch (e) {
-    showError("Keine Verbindung zum Notizbuch-Server.");
+    showError("No connection to the notebook server.");
   }
 }
 
@@ -94,9 +98,9 @@ function render() {
     a.onclick = (ev) => { ev.preventDefault(); current = n; history.replaceState(null, "", a.href); render(); };
     $("tabs").append(a);
   }
-  if (!current) { $("open").innerHTML = '<li class="empty">Noch keine Liste. Der Mac legt sie an.</li>'; return; }
+  if (!current) { $("open").innerHTML = '<li class="empty">No list yet. The Mac creates it.</li>'; return; }
   const list = data.listen[current];
-  document.title = NAMES[current] || list.title || "Liste";
+  document.title = NAMES[current] || list.title || "List";
   // Symbol und Name für „Zum Home-Bildschirm“ passend zur gezeigten Liste
   const ic = $("icon"), mt = document.querySelector('meta[name="apple-mobile-web-app-title"]');
   if (ic && /^(todo|einkauf)$/.test(current)) ic.href = `${base}/icon-${current}.png`;
@@ -115,17 +119,17 @@ function render() {
   for (const o of ops.filter((o) => o.kind === "add")) {
     const li = document.createElement("li"); li.className = "wait";
     li.innerHTML = '<span class="box"></span><span class="t"></span>';
-    li.querySelector(".t").textContent = `${o.text} (wird geschrieben …)`;
+    li.querySelector(".t").textContent = `${o.text} (being written …)`;
     ul.append(li);
   }
-  if (!ul.children.length) ul.innerHTML = '<li class="empty">Nichts offen.</li>';
-  $("donehead").textContent = `Erledigt (${done.length})`;
+  if (!ul.children.length) ul.innerHTML = '<li class="empty">Nothing open.</li>';
+  $("donehead").textContent = `Done (${done.length})`;
   $("donebox").hidden = !done.length;
   const dl = $("done"); dl.innerHTML = "";
   for (const e of done) dl.append(item(e, true));
   const when = list.read ? new Date(list.read * 1000) : null;
-  $("info").textContent = (list.error ? `Lesen zuletzt gescheitert: ${list.error}. ` : "") +
-    (when ? `Aus dem Notizbuch gelesen: ${when.toLocaleString("de-AT", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "");
+  $("info").textContent = (list.error ? `Last read failed: ${list.error}. ` : "") +
+    (when ? `Read from the notebook: ${when.toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "");
 }
 
 function item(e, isDone) {
@@ -145,7 +149,7 @@ async function toggle(e, done) {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind: done ? "check" : "uncheck", entry: e.id }),
     });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Fehler ${r.status}`);
+    if (!r.ok) throw new Error(errorText(await r.json().catch(() => ({})), r.status));
     await load();
   } catch (err) {
     local.delete(e.id);
@@ -163,7 +167,7 @@ $("add").onsubmit = async (ev) => {
     const r = await fetch(`${base}/api/${current}`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "add", text: t }),
     });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Fehler ${r.status}`);
+    if (!r.ok) throw new Error(errorText(await r.json().catch(() => ({})), r.status));
     await load();
   } catch (err) {
     $("neu").value = t;

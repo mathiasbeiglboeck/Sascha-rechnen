@@ -286,7 +286,7 @@ try {
   const nbToken = await share(nb);
   {
     const { context, page, errors } = await open(nbToken);
-    ok(await page.isVisible("#export") && (await page.getAttribute("#export", "aria-label")) === "Als PDF sichern", "button „Als PDF sichern“ in der Leiste");
+    ok(await page.isVisible("#export") && (await page.getAttribute("#export", "aria-label")) === "Save as PDF", "button „Save as PDF“ in der Leiste");
     ok(page.serverHits.some((u) => u.includes("/data")), "Zählen der Anfragen an den Server geht (Laden gesehen)", page.serverHits);
     // Beim bloßen Ansehen kostet das Sichern nichts: pdf-lib lädt erst beim ersten Klick
     await page.waitForTimeout(1000);
@@ -338,7 +338,7 @@ try {
     const gridGrey = about([209, 209, 209], 8);
     const grid = { p2: shot(file, 2).count(gridGrey, [0, 600, 767, 700]) };
     ok(grid.p2 > 1500, "Karos wie in der App (grau 0,82)", grid);
-    ok(await page.evaluate(() => document.getElementById("toast").textContent) === "PDF gesichert", "Hinweis „PDF gesichert“");
+    ok(await page.evaluate(() => document.getElementById("toast").textContent) === "PDF saved", "Hinweis „PDF saved“");
     ok(await busy(page) === null, "Knopf danach wieder frei");
     await page.waitForTimeout(1000);
     const left = await page.evaluate(() => liveIntervals());
@@ -347,7 +347,7 @@ try {
     const shownIn = await page.evaluate(() => {
       const shown = () => getComputedStyle(document.getElementById("export")).display !== "none";
       const live = shown();
-      status("Verbindung unterbrochen …");
+      status("Connection lost …");
       const off = shown();
       status("live", true);
       return { live, off, back: shown() };
@@ -359,7 +359,7 @@ try {
       const paste = document.getElementById("paste"), cap = () => getComputedStyle(document.getElementById("title")).maxWidth;
       paste.hidden = false;
       const live = cap();
-      status("Verbindung unterbrochen …");
+      status("Connection lost …");
       const off = cap();
       status("live", true);
       paste.hidden = true;
@@ -500,7 +500,7 @@ try {
   {
     const { context, page } = await open(nbToken, { cdn: "none" });
     await page.click("#export");
-    ok(await until(page, () => /geht gerade nicht/.test(document.getElementById("toast").textContent), null, 50000), "Baustein lädt nicht: Hinweis statt Absturz", await toastText(page));
+    ok(await until(page, () => /isn't available right now/.test(document.getElementById("toast").textContent), null, 50000), "Baustein lädt nicht: Hinweis statt Absturz", await toastText(page));
     ok(await busy(page) === null, "Knopf danach wieder frei");
     await context.close();
   }
@@ -509,7 +509,7 @@ try {
     const empty = await newDoc({ title: "", kind: "notebook", pageCount: 3 });
     const { context, page, errors } = await open(await share(empty));
     const { file, suggested } = await exportNow(page, "leer.pdf");
-    ok(suggested === "Notizen.pdf", "ohne Namen: Notizen.pdf wie in der App", suggested);
+    ok(suggested === "Notes.pdf", "ohne Namen: Notes.pdf wie in der App", suggested);
     const info = run("pdfinfo", [file]);
     const grid = shot(file, 1).count(about([209, 209, 209], 8), [0, 500, 767, 560]);
     ok(/Pages:\s+1\n/.test(info) && grid > 2000, "eine leere Seite mit Karos", { info, grid });
@@ -725,7 +725,7 @@ try {
       fileName("a".repeat(196) + "👍🏽"), fileName("a".repeat(199) + "é"), fileName("﻿Skript"), fileName("  ..Versteckt. "),
       fileName("Vorlesung 3: Analysis/Übung"), fileName("a*?\"<>b|c\\d"), fileName("x\u0007y"), fileName(" . ")]);
     const want = ["Notizen Teil 2", "a".repeat(196), "a".repeat(190), "a".repeat(196), "a".repeat(199), "﻿Skript", "Versteckt",
-      "Vorlesung 3. Analysis-Übung", "ab-c-d", "x y", "Notizen"];
+      "Vorlesung 3. Analysis-Übung", "ab-c-d", "x y", "Notes"];
     names.forEach((name, i) => ok(name === want[i], `Dateiname wie in der App (${JSON.stringify(want[i]).slice(0, 30)})`, name));
     ok(!errors.length, "keine Fehler im Browser", errors);
     await context.close();
@@ -737,7 +737,7 @@ try {
     let downloads = 0;
     page.on("download", () => downloads++);
     await page.dblclick("#export");
-    const saved = await until(page, () => document.getElementById("toast").textContent === "PDF gesichert");
+    const saved = await until(page, () => document.getElementById("toast").textContent === "PDF saved");
     await page.waitForTimeout(1500);
     ok(saved && downloads === 1, "Doppelklick sichert nur einmal", { downloads, toast: await toastText(page) });
     // pdf-lib ist jetzt da, ein Sichern dauert nur Millisekunden: Der zweite Klick (120 ms später) sichert trotzdem nicht
@@ -752,7 +752,7 @@ try {
     await page.evaluate(() => toast(""));
     await page.focus("#export");
     await page.keyboard.press("Enter");
-    await until(page, () => document.getElementById("toast").textContent === "PDF gesichert", null, 15000);
+    await until(page, () => document.getElementById("toast").textContent === "PDF saved", null, 15000);
     await page.waitForTimeout(300);
     const focused = await page.evaluate(() => document.activeElement?.id);
     ok(focused === "export" && downloads === 3, "Tastatur: Enter sichert, der Fokus bleibt auf dem Knopf", { focused, downloads });
@@ -777,18 +777,19 @@ try {
       await page.waitForTimeout(700);
     }
     ok(downloads === 0 && results.every((r) => r.editing && r.exportHidden), "Telefon: Doppeltippen auf „Bearbeiten“ sichert nichts, beim Bearbeiten kein Sichern-Knopf", { downloads, results });
-    const wide = await page.evaluate(() => { toast("PDF-Export geht gerade nicht: Ein Baustein dafür lädt nicht (Internet?)"); return document.getElementById("toast").getBoundingClientRect().width; });
+    const wide = await page.evaluate(() => { toast("PDF export isn't available right now: a component doesn't load (internet?)"); return document.getElementById("toast").getBoundingClientRect().width; });
     const vw = page.viewportSize().width;
     ok(wide > vw * 0.6 && wide <= vw - 32 + 0.5, "Telefon: langer Hinweis nutzt die Breite", { wide, vw });
     ok(!errors.length, "keine Fehler im Browser", errors);
     await context.close();
   }
   {
-    // Umgekehrt: Doppeltippen aufs Auge („Nur sehen“). Mit zwei Gästen und mittellangem Namen liegt nach dem ersten
+    // Umgekehrt: Doppeltippen aufs Auge („View only“). Mit zwei Gästen und langem Namen (so breit, wie er sein darf;
+    // mit kürzerem liegt seit „Edit“ statt „Bearbeiten“ dort Edit, das sich selbst schützt) liegt nach dem ersten
     // Tippen genau Sichern unter dem Finger. Zweites Tippen 150 ms später: ein Doppelklick (Klick-Zahl 2). 450 ms
     // später: kein Doppelklick mehr (Chromium zählt bis 400 ms), nur die 500 ms nach dem Wechsel halten es auf. Eine
     // Runde zählt nur, wenn der zweite Klick wirklich so ankam (sonst bis zu dreimal)
-    const hw = await newDoc({ title: "Hausaufgaben Mathe", kind: "notebook", pageCount: 1 });
+    const hw = await newDoc({ title: "Hausaufgaben Mathematik 3b", kind: "notebook", pageCount: 1 });
     await add(hw, [["h1", appLine(100, pageTop(0) + 100, 300, pageTop(0) + 100, blue)]]);
     const hwToken = await share(hw);
     const second = await open(hwToken);
@@ -843,11 +844,11 @@ try {
     await page.waitForTimeout(300);
     const during = await busy(page);
     await api("DELETE", `/api/share/${g}`);
-    await until(page, () => /beendet|gesichert|geklappt/.test(document.getElementById("toast").textContent));
+    await until(page, () => /ended|saved|failed/.test(document.getElementById("toast").textContent));
     const told = await toastText(page);
     await page.waitForTimeout(1000);
     ok(during === "true", "während des Sicherns: Knopf gesperrt", during);
-    ok(told === "Das Teilen wurde beendet." && downloads === 0 && await busy(page) === null && await page.isHidden("#export"),
+    ok(told === "Sharing has ended." && downloads === 0 && await busy(page) === null && await page.isHidden("#export"),
       "Teilen beendet, während gesichert wird: keine Datei, Hinweis, Knopf weg wie in der Ansicht", { told, downloads });
     ok(!errors.length, "keine Fehler im Browser", errors);
     await context.close();
@@ -856,11 +857,11 @@ try {
     const context = await browserContext();
     const page = await context.newPage();
     await page.goto(`${BASE}/s/UngueltigerLink000000000`);
-    await page.waitForFunction(() => /nicht \(mehr\) gültig/.test(document.getElementById("msg").textContent), null, { timeout: 20000 });
+    await page.waitForFunction(() => /isn't valid \(anymore\)/.test(document.getElementById("msg").textContent), null, { timeout: 20000 });
     ok(await page.isHidden("#export"), "ungültiger Link: kein Sichern-Knopf");
     // Käme es doch zum Sichern (Tastatur, Rennen): Der Hinweis sagt, was die Ansicht sagt (nicht „Teilen beendet“)
     await page.evaluate(() => exportPDF());
-    ok(await page.evaluate(() => document.getElementById("toast").textContent) === "Dieser Link ist nicht (mehr) gültig.", "ungültiger Link: Der Hinweis sagt das (nicht „Teilen beendet“)");
+    ok(await page.evaluate(() => document.getElementById("toast").textContent) === "This link isn't valid (anymore).", "ungültiger Link: Der Hinweis sagt das (nicht „Teilen beendet“)");
     await context.close();
   }
   {
@@ -877,16 +878,16 @@ try {
     let downloads = 0;
     page.on("download", () => downloads++);
     await page.click("#export");
-    const rastering = await until(page, () => /Seiten als Bilder/.test(document.getElementById("toast").textContent));
+    const rastering = await until(page, () => /pages as images/.test(document.getElementById("toast").textContent));
     ok(rastering, "verschlüsselt: Die Seiten werden zu Bildern", await toastText(page));
     if (rastering) {
       // Das iPad schickt ein neues PDF (eine Seite weniger)
       await api("PUT", `/api/pdf/${id}`, { body: testPDF(many.slice(1)), type: "application/pdf" });
       await api("PUT", `/api/library/${id}`, { json: { id, title: "Wechselt", kind: "pdf", created, modified: Date.now() / 1000 + 1, pageCount: 39, pdfVersion: v + 1000, pagesVersion: v + 1000, layoutVersion: 2 } });
-      await until(page, () => /geändert|gesichert|geklappt/.test(document.getElementById("toast").textContent), null, 60000);
+      await until(page, () => /changed|saved|failed/.test(document.getElementById("toast").textContent), null, 60000);
       const told = await toastText(page);
       const free = await until(page, () => !document.getElementById("export").hasAttribute("aria-disabled"), null, 10000);
-      ok(/geändert/.test(told) && downloads === 0 && free, "neues PDF während des Sicherns: keine halbe Datei, Hinweis „noch einmal sichern“", { told, downloads, free });
+      ok(/changed/.test(told) && downloads === 0 && free, "neues PDF während des Sicherns: keine halbe Datei, Hinweis „noch einmal sichern“", { told, downloads, free });
       await page.waitForFunction(() => document.querySelectorAll(".page").length === 39, null, { timeout: 30000 });
       const { file } = await exportNow(page, "wechselt.pdf");
       ok(/Pages:\s+39\n/.test(run("pdfinfo", [file])), "danach: das neue PDF gesichert (39 Seiten)", run("pdfinfo", [file]));

@@ -86,8 +86,8 @@ function sameSecret(a, b) {
 const LIST_TITLES = { todo: "Todo", einkauf: "Einkauf" };
 function listPage(key, name) {
   const icon = LIST_ICONS[name] ? name : "todo";
-  const title = LIST_TITLES[name] || "Listen";
-  return listenHTML.replace("<title>Liste</title>",
+  const title = LIST_TITLES[name] || "Lists";
+  return listenHTML.replace("<title>List</title>",
     `<title>${title}</title>\n<meta name="apple-mobile-web-app-title" content="${title}">\n` +
     `<link rel="apple-touch-icon" id="icon" href="/l/${key}/icon-${icon}.png">`);
 }
