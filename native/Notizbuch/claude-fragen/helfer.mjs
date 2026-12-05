@@ -157,6 +157,8 @@ let LXmod = null;
 let LS = null;
 // Projekt-Ordner (projekte.mjs): melden, Textdateien spiegeln, Lieferungen vom Connector schreiben
 let PJ = null;
+// Annotate (annotate.mjs): Claudes Notizen als Tinte ins Dokument; null, wenn es fehlt (dann gedruckte Notizen)
+let INK = null;
 
 // ---------- Server ----------
 
@@ -430,7 +432,7 @@ async function answer(ask) {
     const title = job.doc.title || "Dokument";
     const where = job.anchor.page >= 0 ? `Seite ${job.anchor.page + 1}` : "Seite gelöscht";
     log(ask.id, `übernommen: „${title}“, ${where}, ${ask.effort === "thorough" ? "gründlich" : "schnell"}` +
-      (job.mode === "write" ? ", schreibt ins Dokument" : ""));
+      (job.mode === "write" || job.mode === "annotate" ? ", schreibt ins Dokument" : ""));
   }
   const t0 = Date.now();
   // Frist verlängern, solange Claude arbeitet
@@ -478,9 +480,30 @@ async function answer(ask) {
     if (result.ok) {
       localPause = 0;
       // „Claude schreiben lassen“: die Notizen fürs Dokument aus der Antwort lösen
-      const write = !lern && !vok && job.mode === "write" && !result.latex ? splitNotes(result.text, job, files) : null;
-      const sent = await reply(ask.id, write ? { claim: job.claim, markdown: write.markdown, notes: write.notes }
-        : { claim: job.claim, markdown: result.text });
+      const write = !lern && !vok && (job.mode === "write" || job.mode === "annotate") && !result.latex
+        ? splitNotes(result.text, job, files) : null;
+      // Annotate: die Notizen als Tinte (annotate.mjs). Der Server sagt ink: true, wenn die Seiten noch so sind wie beim
+      // Übernehmen; dann zeichnet der Helfer sie. Sonst (oder ohne das Modul) setzt die App sie gedruckt wie bisher
+      let plan = null, inked = 0;
+      if (write?.notes.length && INK?.wanted()) {
+        try {
+          plan = await INK.prepare(job, files, write.notes, path.join(CHATS, job.doc.id));
+          if (plan?.problems.length) log(ask.id, "Tinte:", plan.problems.slice(0, 5).join("; "));
+        } catch (e) {
+          if (LOCAL_ERRORS.has(e.code)) throw e;
+          log(ask.id, "Notizen nicht als Tinte (gedruckt):", e.message);
+        }
+      }
+      const res = {};
+      const sent = await reply(ask.id, write ? { claim: job.claim, markdown: write.markdown, notes: write.notes, ...(plan ? { ink: true } : {}) }
+        : { claim: job.claim, markdown: result.text }, res);
+      if (plan && sent === "ok" && res.data?.ink) {
+        try {
+          inked = await INK.draw(plan);
+        } catch (e) {
+          log(ask.id, "Tinte nicht gezeichnet:", e.message);
+        }
+      }
       // „Claude schreiben lassen“: Die Antwort gilt nicht (die Seiten änderten sich, während Claude schrieb, oder die
       // Frage ist inzwischen neu vergeben), steht aber im Chat: Der nächste Lauf beginnt einen neuen Chat, damit Claude
       // nicht auf Notizen mit den alten Seitennummern aufbaut. Gelöscht (gone): Der Chat bleibt
@@ -494,6 +517,7 @@ async function answer(ask) {
       if (sent === "pages-changed") log(ask.id, "Seiten haben sich geändert, während Claude schrieb: noch einmal, in einem neuen Chat");
       else if (sent === "ok") log(ask.id, `beantwortet nach ${Math.round((Date.now() - t0) / 1000)} s (${result.text.length} Zeichen)` +
         (write ? `, ${write.notes.length} Notizen ins Dokument${write.problem ? ` (${write.problem})` : ""}` : "") +
+        (inked ? `, als Tinte (${inked} Striche)` : plan && !res.data?.ink ? ", gedruckt (Seiten geändert oder Server ohne Tinte)" : "") +
         (result.denied?.length ? `, abgelehnt: ${result.denied.join(", ")}` : ""));
     } else if (result.auth || result.setup) {
       // Abgemeldet oder nicht installiert: Ein neuer Versuch hilft erst danach. Pause, bis es wieder geht (höchstens
@@ -571,10 +595,11 @@ async function answer(ask) {
 /// Was aus der Antwort wurde: "ok" angekommen; "pages-changed": Die Seiten änderten sich, während Claude schrieb (der
 /// Server stellt die Frage neu); "gone": inzwischen gelöscht; "taken": inzwischen neu vergeben. Außer bei "ok" verfällt
 /// diese Antwort
-async function reply(id, body) {
+async function reply(id, body, out = null) {
   for (let attempt = 0; ; attempt++) {
     try {
-      await api("PUT", `/api/asks/${id}/answer`, { json: body });
+      const r = await api("PUT", `/api/asks/${id}/answer`, { json: body });
+      if (out) out.data = r.data;
       return "ok";
     } catch (e) {
       if (e.status === 409 && e.body?.code === "pages-changed") return "pages-changed";
@@ -996,7 +1021,7 @@ function prompt(job, files, fresh) {
       ? ": Seine Seitennummern können von denen hier abweichen. Es gelten die Seitennummern in dieser Nachricht." : "."));
   }
   lines.push("");
-  if (job.mode === "write") {
+  if (job.mode === "write" || job.mode === "annotate") {
     // Beim PDF zählt nur das PDF selbst (wie lastNotePage): Ohne PDFKit keine Zahl, statt einer geratenen
     lines.push(WRITE_PROMPT(job.doc.kind === "pdf" && !files.pdfOld ? files.total || 0 : count));
     lines.push("");
@@ -1420,9 +1445,13 @@ async function topicClaude(job, dir, files, level, topic, claimed = Date.now()) 
 
 /// Auftrag bei „Claude schreiben lassen“ (in der Nachricht zur Frage, nicht im Systemprompt: der bleibt für den Chat
 /// gleich). `count`: Seiten des Dokuments, wenn bekannt
-const WRITE_PROMPT = (count) => `Diesmal schreibst du ins Dokument: Mathias hat „Claude schreiben lassen“ gewählt. Die \
-markierte Schrift ist ein Auftrag an dich (etwa „rechne das fertig“ oder „finde Fehler im Dokument und markiere sie am \
-Rand“). Was du schreibst, setzt die App gedruckt und ohne Hintergrund an die Stellen der Seiten, die du angibst.
+const WRITE_PROMPT = (count, ink = Boolean(INK?.wanted())) => `Diesmal schreibst du ins Dokument: Mathias hat \
+„Annotate“ gewählt (früher „Claude schreiben lassen“). Die markierte Schrift ist ein Auftrag an dich (etwa „rechne das \
+fertig“ oder „finde Fehler im Dokument und markiere sie am Rand“). ${ink ? `Was du schreibst, erscheint an den Stellen \
+der Seiten, die du angibst, als Tinte in kleiner Handschrift (Formeln gesetzt, ebenfalls als Striche), ohne Hintergrund; \
+er kann es radieren und mit dem Lasso verschieben wie seine eigene Schrift. Schreib deshalb schlichtes Markdown: \
+Absätze, Aufzählungen, **fett**, Formeln; keine Tabellen, keine Überschriften mit #, keine Links und keine Bilder.`
+  : "Was du schreibst, setzt die App gedruckt und ohne Hintergrund an die Stellen der Seiten, die du angibst."}
 
 Antworte so:
 1. Zuerst ein bis drei Sätze für die Sprechblase neben dem Auftrag: was du wohin geschrieben hast (oder warum nichts).
@@ -2466,6 +2495,15 @@ try {
 } catch (e) {
   LS = null;
   log("Listen aus:", e.message);
+}
+
+// Annotate (annotate.mjs, tinte.mjs): Notizen als Tinte. Fehlt es oder geht es nicht, setzt die App die Notizen gedruckt
+try {
+  const X = await import(new URL("./annotate.mjs", import.meta.url));
+  INK = X.create({ api, log, getConfig: () => config });
+} catch (e) {
+  INK = null;
+  log("Notizen als Tinte aus:", e.message);
 }
 
 // Projekt-Ordner (projekte.mjs). Fehlt das Modul oder geht es nicht, läuft alles andere wie bisher

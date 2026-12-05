@@ -44,7 +44,9 @@ const MAX_ANSWER_CHARS = 200000;
 const MAX_MARKDOWN_BYTES = 512 * 1024;
 const EFFORTS = ["quick", "thorough"];
 // „Claude schreiben lassen“: Claude antwortet mit Notizen, die die App gedruckt auf die Seiten setzt (siehe cleanNotes)
-const MODES = ["write", "suggest", "approve", "discard"]; // LaTeX-Modus: suggest = Vorschlag (Suggestion, Suggestion+), approve = übernehmen (CLA), discard = verwerfen (CLX); approve und discard schicken nur Apps bis 245
+const MODES = ["write", "suggest", "approve", "discard", "annotate"]; // annotate: Annotate, Annotate+ in LaTeX-Dokumenten (Notizen wie write, ohne die Quelle zu ändern; sonst schickt die App dafür write). LaTeX-Modus: suggest = Vorschlag (Suggestion, Suggestion+), approve = übernehmen (CLA), discard = verwerfen (CLX); approve und discard schicken nur Apps bis 245
+/// Fragen, deren Antwort Notizen fürs Dokument hat (write, annotate): Seitenstand beim Übernehmen, Notizen verschieben
+const writesNotes = (info) => info?.mode === "write" || info?.mode === "annotate";
 const MAX_NOTES = 100;
 const MAX_NOTE_CHARS = 8000;
 /// So oft schreibt Claude eine Antwort noch einmal, weil sich die Seiten änderten, während es schrieb (answerAsk)
@@ -907,7 +909,7 @@ export class Store extends DurableObject {
         let info = null, notes = null, answer = row.answer;
         if (sent || (move && row.pv < pv && unknown.has(askId))) {
           info = JSON.parse(row.info || "{}");
-          const stored = info.mode === "write" && Array.isArray(info.notes) ? info.notes : null;
+          const stored = writesNotes(info) && Array.isArray(info.notes) ? info.notes : null;
           if (sent && stored) {
             const incoming = cleanNotes(notesIn[askId], true);
             // Die Seiten des Geräts gelten, wenn die Frage danach auf seinem Seitenstand steht (sie zieht mit diesem
@@ -980,7 +982,7 @@ export class Store extends DurableObject {
     const claim = crypto.randomUUID();
     const info = JSON.parse(row.info || "{}"), anchor = JSON.parse(row.anchor);
     // „Claude schreiben lassen“: Seitenstand und Seite der Frage, auf die sich Claudes Notizen beziehen (answerAsk)
-    const stored = info.mode === "write"
+    const stored = writesNotes(info)
       ? JSON.stringify({ ...info, claimPv: row.pv, claimPage: anchor?.page ?? -1 }) : row.info;
     let v;
     this.ctx.storage.transactionSync(() => {
@@ -1072,17 +1074,23 @@ export class Store extends DurableObject {
       if (body.markdown.length > MAX_ANSWER_CHARS) return fail("Antwort zu lang", "too-large", 413);
       // Notizen fürs Dokument („Claude schreiben lassen“): Nur bei Fragen dieser Art
       const info = JSON.parse(row.info || "{}");
-      let notes = info.mode === "write" ? cleanNotes(body.notes) : null, answer = body.markdown;
+      let notes = writesNotes(info) ? cleanNotes(body.notes) : null, answer = body.markdown;
+      // Annotate: Der Helfer will die Notizen als Tinte zeichnen (body.ink). Das geht nur, wenn die Seiten seit dem
+      // Übernehmen gleich sind; dann speichert der Server keine gedruckten Notizen und antwortet ink: true
+      let ink = body.ink === true && Boolean(notes?.length);
       // Die Seiten änderten sich, während Claude schrieb: Seine Seitennummern gelten nicht mehr
       if (notes?.length && Number.isInteger(info.claimPv) && info.claimPv !== row.pv) {
         const anchor = JSON.parse(row.anchor);
         const rewrites = Number(info.rewrites) || 0;
         const { kept, dropped } = notesOnAnchorPage(notes, info.claimPage, anchor.page);
-        if (dropped && anchor.page >= 0 && rewrites < MAX_REWRITES) return this.rewriteAsk(row, info, rewrites + 1);
+        // Tinte steht fest auf der Seite: bei jeder Seitenänderung lieber noch einmal schreiben, solange es geht
+        if ((dropped || ink) && anchor.page >= 0 && rewrites < MAX_REWRITES) return this.rewriteAsk(row, info, rewrites + 1);
         notes = kept;
+        ink = false;
         answer += pagesChangedHint(dropped);
       }
-      return json({ ok: true, v: this.finishAsk(row, "answered", { answer, notes }) });
+      const v = this.finishAsk(row, "answered", { answer, notes: ink ? null : notes });
+      return json(ink ? { ok: true, v, ink: true } : { ok: true, v });
     }
     if (typeof body.error === "string") {
       return json({ ok: true, v: this.finishAsk(row, "failed", { note: clip(body.error, 2000) || "Fehler" }) });

@@ -50,6 +50,12 @@ cp "$HERE/schrift.mjs" "$DEST/schrift.mjs"
 cp "$HERE/projekte.mjs" "$DEST/projekte.mjs"
 mkdir -p "$DEST/schrift"
 cp "$HERE/schrift/EMSFelix.svg" "$HERE/schrift/LIZENZ.txt" "$DEST/schrift/"
+# Annotate: Claudes Notizen als Tinte (annotate.mjs, tinte.mjs mit Handschrift EMS Tech, Hershey-Formelzeichen und
+# MathJax); fehlt etwas, setzt die App die Notizen gedruckt wie bisher
+cp "$HERE/annotate.mjs" "$HERE/tinte.mjs" "$DEST/"
+cp "$HERE/schrift/EMSTech.svg" "$DEST/schrift/"
+mkdir -p "$DEST/tinte"
+cp "$HERE/tinte/hershey.json" "$HERE/tinte/mathjax.mjs" "$HERE/tinte/LIZENZ.txt" "$DEST/tinte/"
 cp "$HERE/helfer.mjs" "$DEST/helfer.mjs"
 
 # macOS schützt Dokumente, Schreibtisch und Downloads: Ein Dienst im Hintergrund (launchd) darf dort ohne eigene
