@@ -1178,6 +1178,37 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   };
   const inside = (b, r) => r && b.x0 >= r.x0 && b.x1 <= r.x1 && b.y0 >= r.y0 && b.y1 <= r.y1;
 
+  /// Neue Stellen der Fragen eines Dokuments (Claudes Sprechblasen) nach dem Neusetzen: wie die Striche über die
+  /// SyncTeX-Zeile verschoben, dann auf die neuen Seiten umgerechnet. Ergebnis {askId: anchor} für PATCH
+  /// /api/doc/<doc>/asks, nur was sich ändert; geht die Liste nicht zu holen, bleibt alles stehen (wie bis 6.12.)
+  async function askAnchorMoves(docId, old, neu, maps) {
+    let asks;
+    try { asks = (await api("GET", `/api/doc/${docId}/asks`)).data?.asks; } catch { return {}; }
+    if (!Array.isArray(asks) || !neu.frames.length) return {};
+    const items = [];
+    for (const a of asks) {
+      // Fragen mit Notizen („Claude schreiben lassen“ alter Art) bleiben bei ihren Notizen: Deren Lage auf der Seite
+      // kann nur die App ändern
+      if (Array.isArray(a?.notes) && a.notes.length) continue;
+      const an = a?.anchor, f = an && an.page >= 0 ? old.frames[an.page] : null;
+      if (!f || ![an.x, an.y, an.w, an.h].every(Number.isFinite)) continue;
+      items.push({ ask: a, box: { x0: an.x, y0: f.top + an.y, x1: an.x + an.w, y1: f.top + an.y + an.h } });
+    }
+    const dy = new Map();
+    for (const mv of planMoves(items.map((it) => [it]), old, neu, maps)) dy.set(mv.items[0], mv.dy);
+    const out = {};
+    for (const it of items) {
+      const y = it.box.y0 + (dy.get(it) || 0);
+      // Die Seite, auf der die Stelle jetzt beginnt (sonst die letzte davor)
+      let page = 0;
+      neu.frames.forEach((f, i) => { if (f.top <= y + 0.01) page = i; });
+      const an = it.ask.anchor;
+      const next = { page, x: an.x, y: Math.round((y - neu.frames[page].top) * 100) / 100, w: an.w, h: an.h };
+      if (next.page !== an.page || Math.abs(next.y - an.y) >= 0.5) out[it.ask.id] = next;
+    }
+    return out;
+  }
+
   function wiresOf(all) {
     const items = [];
     for (const [id, data] of all.strokes) {
@@ -1257,7 +1288,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const title = file.replace(/\.tex$/, "");
       const nowS = now() / 1000;
       const version = Math.max(now(), (meta?.pagesVersion || 0) + 1, (meta?.pdfVersion || 0) + 1);
-      let moved = 0, changed = 0, erased = 0;
+      let moved = 0, changed = 0, erased = 0, asksMoved = 0;
       if (!meta) {
         const id = randomUUID().toUpperCase();
         await upload(`/api/pdf/${id}`, fs.readFileSync(r.pdf));
@@ -1282,6 +1313,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
             `${view === "a4" ? "A4" : "lange Seite"}, ${all.strokes.size} Striche vorher gesichert`);
         }
         const gone = []; // Striche, die nach einem Auftrag wegkommen
+        let askMoves = {}; // neue Stellen der Fragen (askAnchorMoves)
         if (oldSync && zustand.pages) {
           const oldFiles = new Map();
           for (const [tag, p] of oldSync.inputs) {
@@ -1303,7 +1335,11 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
             gone.push(...items.filter((it) => inside(it.box, rect)));
             items = items.filter((it) => !inside(it.box, rect));
           }
-          plan = planMoves(groupStrokes(items), { sync: oldSync, frames: pageFrames(zustand.pages), files: oldFiles }, neu, maps);
+          const old = { sync: oldSync, frames: pageFrames(zustand.pages), files: oldFiles };
+          plan = planMoves(groupStrokes(items), old, neu, maps);
+          // Claudes Sprechblasen rücken mit (seit 6.12.; vorher blieben sie stehen, nach dem Umstellen auf A4 oft weit
+          // weg von ihrer Stelle)
+          askMoves = await askAnchorMoves(meta.id, old, neu, maps);
         }
         // Erst das PDF, dann der Seitenstand: Geräte holen bei der neuen pdfVersion das neue PDF
         await upload(`/api/pdf/${meta.id}`, fs.readFileSync(r.pdf));
@@ -1336,9 +1372,18 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           }
         }
         if (gone.length) erased = await eraseStrokes(dir, meta.id, gone, all.top);
-        spend(moved, erased);
+        if (Object.keys(askMoves).length) {
+          try {
+            await api("PATCH", `/api/doc/${meta.id}/asks`, { json: { pv: version, anchors: askMoves } });
+            asksMoved = Object.keys(askMoves).length;
+          } catch (e) {
+            log(`LaTeX: ${project.name}/${file}: Sprechblasen nicht verschoben (${e.message})`);
+          }
+        }
+        spend(moved + asksMoved, erased);
         log(`LaTeX: ${project.name}/${file} neu gesetzt (${pageCount} S., ${moved} Striche verschoben, ${changed} an ` +
-          `umgeschriebenen Stellen, ${erased} gelöscht, ${Math.round((now() - t0) / 1000)} s, ${why})`);
+          `umgeschriebenen Stellen, ${erased} gelöscht` + (asksMoved ? `, ${asksMoved} Sprechblasen gerückt` : "") +
+          `, ${Math.round((now() - t0) / 1000)} s, ${why})`);
       }
       // Stand festhalten: Quellen und SyncTeX dieses PDFs
       const stand = path.join(dir, "stand");
@@ -1354,7 +1399,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       fs.rmSync(stand, { recursive: true, force: true });
       fs.renameSync(stand + ".neu", stand);
       writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, ansicht: view, gesetzt: new Date(now()).toISOString() });
-      return { ok: true, doc: meta.id, moved, changed, erased };
+      return { ok: true, doc: meta.id, moved, changed, erased, asksMoved };
     } finally {
       busy.delete(key);
     }

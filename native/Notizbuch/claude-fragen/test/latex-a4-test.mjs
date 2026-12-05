@@ -56,11 +56,22 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   fs.mkdirSync(path.join(root, "ClaudeCode"), { recursive: true });
 
   // Server im Speicher
-  const lib = new Map(), pdfs = new Map(), strokes = new Map();
+  const lib = new Map(), pdfs = new Map(), strokes = new Map(), asks = new Map();
   let seq = 0;
   const api = async (method, p, { json } = {}) => {
     let m;
     if (method === "GET" && p === "/api/library") return { data: { docs: [...lib.values()] } };
+    if (method === "GET" && (m = /^\/api\/doc\/([^/]+)\/asks$/.exec(p))) {
+      return { data: { v: 1, asks: [...asks.values()].filter((a) => a.doc === m[1]) } };
+    }
+    if (method === "PATCH" && (m = /^\/api\/doc\/([^/]+)\/asks$/.exec(p))) {
+      // Wie der Server (moveAsks): nur Fragen dieses Dokuments, nie zurück zu einem älteren Seitenstand
+      for (const [id, anchor] of Object.entries(json.anchors || {})) {
+        const a = asks.get(id);
+        if (a && a.doc === m[1] && a.pv <= json.pv) Object.assign(a, { anchor, pv: json.pv });
+      }
+      return { data: {} };
+    }
     if (method === "PUT" && (m = /^\/api\/library\/(.+)$/.exec(p))) { lib.set(m[1], json); return { data: json }; }
     if (method === "GET" && (m = /^\/api\/doc\/([^/]+)\/strokes/.exec(p))) {
       const changes = [...strokes.entries()].filter(([, v]) => v.doc === m[1]).map(([id, v]) => ({ id, seq: v.seq, data: v.data }));
@@ -242,6 +253,20 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
       x += 10;
     }
     const docStrokes = () => [...strokes.values()].filter((v) => v.doc === ra.doc).map((v) => JSON.parse(v.data));
+    // Eine Sprechblase (Frage) an ZEILEC: Stelle auf ihrer Seite, 10 Punkte über der Grundlinie
+    const askAt = (m, pages) => {
+      const frames = L.pageFrames(pages);
+      let page = 0;
+      frames.forEach((f, i) => { if (f.top <= m.y - 10) page = i; });
+      return { page, x: 650, y: m.y - 10 - frames[page].top, w: 40, h: 12 };
+    };
+    asks.set("ASK-C", { id: "ASK-C", doc: ra.doc, status: "answered", anchor: askAt(marks.ZEILEC, zustandAlt().pages),
+      pv: zustandAlt().version });
+    // Eine Frage mit Notizen bleibt bei ihren Notizen (deren Lage kann der Helfer nicht ändern)
+    const notesAnchor = askAt(marks.ZEILEC, zustandAlt().pages);
+    asks.set("ASK-N", { id: "ASK-N", doc: ra.doc, status: "answered", mode: "write", anchor: { ...notesAnchor },
+      pv: zustandAlt().version, notes: [{ page: notesAnchor.page, x: 0.8, y: 0.5, w: 0.15, text: "Notiz" }] });
+    const askY = () => { const a = asks.get("ASK-C"); return L.pageFrames(zustandAlt().pages)[a.anchor.page].top + a.anchor.y; };
 
     // Ohne „ansicht“: A4
     clock += 60000;
@@ -270,7 +295,11 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
       return after;
     };
     const afterA4 = check("A4");
-    ok(afterA4.ZEILEC.y < marks.ZEILEC.y, "auf A4 ohne Ränder rückt das Ende nach oben", `${marks.ZEILEC.y} → ${afterA4.ZEILEC.y}`);
+    ok(afterA4.ZEILEC.y !== marks.ZEILEC.y, "auf A4 steht das Ende woanders", `${marks.ZEILEC.y} → ${afterA4.ZEILEC.y}`);
+    ok(Math.abs(askY() - (afterA4.ZEILEC.y - 10)) < 0.6 && rb.asksMoved === 1 && asks.get("ASK-C").pv === zustandAlt().version,
+      "Sprechblase rückt mit ihrer Zeile", JSON.stringify({ ask: asks.get("ASK-C"), want: afterA4.ZEILEC.y - 10, got: askY(), rb }));
+    ok(JSON.stringify(asks.get("ASK-N").anchor) === JSON.stringify(notesAnchor), "Frage mit Notizen bleibt stehen",
+      JSON.stringify(asks.get("ASK-N")));
     ok((await H.build(altProject(), "alt.tex", "Start")).unchanged, "zweiter Start: nichts neu");
 
     // Zurück zur langen Seite (notizbuch.json "ansicht": "lang"): ebenso
@@ -279,7 +308,9 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     const rc = await H.build(altProject(), "alt.tex", "Start");
     ok(rc.ok && rc.moved === 4 && zustandAlt().ansicht === "lang", "zurück zur langen Seite", JSON.stringify(rc));
     ok(fs.readdirSync(path.join(zdir, "vor-ansicht")).some((f) => f.endsWith("-a4.json")), "auch dann gesichert");
-    check("wieder lang");
+    const backLang = check("wieder lang");
+    ok(Math.abs(askY() - (backLang.ZEILEC.y - 10)) < 0.6, "Sprechblase auch zurück an ihrer Zeile",
+      JSON.stringify({ want: backLang.ZEILEC.y - 10, got: askY() }));
   }
 
   // Ein PDF, das sich nicht lesen lässt: das A4-PDF kommt so ins Notizbuch (Stapeln geht nicht)
