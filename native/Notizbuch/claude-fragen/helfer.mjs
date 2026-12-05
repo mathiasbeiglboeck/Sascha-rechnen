@@ -1017,8 +1017,11 @@ function prompt(job, files, fresh) {
 
 /// Für alle Fragen und Aufträge aus den Dokumenten eines Projekts derselbe Claude (Mathias' Wunsch, 27.11.)
 const LATEX_SYSTEM = (project) => `Du bist der Claude des Projekts „${project.name}“. Mathias schreibt mit dem Stift in \
-seiner Notizbuch-App (BetterNotes) auf PDFs, die aus den LaTeX-Dateien in diesem Ordner gesetzt werden (eine lange \
-Seite je Dokument; gestrichelte Linien mit „S. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt). Er umkreist eine \
+seiner Notizbuch-App (BetterNotes) auf PDFs, die aus den LaTeX-Dateien in diesem Ordner gesetzt werden (${project.cfg?.ansicht === "a4"
+  ? "das A4-PDF, dessen Seiten ohne oberen und unteren Rand nahtlos untereinander liegen; gestrichelte Linien mit „S. n“ am \
+Rand zeigen, wo A4-Seite n beginnt. Die Dateien liegen auch in iCloud Drive und werden abgeglichen, Koautoren und \
+Claude-Threads am Laptop arbeiten dort mit"
+  : "eine lange Seite je Dokument; gestrichelte Linien mit „S. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt"}). Er umkreist eine \
 Stelle samt seiner handgeschriebenen Nachricht mit dem Lasso und schickt sie dir. Alle Nachrichten aus allen Dokumenten \
 dieses Projekts kommen in diesen einen Chat.
 
@@ -1193,8 +1196,10 @@ function projectChat(dir) {
   return state.projekte[dir];
 }
 
-/// Die Wurzeln, unter denen die Projekt-Ordner am Mac liegen (direkte Unterordner mit notizbuch.json)
+/// Die Wurzeln, unter denen die Projekt-Ordner am Mac liegen (direkte Unterordner mit notizbuch.json), samt dem Ordner
+/// der iCloud-Projekte (~/Documents/ClaudeCode/Notizbuch)
 function projectRoots() {
+  if (LX) return LX.cfg().roots;
   const c = config.latex || {};
   const home = os.homedir();
   return (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map((r) => r.replace(/^~(?=$|\/)/, home));
@@ -2477,6 +2482,13 @@ try {
     }).filter(Boolean),
     // git nur, wo es schon eines gibt oder LaTeX gesetzt wird (sonst landeten etwa PDFs eines Themenordners im Archiv)
     commit: (p, message) => (fs.existsSync(path.join(p.dir, ".git")) || LXmod.mainFiles(p).length ? LX.commit(p, message) : Promise.resolve(null)),
+    // Aus der App: iCloud-Projekt anlegen, neue .tex aus der Vorlage (danach setzt der LaTeX-Modus sie von selbst)
+    createProject: (name) => LX.createProject(name),
+    newTex: (p, name) => {
+      const r = LX.newTex(p, name);
+      if (r.ok) setTimeout(() => LX.tick().catch((e) => log("LaTeX:", e.message)), 500);
+      return r;
+    },
   });
   PJ.wake("Start");
   setInterval(() => PJ.wake("Zeit"), 60000);

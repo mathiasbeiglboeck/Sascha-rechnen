@@ -131,5 +131,37 @@ ok(!all.projekte.some((p) => p.k === ORD.toLowerCase()) && !all.ops.some((o) => 
 r = await api("GET", `/api/projekte/${ORD}/dateien?pfad=skript.tex`);
 ok(r.status === 404, "und ohne Spiegel");
 
+console.log("Aus der App: iCloud-Projekt anlegen, neue .tex");
+const NEU = "Optimal Transport " + R;
+r = await api("POST", `/api/projekte/${encodeURIComponent(NEU)}/anlegen`);
+ok(r.status === 200 && r.data.ok && r.data.ordner === NEU, "Auftrag anlegen", r.data);
+r = await api("POST", `/api/projekte/${encodeURIComponent(NEU)}/anlegen`);
+all = (await api("GET", "/api/projekte")).data;
+ok(all.ops.filter((o) => o.kind === "anlegen" && o.k === NEU.toLowerCase() && o.status === "offen").length === 1 &&
+  all.ops.find((o) => o.kind === "anlegen" && o.k === NEU.toLowerCase()).ordner === NEU, "zweimal: ein Auftrag", all.ops);
+r = await api("POST", "/api/projekte/temp/anlegen");
+ok(r.status === 400, "temp nicht", r.data);
+// Der Helfer meldet die Projekte, das neue noch nicht: der Auftrag bleibt
+await api("PUT", "/api/projekte", { json: { projekte: [{ ordner: ME, name: "me" }] } });
+all = (await api("GET", "/api/projekte")).data;
+ok(all.ops.some((o) => o.kind === "anlegen" && o.k === NEU.toLowerCase()), "Auftrag bleibt, solange es das Projekt nicht gibt");
+const anlegen = all.ops.find((o) => o.kind === "anlegen" && o.k === NEU.toLowerCase());
+await api("POST", `/api/projekte/ops/${anlegen.id}`, { json: { ok: true } });
+await api("PUT", "/api/projekte", { json: { projekte: [{ ordner: ME, name: "me" }, { ordner: NEU, name: NEU, icloud: true }] } });
+L = await lib();
+ok(L.projekte.some((p) => p.ordner === NEU && p.icloud === true) && L.projekte.some((p) => p.ordner === ME && !p.icloud),
+  "Bibliothek: icloud nur beim iCloud-Projekt", L.projekte);
+r = await api("POST", `/api/projekte/${encodeURIComponent(NEU)}/anlegen`);
+ok(r.data.ok && r.data.schon, "schon da: kein Auftrag", r.data);
+r = await api("POST", `/api/projekte/${encodeURIComponent(NEU.toLowerCase())}/tex`, { json: { name: "Martingale notes" } });
+ok(r.status === 200 && r.data.ok && r.data.ordner === NEU, "Auftrag neue .tex", r.data);
+r = await api("POST", `/api/projekte/${encodeURIComponent(NEU)}/tex`, { json: { name: "" } });
+ok(r.status === 400, "ohne Namen nicht", r.data);
+r = await api("POST", "/api/projekte/gibtsnicht/tex", { json: { name: "x" } });
+ok(r.status === 404, "unbekanntes Projekt", r.data);
+all = (await api("GET", "/api/projekte")).data;
+const tex = all.ops.find((o) => o.kind === "tex" && o.k === NEU.toLowerCase());
+ok(tex && tex.name === "Martingale notes" && tex.status === "offen", "Auftrag für den Helfer", tex);
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

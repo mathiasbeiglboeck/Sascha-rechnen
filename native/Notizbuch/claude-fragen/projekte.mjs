@@ -7,7 +7,8 @@
 // - spiegelt die Textdateien samt Inhalt auf den Server (der Connector liest sie, damit ein claude.ai-Projekt auf dem
 //   neuesten Stand weiterarbeitet),
 // - schreibt Dateien, die über den Connector kommen, in den Mac-Ordner (mit git-Commit; eine .tex setzt latex.mjs danach
-//   von selbst neu) und meldet den Auftrag als erledigt.
+//   von selbst neu) und meldet den Auftrag als erledigt,
+// - legt auf Wunsch aus der App iCloud-Projekte an („anlegen“) und darin neue .tex aus der Vorlage („tex“; latex.mjs).
 // Es wacht auf, wenn der Server {type: "projekt"} schickt, und sonst jede Minute.
 
 import fs from "node:fs";
@@ -59,7 +60,7 @@ export function textFiles(dir) {
   return out;
 }
 
-export function create({ api, log, projects, latexDocs, commit, now = Date.now }) {
+export function create({ api, log, projects, latexDocs, commit, createProject = null, newTex = null, now = Date.now }) {
   let lastReport = "", lastReportAt = 0;
   const mirrored = new Map(); // Ordner (klein) → Map pfad → "size:modified", was der Server hat
   let running = false, again = false;
@@ -69,16 +70,19 @@ export function create({ api, log, projects, latexDocs, commit, now = Date.now }
     // 1. Aufträge zuerst (danach zeigt der Spiegel schon den neuen Stand)
     let ops = [];
     try {
-      ops = ((await api("GET", "/api/projekte")).data.ops || []).filter((o) => o.status === "offen" && o.kind === "datei");
+      ops = ((await api("GET", "/api/projekte")).data.ops || [])
+        .filter((o) => o.status === "offen" && ["datei", "anlegen", "tex"].includes(o.kind));
     } catch (e) {
       if (e.status === 404) return; // Server ohne Projekt-Ordner (noch nicht aktualisiert)
       throw e;
     }
     for (const op of ops) await runOp(op, list);
     // 2. Welche Projekte es gibt
-    const report = list.map((p) => {
+    const report = projects().map((p) => {
       const files = textFiles(p.dir);
-      return { p, files, entry: { ordner: p.folder, name: p.name, latex: latexDocs(p), dateien: files.map((f) => ({ pfad: f.pfad, size: f.size, modified: f.modified })) } };
+      return { p, files, entry: { ordner: p.folder, name: p.name, latex: latexDocs(p),
+        ...(p.cfg?.icloudOrdner ? { icloud: true } : {}),
+        dateien: files.map((f) => ({ pfad: f.pfad, size: f.size, modified: f.modified })) } };
     });
     const text = JSON.stringify(report.map((r) => r.entry));
     if (text !== lastReport || now() - lastReportAt > 30 * 60000) {
@@ -132,7 +136,20 @@ export function create({ api, log, projects, latexDocs, commit, now = Date.now }
   async function runOp(op, list) {
     const p = list.find((x) => x.folder.trim().toLocaleLowerCase("de") === op.k);
     const done = (ok, meldung) => api("POST", `/api/projekte/ops/${encodeURIComponent(op.id)}`, { json: { ok, meldung } });
+    if (op.kind === "anlegen") {
+      if (!createProject) return done(false, "Dieser Helfer kann keine iCloud-Projekte anlegen");
+      const r = createProject(op.ordner);
+      if (r.ok) log(`Projekt ${op.ordner}: ${r.neu ? "angelegt" : "gab es schon"} (aus der App)`);
+      return done(r.ok, r.ok ? (r.neu ? "angelegt" : "gab es schon") : r.error);
+    }
     if (!p) return done(false, "Diesen Projekt-Ordner gibt es am Mac nicht (mehr)");
+    if (op.kind === "tex") {
+      if (!newTex) return done(false, "Dieser Helfer kann keine .tex anlegen");
+      const r = newTex(p, op.name);
+      if (!r.ok) return done(false, r.error);
+      const hash = await commit(p, `Neues Dokument aus dem Notizbuch: ${r.file}`).catch(() => null);
+      return done(true, `${r.file} angelegt${hash ? `, git ${hash}` : ""}`);
+    }
     const rel = safePath(op.pfad);
     if (!rel || typeof op.inhalt !== "string") return done(false, "Pfad oder Inhalt ungültig");
     const target = path.join(p.dir, rel);

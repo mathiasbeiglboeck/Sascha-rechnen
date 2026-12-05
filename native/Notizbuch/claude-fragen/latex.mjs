@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
+import * as Stapel from "./stapel.mjs";
 
 // ---------- Die lange Seite ----------
 
@@ -537,7 +538,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 
 /// Die graue Zeile oben auf der langen Seite (Englisch, auch für Koautoren): „Built 3 Dec 14:05 · source saved 14:04“.
 /// Zeiten in der Zeitzone des Macs; das Datum der Quelle nur, wenn es ein anderer Tag ist
-export function standText(builtMs, sourceMs) {
+export function standText(builtMs, sourceMs, plain = false) {
   const two = (n) => String(n).padStart(2, "0");
   const day = (d) => `${d.getDate()} ${MONTHS[d.getMonth()]}`;
   const time = (d) => `${two(d.getHours())}:${two(d.getMinutes())}`;
@@ -545,7 +546,7 @@ export function standText(builtMs, sourceMs) {
   let text = `Built ${day(b)} ${time(b)}`;
   if (sourceMs) {
     const s = new Date(sourceMs);
-    text += ` \\ensuremath{\\cdot} source saved ${day(s) === day(b) && s.getFullYear() === b.getFullYear() ? "" : day(s) + " "}${time(s)}`;
+    text += ` ${plain ? "\u00b7" : "\\ensuremath{\\cdot}"} source saved ${day(s) === day(b) && s.getFullYear() === b.getFullYear() ? "" : day(s) + " "}${time(s)}`;
   }
   return text;
 }
@@ -561,6 +562,119 @@ export function newestSource(dir, files) {
     try { t = Math.max(t, fs.statSync(path.join(dir, f)).mtimeMs); } catch {}
   }
   return t;
+}
+
+// ---------- iCloud-Projekte (Ordnerart „iCloud“, Mathias' Wunsch 5.12.) ----------
+//
+// Ein iCloud-Projekt hat seine Dateien in iCloud Drive unter „Claude icloud/Notizbuch/<Name>“ (am Air, von Koautoren
+// oder von Claude-Threads bearbeitet) und eine Kopie am Mac mit dem Helfer unter ~/Documents/ClaudeCode/Notizbuch/<Name>,
+// wo git, .notizbuch und der Claude des Ordners arbeiten. Beide Seiten werden ganz abgeglichen (folderSync). Jede .tex
+// mit \documentclass erscheint im Notizbuch, gesetzt als das normale A4-PDF und dort ohne obere und untere Ränder
+// gestapelt (stapel.mjs; notizbuch.json "ansicht": "a4"). Anlegen: aus der App (Auftrag über den Server) oder einfach
+// einen Ordner in „Claude icloud/Notizbuch“ anlegen.
+
+export const ICLOUD_BASE = "Claude icloud/Notizbuch";
+
+/// Ordnername am Mac aus dem Namen im Notizbuch: ohne / \ : und führende Punkte, höchstens 80 Zeichen
+export function folderFileName(name) {
+  return String(name || "").normalize("NFC").replace(/[/\\:\u0000-\u001f]/g, "-").replace(/^[.\s]+/, "")
+    .replace(/\s+/g, " ").trim().slice(0, 80).trim();
+}
+
+/// Dateiname einer neuen .tex aus dem eingegebenen Namen: Buchstaben, Ziffern, Leerzeichen, - _ bleiben (sonst „-“)
+export function texFileName(name) {
+  const base = String(name || "").normalize("NFC").trim().replace(/\.tex$/i, "")
+    .replace(/[^\p{L}\p{N} _-]/gu, "-").replace(/^[-\s]+/, "").replace(/\s+/g, " ").trim().slice(0, 80).trim();
+  return base ? base + ".tex" : null;
+}
+
+/// Vorlage einer neuen .tex (Englisch: Mathias' Dokumente lesen Koautoren)
+export function texTemplate(title) {
+  const t = String(title || "").replace(/[\\{}$&#%^_~]/g, " ").replace(/\s+/g, " ").trim() || "Notes";
+  return [
+    "\\documentclass[11pt,a4paper]{amsart}",
+    "\\usepackage{amsmath,amssymb,amsthm}",
+    "\\usepackage{xcolor}",
+    "\\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}",
+    "",
+    "\\newtheorem{theorem}{Theorem}[section]",
+    "\\newtheorem{lemma}[theorem]{Lemma}",
+    "\\newtheorem{proposition}[theorem]{Proposition}",
+    "\\newtheorem{corollary}[theorem]{Corollary}",
+    "\\theoremstyle{definition}",
+    "\\newtheorem{definition}[theorem]{Definition}",
+    "\\newtheorem{example}[theorem]{Example}",
+    "\\theoremstyle{remark}",
+    "\\newtheorem{remark}[theorem]{Remark}",
+    "",
+    "% Suggestions written from the notebook (CLC); CLA applies one, CLX removes it",
+    "\\providecommand{\\nbSuggestion}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Suggestion:} #1}\\par\\smallskip}",
+    "",
+    `\\title{${t}}`,
+    "\\author{Mathias Beiglb\\\"ock}",
+    "\\date{\\today}",
+    "",
+    "\\begin{document}",
+    "",
+    "\\maketitle",
+    "",
+    "\\section{Introduction}",
+    "",
+    "",
+    "",
+    "\\end{document}",
+    "",
+  ].join("\n");
+}
+
+/// CLAUDE.md eines neuen iCloud-Projekts (gemeinsames Gedächtnis; liegt auch in iCloud, darum Englisch)
+export function claudeTemplate(folder, icloudRel) {
+  return `# ${folder}
+
+This folder belongs to the notebook folder "${folder}" in Mathias' notebook app (BetterNotes, iPad and iPhone).
+
+- Every .tex file directly in this folder that has a \\documentclass is typeset on the MacBook Pro and shown in the
+  notebook: the normal A4 PDF, with the top and bottom margins (header, footer) cut away and the pages stacked
+  seamlessly; dashed lines marked "S. n" show where A4 page n begins. The A4 PDF itself lies next to the .tex.
+- Mathias writes notes in the side margins; they stay attached to their lines when the document is typeset again.
+- The files live in iCloud Drive ("${icloudRel}") and are mirrored to a copy on the MacBook Pro
+  (~/Documents/ClaudeCode/Notizbuch/${folderFileName(folder)}), where the notebook's Claude works and git keeps the history.
+- New LaTeX documents can be created from the notebook ("New LaTeX Document"); they start from an amsart template.
+- Write the documents in English (co-authors read them). Suggestions are \\nbSuggestion{...} ("Suggestion:").
+
+## Notes
+
+Decisions and conventions for this project go here.
+`;
+}
+
+// Was der Ordnerabgleich nicht anfasst: Verstecktes, die Einstellungen, Hilfsdateien von LaTeX
+const SYNC_SKIP_EXT = new Set([".aux", ".log", ".fls", ".fdb_latexmk", ".out", ".toc", ".lof", ".lot", ".blg", ".bcf",
+  ".nav", ".snm", ".vrb", ".xdv", ".dvi", ".nbgeo", ".synctex", ".tmp"]);
+function syncSkip(name) {
+  if (name.startsWith(".") || name === "notizbuch.json" || name.endsWith(".nb-tmp") || name.endsWith(".synctex.gz") ||
+      name.endsWith(".run.xml") || name === "Icon\r") return true;
+  return SYNC_SKIP_EXT.has(path.extname(name).toLowerCase());
+}
+
+/// Alle Dateien unter dir, die der Abgleich kennt: Map rel → fs.Stats (Tiefe bis 8, höchstens 3000)
+export function syncFiles(dir) {
+  const out = new Map();
+  const walk = (sub, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(path.join(dir, sub), { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (out.size >= 3000 || syncSkip(e.name)) continue;
+      const rel = sub ? `${sub}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (depth < 8 && e.name !== "node_modules") walk(rel, depth + 1);
+      } else if (e.isFile()) {
+        try { out.set(rel, fs.statSync(path.join(dir, rel))); } catch {}
+      }
+    }
+  };
+  walk("", 0);
+  return out;
 }
 
 // ---------- Der Teil mit Zustand ----------
@@ -613,9 +727,15 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const own = process.env.BETTERNOTES_HELFER_HOME;
     const test = !!own && path.resolve(own) !== path.join(home, "Library", "Application Support", "BetterNotes-Helfer") &&
       !getConfig().latex;
+    const tilde = (r) => String(r).replace(/^~(?=$|\/)/, home);
+    // iCloud-Projekte: ihre Kopien am Mac (git, .notizbuch, der Claude des Ordners) liegen hier
+    const icloudLocal = tilde(c.icloudProjekte || path.join(home, "Documents", "ClaudeCode", "Notizbuch"));
+    const roots = (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map(tilde);
     return {
       on: c.an !== false && !test,
-      roots: (c.wurzeln || [path.join(home, "Documents", "ClaudeCode")]).map((r) => r.replace(/^~(?=$|\/)/, home)),
+      roots: roots.includes(icloudLocal) ? roots : [...roots, icloudLocal],
+      icloudLocal,
+      icloudBase: c.icloudOrdner || ICLOUD_BASE, // in iCloud Drive: je Projekt ein Unterordner
       texbin: c.texbin || "/Library/TeX/texbin",
       seconds: c.sekunden || 3,
       quiet: c.ruhe || 10,
@@ -695,8 +815,212 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     return copied;
   }
 
+  // ---------- iCloud-Projekte ----------
+
+  /// Der Ordner eines iCloud-Projekts in iCloud Drive (notizbuch.json "icloudOrdner", relativ zu iCloud Drive) oder null
+  function icloudDir(project) {
+    const rel = project.cfg && project.cfg.icloudOrdner;
+    if (typeof rel !== "string" || !rel.trim()) return null;
+    const w = rel.replace(/^~(?=$|\/)/, os.homedir());
+    return path.isAbsolute(w) ? w : path.join(cfg().icloud, w);
+  }
+
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const sig = (st) => (st ? `${st.size}:${Math.round(st.mtimeMs)}` : null);
+  const missingIcloud = new Set(); // Projekte, deren iCloud-Ordner fehlt (nur einmal ins Protokoll)
+
+  /// iCloud-Projekt: den ganzen Ordner mit seinem Ordner in iCloud Drive abgleichen. Je Datei gilt die Seite, die sich
+  /// seit dem letzten Abgleich geändert hat; beide geändert (oder noch nie abgeglichen und verschieden): iCloud gilt, die
+  /// Fassung von hier liegt in iCloud unter „Conflicts/<Name> (notebook <Zeit>)“. Auf einer Seite gelöscht und auf der
+  /// anderen unverändert: auch dort weg (aufgehoben in .notizbuch/icloud-geloescht/). Das A4-PDF eines Dokuments (<Name>.pdf
+  /// neben <Name>.tex) geht nur von hier nach iCloud. Die Änderungszeit wird mitkopiert. Ergebnis: Zahl der Kopien
+  function folderSync(project) {
+    const remoteDir = icloudDir(project);
+    if (!remoteDir) return 0;
+    if (!fs.existsSync(remoteDir)) {
+      if (!missingIcloud.has(project.dir)) log(`LaTeX: ${project.name}: iCloud-Ordner ${remoteDir} fehlt (oder nicht lesbar), kein Abgleich`);
+      missingIcloud.add(project.dir);
+      return 0;
+    }
+    missingIcloud.delete(project.dir);
+    const stateFile = path.join(project.dir, ".notizbuch", "icloud-ordner.json");
+    const state = readJSON(stateFile, {});
+    const files = state.files || {};
+    const local = syncFiles(project.dir), remote = syncFiles(remoteDir);
+    const mains = new Set(mainFiles(project).map((f) => f.replace(/\.tex$/, ".pdf")));
+    let copied = 0, dirty = false;
+    const stamp = () => new Date(now()).toISOString().replace(/[:.]/g, "-");
+    const when = () => { const d = new Date(now()); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, "0")}.${String(d.getMinutes()).padStart(2, "0")}`; };
+    const read = (f) => { try { return fs.readFileSync(f); } catch { return null; } };
+    const put = (from, to, buf) => {
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to + ".nb-tmp", buf);
+      fs.renameSync(to + ".nb-tmp", to);
+      try { const st = fs.statSync(from); fs.utimesSync(to, st.atime, st.mtime); } catch {}
+      copied++;
+    };
+    const keep = (rel, buf) => {
+      const to = path.join(project.dir, ".notizbuch", "icloud-geloescht", stamp(), rel);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, buf);
+    };
+    const remember = (rel, h) => {
+      let l = null, r = null;
+      try { l = fs.statSync(path.join(project.dir, rel)); } catch {}
+      try { r = fs.statSync(path.join(remoteDir, rel)); } catch {}
+      files[rel] = { h, l: sig(l), r: sig(r) };
+      dirty = true;
+    };
+    for (const rel of new Set([...local.keys(), ...remote.keys()])) {
+      const L = local.get(rel), R = remote.get(rel), S = files[rel];
+      if (S && sig(L) === S.l && sig(R) === S.r) continue; // nichts geändert
+      if (L && L.size > 60e6 || R && R.size > 60e6) continue; // zu groß
+      const lp = path.join(project.dir, rel), rp = path.join(remoteDir, rel);
+      const lb = L ? read(lp) : null, rb = R ? read(rp) : null;
+      if (L && !lb || R && !rb) continue; // gerade nicht lesbar (iCloud lädt noch?)
+      const hl = lb && sha(lb), hr = rb && sha(rb);
+      try {
+        if (lb && rb) {
+          if (hl === hr) { remember(rel, hl); continue; }
+          if (mains.has(rel) || (S && hr === S.h)) {
+            put(lp, rp, lb); // hier geändert (Auftrag, Claude, Connector) oder das A4-PDF → nach iCloud
+            log(`LaTeX: ${project.name}/${rel} → iCloud`);
+            remember(rel, hl);
+          } else {
+            if (!S || hl !== S.h) {
+              // Beide geändert (oder nie abgeglichen): iCloud gilt, die Fassung von hier daneben in iCloud
+              const ext = path.extname(rel);
+              const aside = path.join(remoteDir, "Conflicts", `${path.basename(rel, ext)} (notebook ${when()})${ext}`);
+              fs.mkdirSync(path.dirname(aside), { recursive: true });
+              fs.writeFileSync(aside, lb);
+              log(`LaTeX: ${project.name}/${rel}: hier und in iCloud geändert, iCloud gilt, Fassung von hier in Conflicts/`);
+            }
+            put(rp, lp, rb);
+            log(`LaTeX: ${project.name}/${rel} ← iCloud`);
+            remember(rel, hr);
+          }
+        } else if (lb) {
+          if (S && hl === S.h && !mains.has(rel)) {
+            // In iCloud gelöscht: hier auch (aufgehoben)
+            keep(rel, lb);
+            fs.rmSync(lp, { force: true });
+            delete files[rel];
+            dirty = true;
+            log(`LaTeX: ${project.name}/${rel} in iCloud gelöscht, hier auch (aufgehoben in .notizbuch/icloud-geloescht)`);
+          } else {
+            put(lp, rp, lb);
+            log(`LaTeX: ${project.name}/${rel} → iCloud (neu)`);
+            remember(rel, hl);
+          }
+        } else if (rb) {
+          if (S && hr === S.h) {
+            // Hier gelöscht: in iCloud auch (die Fassung hier aufgehoben)
+            keep(rel, rb);
+            fs.rmSync(rp, { force: true });
+            delete files[rel];
+            dirty = true;
+            log(`LaTeX: ${project.name}/${rel} hier gelöscht, in iCloud auch (aufgehoben in .notizbuch/icloud-geloescht)`);
+          } else {
+            put(rp, lp, rb);
+            log(`LaTeX: ${project.name}/${rel} ← iCloud (neu)`);
+            remember(rel, hr);
+          }
+        }
+      } catch (e) {
+        log(`LaTeX: ${project.name}/${rel}: Abgleich mit iCloud: ${e.code || e.message}`);
+      }
+    }
+    for (const rel of Object.keys(files)) {
+      if (!local.has(rel) && !remote.has(rel)) { delete files[rel]; dirty = true; }
+    }
+    if (dirty) {
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      writeJSON(stateFile, { files });
+    }
+    return copied;
+  }
+
+  /// Ein iCloud-Projekt anlegen (aus der App, oder ein neuer Ordner in „Claude icloud/Notizbuch“): Ordner in iCloud und
+  /// am Mac, notizbuch.json, CLAUDE.md. Ergebnis {ok, dir, remote, neu} oder {ok: false, error}
+  function createProject(name) {
+    const c = cfg();
+    const folder = String(name || "").normalize("NFC").replace(/\s+/g, " ").trim().slice(0, 80).trim();
+    const fileName = folderFileName(folder);
+    if (!folder || !fileName || folder.toLocaleLowerCase("de") === "temp") return { ok: false, error: "Name ungültig" };
+    if (!fs.existsSync(c.icloud)) return { ok: false, error: "iCloud Drive fehlt am Mac" };
+    const icloudRel = `${c.icloudBase}/${fileName}`;
+    const remote = path.join(c.icloud, icloudRel);
+    const dir = path.join(c.icloudLocal, fileName);
+    // Gibt es das Projekt schon (anderer Mac-Ordner, gleicher Notizbuch-Ordner)?
+    const key = folder.toLocaleLowerCase("de");
+    const known = findProjects(c.roots).find((p) => p.folder.trim().toLocaleLowerCase("de") === key);
+    if (known && known.dir !== dir) return { ok: true, dir: known.dir, remote: icloudDir(known), neu: false };
+    try {
+      fs.mkdirSync(remote, { recursive: true });
+      fs.mkdirSync(dir, { recursive: true });
+      const cfgFile = path.join(dir, "notizbuch.json");
+      let neu = false;
+      if (!fs.existsSync(cfgFile)) {
+        writeJSON(cfgFile, { ordner: folder, icloudOrdner: icloudRel, ansicht: "a4" });
+        neu = true;
+      }
+      if (!fs.existsSync(path.join(dir, "CLAUDE.md")) && !fs.existsSync(path.join(remote, "CLAUDE.md"))) {
+        fs.writeFileSync(path.join(dir, "CLAUDE.md"), claudeTemplate(folder, icloudRel));
+      }
+      if (neu) log(`LaTeX: iCloud-Projekt „${folder}“ angelegt (${dir} ↔ iCloud Drive/${icloudRel})`);
+      return { ok: true, dir, remote, neu };
+    } catch (e) {
+      log(`LaTeX: iCloud-Projekt „${folder}“ nicht angelegt: ${e.code || e.message}`);
+      return { ok: false, error: e.code === "EPERM" ? "Kein Zugriff (Festplattenvollzugriff für den Helfer?)" : (e.code || e.message) };
+    }
+  }
+
+  /// Neue Ordner in „Claude icloud/Notizbuch“ (etwa am Air im Finder angelegt) werden iCloud-Projekte (höchstens alle 30 s)
+  let adoptedAt = 0;
+  function adoptIcloudFolders() {
+    if (now() - adoptedAt < 30000) return;
+    adoptedAt = now();
+    const c = cfg();
+    const base = path.join(c.icloud, c.icloudBase);
+    let entries = [];
+    try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { return; }
+    const known = new Set(findProjects(c.roots).map((p) => icloudDir(p)).filter(Boolean).map((d) => path.resolve(d)));
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith(".")) continue;
+      if (known.has(path.resolve(base, e.name))) continue;
+      if (fs.existsSync(path.join(c.icloudLocal, folderFileName(e.name), "notizbuch.json"))) continue;
+      createProject(e.name.normalize("NFC"));
+    }
+  }
+
+  /// Eine neue .tex aus der Vorlage im Projekt (aus der App: „New LaTeX Document“). Ergebnis {ok, file} oder {ok: false, error}
+  function newTex(project, name) {
+    const file = texFileName(name);
+    if (!file) return { ok: false, error: "Name ungültig" };
+    const target = path.join(project.dir, file);
+    if (fs.existsSync(target)) return { ok: false, error: `${file} gibt es schon` };
+    const title = file.replace(/\.tex$/, "");
+    fs.writeFileSync(target + ".nb-tmp", texTemplate(title));
+    fs.renameSync(target + ".nb-tmp", target);
+    log(`LaTeX: ${project.name}/${file} aus der Vorlage angelegt`);
+    return { ok: true, file };
+  }
+
   function docDir(project, file) {
     return path.join(project.dir, ".notizbuch", file.replace(/\.tex$/, ""));
+  }
+  /// Ansicht „a4“: das A4-PDF ohne obere und untere Ränder gestapelt (iCloud-Projekte); sonst eine lange Seite
+  const isA4 = (project) => project.cfg?.ansicht === "a4";
+  /// SyncTeX des Stands, der gerade im Notizbuch liegt (sync.json: Ansicht „a4“, synctex.gz: lange Seite), oder null
+  function standSync(dir) {
+    try {
+      const json = path.join(dir, "stand", "sync.json");
+      if (fs.existsSync(json)) return Stapel.syncFromJSON(fs.readFileSync(json, "utf8"));
+      const gz = path.join(dir, "stand", "synctex.gz");
+      return fs.existsSync(gz) ? readSynctex(gz) : null;
+    } catch {
+      return null;
+    }
   }
   function readJSON(file, fallback) {
     try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; }
@@ -706,34 +1030,81 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     fs.renameSync(file + ".tmp", file);
   }
 
-  /// latexmk im Projektordner. Ergebnis: {ok, pdf, synctex, aux, fls, log}
-  async function compile(project, file) {
+  /// latexmk im Projektordner (Ausgabe nach outdir, mit SyncTeX; pretex: vor das Dokument)
+  function latexmk(project, file, outdir, pretex, force = false) {
     const c = cfg();
-    const dir = docDir(project, file);
-    const out = path.join(dir, "bau");
-    fs.mkdirSync(out, { recursive: true });
-    fs.writeFileSync(path.join(project.dir, ".notizbuch", "nb-lang.tex"), PRETEX);
     const job = file.replace(/\.tex$/, "");
     const src = fs.readFileSync(path.join(project.dir, file), "utf8").slice(0, 3000);
     const engine = /%\s*!TEX\s+(?:TS-)?program\s*=\s*xelatex/i.test(src) ? "-xelatex"
       : /%\s*!TEX\s+(?:TS-)?program\s*=\s*lualatex/i.test(src) ? "-lualatex" : "-pdf";
     const env = { HOME: os.homedir(), PATH: `${c.texbin}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
       LANG: "en_US.UTF-8" };
-    const latexmk = (outdir, pretex, force = false) => run(path.join(c.texbin, "latexmk"), [engine, ...(force ? ["-g"] : []),
+    return run(path.join(c.texbin, "latexmk"), [engine, ...(force ? ["-g"] : []),
       "-synctex=1", "-interaction=nonstopmode",
       "-file-line-error", "-recorder", `-outdir=${path.relative(project.dir, outdir)}`, `-jobname=${job}`,
       ...(pretex ? [`-usepretex=${pretex}`] : []), file], { cwd: project.dir, env, timeout: 180000 });
+  }
+
+  /// Ansicht „a4“ (iCloud-Projekte): nur der gewohnte A4-Lauf (dazu je Seite der Satzspiegel in <job>.nbgeo), danach
+  /// die Seiten ohne oberen und unteren Rand gestapelt (stapel.mjs). stand: Text der grauen Zeile. Ergebnis wie compile,
+  /// dazu sync (SyncTeX-Zeilen, schon auf den hohen Seiten) und pages. Geht das Stapeln nicht, das A4-PDF wie es ist
+  async function compileA4(project, file, stand) {
+    const dir = docDir(project, file);
+    const job = file.replace(/\.tex$/, "");
+    const a4dir = path.join(dir, "a4");
+    fs.mkdirSync(a4dir, { recursive: true });
+    fs.writeFileSync(path.join(project.dir, ".notizbuch", "nb-geo.tex"), Stapel.GEO_PRETEX);
+    const res = await latexmk(project, file, a4dir, "\\input{.notizbuch/nb-geo.tex}");
+    const read = (ext) => { try { return fs.readFileSync(path.join(a4dir, job + ext), "utf8"); } catch { return ""; } };
+    const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
+    const logText = read(".log");
+    const ok = res.ok && fs.existsSync(a4pdf) && fs.existsSync(a4sync);
+    if (!ok) return { ok: false, fls: read(".fls"), log: logText, error: logErrors(logText) || res.output.slice(-1500) };
+    const sync = readSynctex(a4sync);
+    const bytes = fs.readFileSync(a4pdf);
+    const a4pages = Math.max(1, ...sync.rows.map((x) => x.page));
+    const out = path.join(dir, "gestapelt.pdf");
+    try {
+      const geo = Stapel.parseGeo(read(".nbgeo"));
+      const st = Stapel.stack(bytes, { stand, crops: (heights) => Stapel.cropsFrom(geo, sync.rows, heights) });
+      fs.writeFileSync(out + ".tmp", st.pdf);
+      fs.renameSync(out + ".tmp", out);
+      return { ok: true, pdf: out, sync: Stapel.stackRows(sync, st.place), pages: st.pages, fls: read(".fls"), log: logText,
+        a4pdf, a4pages: st.a4, stacked: true, error: "" };
+    } catch (e) {
+      log(`LaTeX: ${project.name}/${file}: Stapeln ging nicht (${e.message}), das A4-PDF kommt so ins Notizbuch`);
+      let pages = null;
+      try {
+        const r = new Stapel.PDFReader(bytes);
+        pages = r.pages().map((p) => {
+          const b = (r.resolve(p.MediaBox) || [0, 0, 595.276, 841.89]).map((x) => Number(r.resolve(x)) || 0);
+          return { width: Math.abs(b[2] - b[0]), height: Math.abs(b[3] - b[1]) };
+        });
+      } catch {}
+      if (!pages || pages.length < a4pages) pages = Array.from({ length: a4pages }, () => ({ width: 595.276, height: 841.89 }));
+      return { ok: true, pdf: a4pdf, sync, pages, fls: read(".fls"), log: logText, a4pdf, a4pages, stacked: false, error: "" };
+    }
+  }
+
+  /// latexmk im Projektordner. Ergebnis: {ok, pdf, synctex, aux, fls, log}
+  async function compile(project, file) {
+    const dir = docDir(project, file);
+    const out = path.join(dir, "bau");
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(project.dir, ".notizbuch", "nb-lang.tex"), PRETEX);
+    const job = file.replace(/\.tex$/, "");
+    const latexmkHere = (outdir, pretex, force = false) => latexmk(project, file, outdir, pretex, force);
     const read = (d, ext) => { try { return fs.readFileSync(path.join(d, job + ext), "utf8"); } catch { return ""; } };
     // Zuerst wie gewohnt auf A4 (das PDF zum Einreichen, und wo dort die Seiten beginnen), dann die lange Seite
     const a4dir = path.join(dir, "a4");
     fs.mkdirSync(a4dir, { recursive: true });
-    const a4 = await latexmk(a4dir, null);
+    const a4 = await latexmkHere(a4dir, null);
     const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
     const a4ok = a4.ok && fs.existsSync(a4pdf) && fs.existsSync(a4sync);
     const marks = path.relative(project.dir, path.join(dir, "marken.tex"));
     const stand = path.relative(project.dir, path.join(dir, "stand.tex"));
     const pretex = `\\def\\nbMarken{${marks}}\\def\\nbStand{${stand}}\\input{.notizbuch/nb-lang.tex}`;
-    let res = await latexmk(out, pretex);
+    let res = await latexmkHere(out, pretex);
     const pdf = path.join(out, job + ".pdf"), synctex = path.join(out, job + ".synctex.gz");
     // Die Linien: Lage aus diesem Satz; ändern sie sich, noch ein Lauf (sie verschieben nichts, sie liegen im Hintergrund)
     if (res.ok && a4ok && fs.existsSync(synctex)) {
@@ -742,7 +1113,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       try { before = fs.readFileSync(path.join(dir, "marken.tex"), "utf8"); } catch {}
       if (before !== text) {
         fs.writeFileSync(path.join(dir, "marken.tex"), text);
-        res = await latexmk(out, pretex, true); // latexmk kennt marken.tex beim ersten Mal noch nicht als Quelle
+        res = await latexmkHere(out, pretex, true); // latexmk kennt marken.tex beim ersten Mal noch nicht als Quelle
       }
     }
     const logText = read(out, ".log");
@@ -814,11 +1185,13 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const t0 = now();
       // Graue Zeile: nur neu, wenn sich die Quellen geändert haben (sonst setzt latexmk nicht neu und das PDF bleibt gleich)
       const before = (watched.get(key) || {}).inputs || zustand.inputs || [file];
-      const standFile = path.join(dir, "stand.tex");
+      const a4mode = isA4(project);
+      const standFile = path.join(dir, a4mode ? "stand.txt" : "stand.tex");
       if (!fs.existsSync(standFile) || String(zustand.hash || "").split(":")[0] !== hashFiles(project.dir, before)) {
-        fs.writeFileSync(standFile, standTeX(t0, newestSource(project.dir, before)));
+        fs.writeFileSync(standFile, a4mode ? standText(t0, newestSource(project.dir, before), true)
+          : standTeX(t0, newestSource(project.dir, before)));
       }
-      const r = await compile(project, file);
+      const r = a4mode ? await compileA4(project, file, fs.readFileSync(standFile, "utf8").trim()) : await compile(project, file);
       const inputs = r.fls ? projectInputs(r.fls, project.dir) : [file];
       watched.set(key, { stamp: stamp(project.dir, inputs), inputs });
       if (!r.ok) {
@@ -844,9 +1217,9 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         }
         return { ok: true, unchanged: true, erased };
       }
-      const sync = readSynctex(r.synctex);
-      const pageCount = Math.max(1, ...sync.rows.map((x) => x.page));
-      const pages = pagesFromAux(r.aux, pageCount);
+      const sync = r.sync || readSynctex(r.synctex);
+      const pageCount = r.pages ? r.pages.length : Math.max(1, ...sync.rows.map((x) => x.page));
+      const pages = r.pages || pagesFromAux(r.aux, pageCount);
       if (!pages) throw new Error("Seitenmaße fehlen in der .aux (nb-lang.tex nicht geladen?)");
       const files = new Map();
       for (const [tag, p] of sync.inputs) {
@@ -872,7 +1245,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         log(`LaTeX: ${project.name}/${file} neu im Notizbuch (${pageCount} S., ${Math.round((now() - t0) / 1000)} s, ${why})`);
       } else {
         // Striche verschieben: alter Stand (stand/) gegen neuen
-        const oldSync = fs.existsSync(path.join(dir, "stand", "synctex.gz")) ? readSynctex(path.join(dir, "stand", "synctex.gz")) : null;
+        const oldSync = standSync(dir);
         let plan = [];
         let all = null;
         const gone = []; // Striche, die nach einem Auftrag wegkommen
@@ -943,7 +1316,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         fs.mkdirSync(path.dirname(to), { recursive: true });
         try { fs.copyFileSync(path.join(project.dir, rel), to); } catch {}
       }
-      fs.copyFileSync(r.synctex, path.join(stand + ".neu", "synctex.gz"));
+      if (r.sync) fs.writeFileSync(path.join(stand + ".neu", "sync.json"), Stapel.syncToJSON(sync));
+      else fs.copyFileSync(r.synctex, path.join(stand + ".neu", "synctex.gz"));
       fs.rmSync(stand, { recursive: true, force: true });
       fs.renameSync(stand + ".neu", stand);
       writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, gesetzt: new Date(now()).toISOString() });
@@ -957,9 +1331,11 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   async function tick() {
     const c = cfg();
     if (!c.on) return;
+    try { adoptIcloudFolders(); } catch (e) { log(`LaTeX: iCloud-Ordner: ${e.message}`); }
     for (const project of findProjects(c.roots, log)) {
       if (held.has(project.dir)) continue;
       try { icloudSync(project); } catch (e) { log(`LaTeX: ${project.name}: iCloud-Abgleich: ${e.message}`); }
+      try { folderSync(project); } catch (e) { log(`LaTeX: ${project.name}: iCloud-Ordner: ${e.message}`); }
       for (const file of mainFiles(project)) {
         const key = path.join(project.dir, file);
         if (busy.has(key)) continue;
@@ -1024,8 +1400,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const dir = docDir(project, file);
     const z = readJSON(path.join(dir, "zustand.json"), null);
     if (!z || !z.pages || !anchor || anchor.page < 0) return null;
-    let sync;
-    try { sync = readSynctex(path.join(dir, "stand", "synctex.gz")); } catch { return null; }
+    const sync = standSync(dir);
+    if (!sync) return null;
     const page = z.pages[anchor.page];
     if (!page) return null;
     const scale = PAGE_WIDTH / page.width;
@@ -1100,7 +1476,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
 
   const hold = (dir, on) => { if (on) held.add(dir); else held.delete(dir); };
 
-  return { start, tick, build, compile, hold, icloudSync, findDoc, sourceSpot, projectStamp, buildProject, commit, budget, spend, gapMs };
+  return { start, tick, build, compile, compileA4, hold, icloudSync, folderSync, createProject, adoptIcloudFolders, newTex,
+    isA4, findDoc, sourceSpot, projectStamp, buildProject, commit, budget, spend, gapMs, cfg };
 }
 
 function runFile(bin, args, { cwd, env, timeout }) {

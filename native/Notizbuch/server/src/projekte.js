@@ -10,6 +10,12 @@
 //   Server das PDF aus, mit neuer pdfVersion: Alle Geräte holen es wie jedes neue PDF, die Notizen bleiben, wo sie sind.
 // - datei: eine Textdatei (.tex, .md, …) für den Mac-Ordner. Der Helfer erfährt es über seinen WebSocket
 //   ({type: "projekt"}), schreibt sie (git-Commit) und meldet den Auftrag als erledigt; eine .tex setzt er danach neu.
+//
+// Aus der App (Mathias' Wunsch 5.12., iCloud-Projekte) zwei weitere Aufträge an den Helfer:
+// - anlegen: ein neuer Ordner im Notizbuch bekommt einen Ordner in iCloud Drive („Claude icloud/Notizbuch/<Name>“) und
+//   einen eigenen Claude (POST /api/projekte/<Ordner>/anlegen). Bis der Helfer das Projekt meldet, gibt es es hier nicht.
+// - tex: eine neue LaTeX-Datei aus der Vorlage in einem iCloud-Projekt (POST /api/projekte/<Ordner>/tex {name}); der
+//   Helfer setzt sie danach wie jede andere und sie erscheint im Ordner.
 
 import { clipTitle, markdownText, markdownTitle } from "./index.js";
 
@@ -66,9 +72,9 @@ export const projekteMethods = {
     return all.find((p) => p.k === k) || all.find((p) => key(p.name) === k) || null;
   },
 
-  /// Für die Bibliothek der App: nur, welche Ordner Projekte sind
+  /// Für die Bibliothek der App: nur, welche Ordner Projekte sind (icloud: ein iCloud-Projekt, neue .tex möglich)
   projectFolders() {
-    return this.projectList().map((p) => ({ ordner: p.ordner, name: p.name }));
+    return this.projectList().map((p) => ({ ordner: p.ordner, name: p.name, ...(p.icloud ? { icloud: true } : {}) }));
   },
 
   /// Der Helfer meldet alle Projekt-Ordner: { projekte: [{ ordner, name, latex: [{doc, datei}], dateien: [{pfad, size,
@@ -86,6 +92,7 @@ export const projekteMethods = {
         const data = {
           ordner: String(p.ordner).trim().slice(0, 80),
           name: String(p.name || p.ordner).slice(0, 120),
+          ...(p.icloud === true ? { icloud: true } : {}),
           latex: (Array.isArray(p.latex) ? p.latex : []).slice(0, 50)
             .filter((x) => typeof x?.doc === "string").map((x) => ({ doc: x.doc.toUpperCase().slice(0, 64), datei: String(x.datei || "").slice(0, 200) })),
           dateien: (Array.isArray(p.dateien) ? p.dateien : []).slice(0, 2000)
@@ -104,7 +111,8 @@ export const projekteMethods = {
         if (seen.has(r.k)) continue;
         this.sql.exec("DELETE FROM projekte WHERE k = ?", r.k);
         this.sql.exec("DELETE FROM projekt_dateien WHERE k = ?", r.k);
-        this.sql.exec("DELETE FROM projekt_ops WHERE k = ?", r.k);
+        // Ein Auftrag „anlegen“ gilt einem Projekt, das es noch nicht gibt: bleibt
+        this.sql.exec("DELETE FROM projekt_ops WHERE k = ? AND kind != 'anlegen'", r.k);
       }
     });
     return json({ ok: true, projekte: seen.size });
@@ -176,6 +184,40 @@ export const projekteMethods = {
       id, p.k, JSON.stringify({ pfad, inhalt: body.inhalt, nachricht, src: src || null }), Date.now() / 1000);
     this.broadcast(null, { type: "projekt" }, "helper");
     return json({ ok: true, id, ordner: p.ordner, pfad });
+  },
+
+  /// Aus der App: ein neuer Ordner wird ein iCloud-Projekt (der Helfer legt die Ordner an und meldet das Projekt)
+  requestProject(name) {
+    const ordner = String(name || "").normalize("NFC").replace(/\s+/g, " ").trim();
+    const k = key(ordner);
+    if (!k || k.length > 80 || k === "temp" || /[\u0000-\u001f]/.test(k)) return fail("Name ungültig", "name", 400);
+    const known = this.findProject(ordner);
+    if (known && known.icloud) return json({ ok: true, ordner: known.ordner, schon: true });
+    this.sql.exec("DELETE FROM projekt_ops WHERE status IS NOT NULL AND created < ?", Date.now() / 1000 - 7 * 86400);
+    const open = this.sql.exec("SELECT COUNT(*) AS n FROM projekt_ops WHERE status IS NULL").one().n;
+    if (open >= MAX_OPEN_OPS) return fail("Zu viele offene Aufträge (schläft der Mac?)", "full", 429);
+    this.sql.exec("DELETE FROM projekt_ops WHERE k = ? AND kind = 'anlegen' AND status IS NULL", k);
+    const id = crypto.randomUUID();
+    this.sql.exec("INSERT INTO projekt_ops (id, k, kind, data, created) VALUES (?, ?, 'anlegen', ?, ?)",
+      id, k, JSON.stringify({ ordner }), Date.now() / 1000);
+    this.broadcast(null, { type: "projekt" }, "helper");
+    return json({ ok: true, id, ordner });
+  },
+
+  /// Aus der App: eine neue LaTeX-Datei aus der Vorlage in einem iCloud-Projekt ({name}, ohne Endung)
+  requestTex(name, body) {
+    const p = this.findProject(name);
+    if (!p) return fail(this.unknownProject(), "unknown", 404);
+    const title = typeof body?.name === "string" ? body.name.normalize("NFC").replace(/\s+/g, " ").trim() : "";
+    if (!title || title.length > 80 || /[\u0000-\u001f]/.test(title)) return fail("name fehlt oder ungültig", "name", 400);
+    const open = this.sql.exec("SELECT COUNT(*) AS n FROM projekt_ops WHERE status IS NULL").one().n;
+    if (open >= MAX_OPEN_OPS) return fail("Zu viele offene Aufträge (schläft der Mac?)", "full", 429);
+    this.sql.exec("DELETE FROM projekt_ops WHERE k = ? AND kind = 'tex' AND status IS NULL AND json_extract(data, '$.name') = ?", p.k, title);
+    const id = crypto.randomUUID();
+    this.sql.exec("INSERT INTO projekt_ops (id, k, kind, data, created) VALUES (?, ?, 'tex', ?, ?)",
+      id, p.k, JSON.stringify({ name: title }), Date.now() / 1000);
+    this.broadcast(null, { type: "projekt" }, "helper");
+    return json({ ok: true, id, ordner: p.ordner, name: title });
   },
 
   /// Der Helfer hat einen Auftrag ausgeführt ({ok: true}) oder nicht ({ok: false, meldung})
@@ -268,6 +310,8 @@ export const projekteMethods = {
     if (id && sub === "dateien" && method === "PUT") return this.putProjectFiles(id, await safeJSON(request));
     if (id && sub === "dateien" && method === "GET") return this.projectFile(id, url.searchParams.get("pfad"));
     if (id && sub === "ops" && method === "POST") return this.addProjectOp(id, await safeJSON(request), "api");
+    if (id && sub === "anlegen" && method === "POST") return this.requestProject(id);
+    if (id && sub === "tex" && method === "POST") return this.requestTex(id, await safeJSON(request));
     if (id && sub === "ablegen" && method === "POST") {
       const type = (url.searchParams.get("type") || "").toLowerCase();
       return this.ablegen(id, await request.arrayBuffer(), { title: url.searchParams.get("title"), md: type === "md" || type === "markdown" });
