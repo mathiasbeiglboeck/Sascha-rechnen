@@ -39,14 +39,14 @@ enum MarkdownTypesetter {
 
         var errorDescription: String? {
             switch self {
-            case .tooLarge: return "Markdown zu groß (höchstens \(MarkdownTypesetter.maxBytes / 1024) KB)"
-            case .notText: return "Die Datei ist kein Text in UTF-8"
-            case .empty: return "Die Datei ist leer"
-            case .noPage: return "Antwort.html fehlt in der App"
-            case .timeout: return "Setzen des Markdown dauert zu lange"
-            case .crashed: return "WebKit wurde beim Setzen beendet"
-            case .script(let message): return "Markdown nicht gesetzt: \(message)"
-            case .noPDF: return "Aus dem Markdown entstand kein PDF"
+            case .tooLarge: return "Markdown too large (at most \(MarkdownTypesetter.maxBytes / 1024) KB)"
+            case .notText: return "The file is not UTF-8 text"
+            case .empty: return "The file is empty"
+            case .noPage: return "Antwort.html is missing from the app"
+            case .timeout: return "Typesetting the Markdown takes too long"
+            case .crashed: return "WebKit quit while typesetting"
+            case .script(let message): return "Markdown not typeset: \(message)"
+            case .noPDF: return "The Markdown produced no PDF"
             }
         }
     }
@@ -142,7 +142,7 @@ enum MarkdownTypesetter {
             guard let json = result as? String,
                   let layout = try? JSONDecoder().decode(Layout.self, from: Data(json.utf8)),
                   layout.width > 0, layout.height > 0, !layout.pages.isEmpty
-            else { throw Failure.script("unerwartete Antwort der Seite") }
+            else { throw Failure.script("unexpected answer from the page") }
             // So hoch wie das ganze Dokument: Jeder Ausschnitt liegt dann in der Ansicht. Sie hängt in keinem Fenster,
             // zeichnet also nichts auf den Bildschirm (und belegt dafür keinen Speicher)
             web.frame.size.height = max(ceil(CGFloat(layout.height)) + 2, area.height)

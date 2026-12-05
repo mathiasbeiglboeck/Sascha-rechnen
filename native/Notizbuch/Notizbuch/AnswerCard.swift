@@ -86,14 +86,14 @@ struct AnswerCard: View {
                             UIPasteboard.general.string = answer
                             copied = true
                         } label: {
-                            Label(copied ? "Kopiert" : "Antwort kopieren", systemImage: "doc.on.doc")
+                            Label(copied ? "Copied" : "Copy Answer", systemImage: "doc.on.doc")
                         }
                     }
                     if let note = ownNote {
                         Button(role: .destructive) {
                             model.onDeleteNote(ask.id, note)
                         } label: {
-                            Label("Diese Notiz entfernen", systemImage: "eraser")
+                            Label("Remove This Note", systemImage: "eraser")
                         }
                     }
                 } label: {
@@ -102,7 +102,7 @@ struct AnswerCard: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Mehr")
+                .accessibilityLabel("More")
                 }
                 // Markierung löschen mit einem Tipp, ohne Nachfrage (Wunsch 3.12.): auf allen Geräten, samt Antwort und
                 // dem, was Claude ins Dokument geschrieben hat; eine wartende Frage wird zurückgezogen
@@ -115,7 +115,7 @@ struct AnswerCard: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel(ask.isWaiting ? "Frage zurückziehen" : "Markierung löschen")
+                .accessibilityLabel(ask.isWaiting ? "Withdraw Question" : "Delete Mark")
             }
         }
         .padding(.leading, 16)
@@ -130,17 +130,17 @@ struct AnswerCard: View {
             case "answered":
                 AnswerWebView(markdown: ask.answer ?? "")
             case "failed":
-                message(ask.note ?? "Das hat nicht geklappt.",
-                        hint: "Zum neuen Versuch die Markierung löschen und noch einmal fragen.", color: .orange)
+                message(ask.note ?? "That didn't work.",
+                        hint: "To try again, delete the mark and ask once more.", color: .orange)
             case "claimed":
-                waiting("Claude denkt nach …", note: nil, spinning: true)
+                waiting("Claude is thinking …", note: nil, spinning: true)
             case "local":
-                waiting("Wird gesendet …", note: ask.localNote, spinning: false)
+                waiting("Sending …", note: ask.localNote, spinning: false)
             default:
-                waiting("Wartet auf den Mac …", note: ask.note, spinning: false)
+                waiting("Waiting for the Mac …", note: ask.note, spinning: false)
             }
         } else {
-            message("Diese Markierung gibt es nicht mehr.", hint: nil, color: .secondary)
+            message("This mark no longer exists.", hint: nil, color: .secondary)
         }
     }
 
@@ -171,9 +171,9 @@ struct AnswerCard: View {
             ? time.formatted(date: .omitted, time: .shortened)
             : time.formatted(date: .abbreviated, time: .shortened)
         let effort = ask.isWrite
-            ? (ask.isThorough ? "gründlich schreiben lassen" : "schreiben lassen")
-            : (ask.isThorough ? "gründlich gefragt" : "gefragt")
-        return "\(effort) \(when)" + (ask.from.map { $0.isEmpty ? "" : " am \($0)" } ?? "")
+            ? (ask.isThorough ? "written thoroughly" : "written")
+            : (ask.isThorough ? "asked thoroughly" : "asked")
+        return "\(effort) \(when)" + (ask.from.map { $0.isEmpty ? "" : " on \($0)" } ?? "")
     }
 
     private func symbol(_ ask: Ask?) -> String {

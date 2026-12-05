@@ -6,14 +6,14 @@ struct OverviewEntry: Equatable {
     let page: Int
     /// Ausschnitt in Seitenpunkten relativ zur Seite (wie bei `PageExport.drawRegion`); nil = die ganze Seite
     let region: CGRect?
-    /// Beschriftung unter dem Bild: Seitenzahl oder „S. n“
+    /// Beschriftung unter dem Bild: Seitenzahl oder „p. n“
     let label: String
 
     var isSection: Bool { region != nil }
 }
 
 /// A4-Abschnitte langer LaTeX-Seiten: Der Helfer (claude-fragen/latex.mjs) setzt an jeden Anfang einer A4-Seite ab der
-/// zweiten eine benannte Sprungmarke „nbS<n>“, an dieselbe Stelle wie die gestrichelte Linie mit „S. n“.
+/// zweiten eine benannte Sprungmarke „nbS<n>“, an dieselbe Stelle wie die gestrichelte Linie mit „p. n“.
 enum PDFSections {
     struct Start: Equatable {
         /// Seite im PDF (ab 1)
@@ -24,7 +24,7 @@ enum PDFSections {
         let top: CGFloat
     }
 
-    /// PDF-Punkte über der Sprungmarke, ab denen ein Abschnitt gezeigt wird (Linie samt Beschriftung „S. n“)
+    /// PDF-Punkte über der Sprungmarke, ab denen ein Abschnitt gezeigt wird (Linie samt Beschriftung „p. n“)
     static let labelHeight: CGFloat = 16
 
     /// Vom Helfer gesetztes PDF (LaTeX-Modus): Es trägt die Sprungmarke „nbTeX“ (seit 30.11.) oder A4-Marken „nbS<n>“.
@@ -112,15 +112,21 @@ enum PDFSections {
             // Grenzen in Seitenpunkten: oben, jede Sprungmarke, unten; zu dicht beieinander zählt nicht
             var cuts: [(y: CGFloat, number: Int)] = [(0, (here.first?.number ?? 2) - 1)]
             for start in here {
-                // Die Beschriftung „S. n“ steht bis 12 Punkte über der Linie: Der Abschnitt beginnt etwas darüber
+                // Die Beschriftung „p. n“ steht bis 12 Punkte über der Linie: Der Abschnitt beginnt etwas darüber
                 let y = min(max((start.top - labelHeight) * s, 0), frame.height)
-                if y - cuts[cuts.count - 1].y >= 20 { cuts.append((y, start.number)) }
+                if y - cuts[cuts.count - 1].y >= 20 {
+                    cuts.append((y, start.number))
+                } else if cuts.count == 1 {
+                    // Marke ganz oben (hohe Seite ab der zweiten im gestapelten A4-PDF): Der erste Abschnitt ist schon
+                    // A4-Seite n, nicht n − 1
+                    cuts[0].number = start.number
+                }
             }
             for (k, cut) in cuts.enumerated() {
                 let end = k + 1 < cuts.count ? cuts[k + 1].y : frame.height
                 guard end - cut.y >= 1 else { continue }
                 out.append(OverviewEntry(page: i, region: CGRect(x: 0, y: cut.y, width: frame.width, height: end - cut.y),
-                                         label: "S. \(max(cut.number, 1))"))
+                                         label: "p. \(max(cut.number, 1))"))
             }
         }
         return out

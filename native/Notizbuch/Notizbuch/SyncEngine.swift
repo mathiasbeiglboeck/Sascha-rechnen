@@ -41,10 +41,12 @@ struct PendingVersion: Codable {
     var type: String
 }
 
-/// Ein Projekt-Ordner, wie ihn der Helfer am Mac meldet: Ordner im Notizbuch und Name des Ordners am Mac
+/// Ein Projekt-Ordner, wie ihn der Helfer am Mac meldet: Ordner im Notizbuch und Name des Ordners am Mac.
+/// icloud: ein iCloud-Projekt (Ordner in „Claude icloud/Notizbuch“), dort lassen sich neue LaTeX-Dokumente anlegen
 struct ProjectFolder: Codable {
     var ordner: String
     var name: String?
+    var icloud: Bool?
 }
 
 /// Was dieses Gerät über den Sync-Stand eines Dokuments weiß (liegt als sync.json im Dokumentordner)
@@ -86,8 +88,8 @@ enum SyncError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notConfigured: return "Kein Server eingerichtet"
-        case .http(let code, let message): return "Server antwortet \(code): \(message)"
+        case .notConfigured: return "No server set up"
+        case .http(let code, let message): return "Server responded \(code): \(message)"
         }
     }
 }
@@ -996,7 +998,7 @@ final class SyncEngine: ObservableObject {
                 let pdf = neu.type == "md"
                     ? try await MarkdownTypesetter.pdf(from: try MarkdownTypesetter.text(of: data), title: r.title) : data
                 guard let doc = PDFDocument(data: pdf), doc.pageCount > 0 else {
-                    throw NSError(domain: "Notizbuch", code: 1, userInfo: [NSLocalizedDescriptionKey: "Die neue Fassung ist kein lesbares PDF"])
+                    throw NSError(domain: "Notizbuch", code: 1, userInfo: [NSLocalizedDescriptionKey: "The new version is not a readable PDF"])
                 }
                 _ = try await request("PUT", "/api/neu/\(Self.path(r.id))?v=\(neu.v)&pages=\(doc.pageCount)", body: pdf,
                                       contentType: "application/pdf")
@@ -1162,6 +1164,41 @@ final class SyncEngine: ObservableObject {
         let safe = name.replacingOccurrences(of: "/", with: "-")
             .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "seite"
         _ = try await request("PUT", "/api/outbox/\(recipient)/\(safe)", body: data, contentType: type)
+    }
+
+    // MARK: iCloud-Projekte (Wunsch 5.12.)
+
+    /// Aus einem Ordner ein iCloud-Projekt machen: Der Helfer am Mac legt „Claude icloud/Notizbuch/<Name>“ an, dazu
+    /// einen eigenen Claude, und meldet das Projekt (danach steht es in der Bibliothek mit `icloud`)
+    func requestIcloudProject(_ folder: String) async throws {
+        _ = try await request("POST", "/api/projekte/\(Self.pathComponent(folder))/anlegen")
+    }
+
+    /// Eine neue LaTeX-Datei aus der Vorlage im iCloud-Projekt `folder`; der Mac setzt sie, dann erscheint sie im Ordner
+    func requestTex(in folder: String, name: String) async throws {
+        let body = try JSONEncoder().encode(["name": name])
+        _ = try await request("POST", "/api/projekte/\(Self.pathComponent(folder))/tex", body: body)
+    }
+
+    /// Meldung zu einem abgelehnten Auftrag für ein Projekt: nach der Kennung des Servers (dessen Text ist deutsch)
+    static func projectErrorText(_ error: Error) -> String {
+        struct Failure: Decodable { var code: String? }
+        if case SyncError.http(_, let body) = error,
+           let code = (try? JSONDecoder().decode(Failure.self, from: Data(body.utf8)))?.code {
+            switch code {
+            case "name": return "Invalid name"
+            case "full": return "Too many open requests. Is the Mac asleep?"
+            case "unknown": return "The Mac hasn't reported this project yet"
+            default: break
+            }
+        }
+        return error.localizedDescription
+    }
+
+    /// Ein Ordnername als ein Stück der Adresse (auch „/“, „?“ und „#“ verschlüsselt)
+    private static func pathComponent(_ name: String) -> String {
+        name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#;")))
+            ?? name
     }
 
     // MARK: Lernwörter

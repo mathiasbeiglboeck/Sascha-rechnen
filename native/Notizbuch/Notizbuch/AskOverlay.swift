@@ -170,22 +170,22 @@ final class AskMarkView: UIView {
             name = ask.seen == true ? "text.bubble" : "text.bubble.fill"
             color = .systemBlue
             clock = false
-            label = "Antwort von Claude"
+            label = "Answer from Claude"
         case "failed":
             name = "exclamationmark.bubble.fill"
             color = .systemOrange
             clock = false
-            label = "Frage an Claude, fehlgeschlagen"
+            label = "Question to Claude, failed"
         case "claimed":
             name = "ellipsis.bubble.fill"
             color = .systemGray
             clock = false
-            label = "Claude denkt nach"
+            label = "Claude is thinking"
         default:
             name = "bubble.left.fill"
             color = .systemGray2
             clock = true
-            label = "Frage an Claude, wartet"
+            label = "Question to Claude, waiting"
         }
         symbol.image = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
         symbol.tintColor = color

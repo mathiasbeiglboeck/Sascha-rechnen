@@ -70,7 +70,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk")) || !pdftotext) {
   }
 }
 
-// ---------- Dokument über mehrere lange Seiten: Linien „S. n“ und Sprungmarken auch ab der zweiten ----------
+// ---------- Dokument über mehrere lange Seiten: Linien „p. n“ und Sprungmarken auch ab der zweiten ----------
 if (fs.existsSync(path.join(texbin, "latexmk")) && pdftotext) {
   const words = "game strategy equilibrium probability Markov chain optimal transport martingale value".split(" ");
   const par = (k) => Array.from({ length: 140 }, (_, i) => words[(i * 7 + k) % words.length]).join(" ") + ".";
@@ -93,7 +93,7 @@ if (fs.existsSync(path.join(texbin, "latexmk")) && pdftotext) {
   ok(onPage(2).length > 0, "Sprungmarken auch auf der zweiten langen Seite", dests);
   ok(all.length >= a4 - 2 && all.every((n, i) => i === 0 || n > all[i - 1]), "fast jede A4-Seite hat ihre Marke", `${all.join(",")} von ${a4}`);
   const p2 = execFileSync(pdftotext, ["-f", "2", "-l", "2", pdf, "-"], { encoding: "utf8" });
-  ok(/S\. \d+/.test(p2), "Beschriftung „S. n“ auf der zweiten langen Seite");
+  ok(/p\. \d+/.test(p2), "Beschriftung „p. n“ auf der zweiten langen Seite");
   ok(/^\s*1 \[[^\]]*\] "nbTeX"$/m.test(dests) && !/^\s*2 \[[^\]]*\] "nbTeX"$/m.test(dests), "nbTeX nur auf Seite 1");
   const p1 = execFileSync(pdftotext, ["-f", "1", "-l", "1", pdf, "-"], { encoding: "utf8" });
   ok(/Built/.test(p1) && !/Built/.test(p2), "graue Zeile nur auf Seite 1");

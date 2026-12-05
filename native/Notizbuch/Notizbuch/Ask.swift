@@ -553,7 +553,7 @@ final class AskStore: ObservableObject {
             if error is URLError { offline.insert(doc) } else { offline.remove(doc) }
             if case .oldServer = problem {
                 serverTooOld = true
-                note(doc, "Server-Update nötig")
+                note(doc, "Server update needed")
             }
             // Später noch einmal, solange etwas hinauf muss oder das Dokument offen ist (bei der offenen Leinwand
             // holt sonst erst der nächste Hinweis des Servers): 20 s, dann länger, höchstens alle 5 Minuten
@@ -642,7 +642,7 @@ final class AskStore: ObservableObject {
             let folder = imageFolder(doc, ask.id)
             guard let question = questionImage(in: folder),
                   let page = try? Data(contentsOf: folder.appendingPathComponent("page.jpg")) else {
-                fail(doc, ask.id, "Die Bilder der Frage fehlen. Bitte noch einmal fragen.")
+                fail(doc, ask.id, "The images of the question are missing. Please ask again.")
                 continue
             }
             let context = Self.context(in: folder, for: ask)
@@ -654,7 +654,7 @@ final class AskStore: ObservableObject {
             } catch {
                 switch Self.classify(error) {
                 case .tooMany:
-                    note(doc, "Zu viele offene Fragen, diese wartet")
+                    note(doc, "Too many open questions, this one is waiting")
                     uploadError = error
                 case .rejected(let message):
                     fail(doc, ask.id, message)
@@ -664,7 +664,7 @@ final class AskStore: ObservableObject {
                     if let now = self.ask(doc, ask.id), now.pv > ask.pv {
                         again.insert(doc)
                     } else {
-                        fail(doc, ask.id, "Die Seiten haben sich inzwischen geändert. Bitte noch einmal fragen.")
+                        fail(doc, ask.id, "The pages have changed in the meantime. Please ask again.")
                     }
                 default:
                     uploadError = error
@@ -892,7 +892,7 @@ final class AskStore: ObservableObject {
             // Nur begründete Ablehnungen sind endgültig; ein 400 ohne Kennung ist ein Fehler am Server (etwa sein
             // Tageslimit) und geht später noch einmal
             case (400, .some), (413, _):
-                return .rejected("Der Server nimmt die Frage nicht an: \(parsed?.error ?? "Fehler \(status)")")
+                return .rejected("The server does not accept the question: \(parsed?.error ?? "error \(status)")")
             default: return .transient
             }
         }

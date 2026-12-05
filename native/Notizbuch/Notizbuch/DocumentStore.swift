@@ -47,13 +47,32 @@ final class DocumentStore: ObservableObject {
     /// Ordners am Mac. Die Bibliothek zeigt sie in eigener Farbe; gemerkt für den Start ohne Netz
     @Published private(set) var projectFolders: [String: String] =
         (UserDefaults.standard.dictionary(forKey: "projectFolders") as? [String: String]) ?? [:]
+    /// Die Projekt-Ordner so geschrieben, wie der Helfer sie meldet: Die Bibliothek zeigt sie auch ohne Dokument
+    /// (etwa ein eben angelegtes iCloud-Projekt), auf allen Geräten
+    @Published private(set) var projectFolderNames: [String] =
+        UserDefaults.standard.stringArray(forKey: "projectFolderNames") ?? []
+    /// iCloud-Projekte (Ordner in „Claude icloud/Notizbuch“ am Mac, Wunsch 5.12.), klein geschrieben: Dort gibt es
+    /// „New LaTeX Document“
+    @Published private(set) var icloudFolders: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "icloudFolders") ?? [])
 
     func setProjectFolders(_ list: [ProjectFolder]) {
         var map: [String: String] = [:]
         for p in list { map[Self.folderKey(p.ordner)] = p.name ?? p.ordner }
-        guard map != projectFolders else { return }
-        projectFolders = map
-        UserDefaults.standard.set(map, forKey: "projectFolders")
+        let names = list.map(\.ordner)
+        let icloud = Set(list.filter { $0.icloud == true }.map { Self.folderKey($0.ordner) })
+        if map != projectFolders {
+            projectFolders = map
+            UserDefaults.standard.set(map, forKey: "projectFolders")
+        }
+        if names != projectFolderNames {
+            projectFolderNames = names
+            UserDefaults.standard.set(names, forKey: "projectFolderNames")
+        }
+        if icloud != icloudFolders {
+            icloudFolders = icloud
+            UserDefaults.standard.set(icloud.sorted(), forKey: "icloudFolders")
+        }
     }
 
     /// Wie der Helfer und der Server Ordner vergleichen: ohne Leerraum am Rand, Groß/klein egal
@@ -64,6 +83,11 @@ final class DocumentStore: ObservableObject {
     func isProject(_ folder: String?) -> Bool {
         guard let folder else { return false }
         return projectFolders[Self.folderKey(folder)] != nil
+    }
+
+    func isIcloudProject(_ folder: String?) -> Bool {
+        guard let folder else { return false }
+        return icloudFolders.contains(Self.folderKey(folder))
     }
     let root: URL
     private let fm = FileManager.default
@@ -111,7 +135,7 @@ final class DocumentStore: ObservableObject {
     func createNotebook(inFolder: String? = nil) -> NoteDocument {
         let now = Date()
         // Mit Uhrzeit: Notizbücher vom selben Tag (und ihre Tabs) sind so zu unterscheiden
-        let doc = NoteDocument(id: UUID(), title: "Notizen " + now.formatted(date: .abbreviated, time: .shortened),
+        let doc = NoteDocument(id: UUID(), title: "Notes " + now.formatted(date: .abbreviated, time: .shortened),
                                kind: .notebook, created: now, modified: now, pageCount: 1,
                                layoutVersion: PageLayout.currentVersion, folder: inFolder)
         try? fm.createDirectory(at: folder(doc.id), withIntermediateDirectories: true)
@@ -130,7 +154,7 @@ final class DocumentStore: ObservableObject {
         do {
             try fm.copyItem(at: url, to: pdfURL(doc.id))
             // Nur echte PDFs: Was keins ist, ginge sonst als PDF an alle Geräte
-            guard CGPDFDocument(pdfURL(doc.id) as CFURL) != nil else { throw ImportError(errorDescription: "Das ist kein PDF") }
+            guard CGPDFDocument(pdfURL(doc.id) as CFURL) != nil else { throw ImportError(errorDescription: "This is not a PDF") }
         } catch {
             try? fm.removeItem(at: folder(doc.id))
             throw error

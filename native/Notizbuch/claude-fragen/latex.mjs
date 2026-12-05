@@ -32,15 +32,15 @@ import * as Stapel from "./stapel.mjs";
 export const PRETEX = String.raw`% BetterNotes: eine lange Seite (vom Helfer vor das Dokument gesetzt)
 \makeatletter
 \ifdefined\AddToHook\def\nb@hook{\AddToHook{begindocument/end}}\else\def\nb@hook{\AtBeginDocument}\fi
-% Wo im A4-PDF eine neue Seite beginnt: kurze gestrichelte Linie links und rechts mit „S. n“ (marken.tex vom Helfer)
+% Wo im A4-PDF eine neue Seite beginnt: kurze gestrichelte Linie links und rechts mit „p. n“ (marken.tex vom Helfer)
 % Dazu eine benannte Sprungmarke „nbS<n>“: Daraus baut die App die Seitenübersicht nach A4-Seiten
 \ifdefined\pdfdest\def\nb@dest#1{\pdfdest name{#1} xyz\relax}%
 \else\ifdefined\pdfextension\def\nb@dest#1{\pdfextension dest name{#1} xyz\relax}%
 \else\ifdefined\XeTeXrevision\def\nb@dest#1{\special{pdf:dest (#1) [@thispage /XYZ @xpos @ypos null]}}%
 \else\def\nb@dest#1{}\fi\fi\fi
-\def\nb@m#1#2{\put(0,-#1){\nb@dest{nbS#2}\multiput(10,0)(7,0){6}{\rule{4.5pt}{0.9pt}}\put(10,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}%
+\def\nb@m#1#2{\put(0,-#1){\nb@dest{nbS#2}\multiput(10,0)(7,0){6}{\rule{4.5pt}{0.9pt}}\put(10,4){\fontsize{8}{9}\selectfont\bfseries p.~#2}%
   \multiput(\strip@pt\dimexpr\paperwidth-50pt\relax,0)(7,0){6}{\rule{4.5pt}{0.9pt}}%
-  \put(\strip@pt\dimexpr\paperwidth-50pt\relax,4){\fontsize{8}{9}\selectfont\bfseries S.~#2}}}
+  \put(\strip@pt\dimexpr\paperwidth-50pt\relax,4){\fontsize{8}{9}\selectfont\bfseries p.~#2}}}
 \def\nb@standzeile{\put(\strip@pt\dimexpr\paperwidth-24pt\relax,-14){\makebox(0,0)[r]{\normalfont\fontsize{7}{8}\selectfont
   \ifdefined\textcolor\textcolor[gray]{0.5}{\nb@stand}\else\nb@stand\fi}}}
 % Gleitumgebungen an Ort und Stelle: Auf der meterlangen Seite landete [t] sonst ganz oben, [b] ganz unten.
@@ -497,7 +497,7 @@ export function pageStarts(a4, long, projectDir) {
   // Ohne leere Zeilen, ohne Fußzeilen (die letzte Zeile einer Seite, wenig Inhalt, mit Abstand darüber) und ohne
   // Kopfzeilen (amsart, fancyhdr: die erste Zeile einer Seite mit Abstand darunter). SyncTeX ordnet eine Kopfzeile der
   // Quellzeile zu, die TeX beim Ausgeben der Seite gerade las, also etwa dem Anfang der NÄCHSTEN Seite: Als erste Zeile
-  // der Seite genommen, fehlte die Linie „S. n“ oder saß eine Seite zu tief (JUX, 4.12.)
+  // der Seite genommen, fehlte die Linie „p. n“ oder saß eine Seite zu tief (JUX, 4.12.)
   const body = (rows) => {
     const out = rows.filter((r) => r.n > 0);
     return out.filter((r, i) => {
@@ -635,7 +635,7 @@ This folder belongs to the notebook folder "${folder}" in Mathias' notebook app 
 
 - Every .tex file directly in this folder that has a \\documentclass is typeset on the MacBook Pro and shown in the
   notebook: the normal A4 PDF, with the top and bottom margins (header, footer) cut away and the pages stacked
-  seamlessly; dashed lines marked "S. n" show where A4 page n begins. The A4 PDF itself lies next to the .tex.
+  seamlessly; dashed lines marked "p. n" show where A4 page n begins. The A4 PDF itself lies next to the .tex.
 - Mathias writes notes in the side margins; they stay attached to their lines when the document is typeset again.
 - The files live in iCloud Drive ("${icloudRel}") and are mirrored to a copy on the MacBook Pro
   (~/Documents/ClaudeCode/Notizbuch/${folderFileName(folder)}), where the notebook's Claude works and git keeps the history.

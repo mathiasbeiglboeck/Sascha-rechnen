@@ -185,7 +185,7 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
 
 - Der Helfer sieht alle 3 s nach, ob sich Quellen geändert haben (gleich von wem), und setzt das Dokument nach 2 s Ruhe
   neu: erst wie gewohnt auf A4 (`<Name>.pdf` neben der .tex, zum Einreichen), dann auf eine lange Seite für das
-  Notizbuch, mit gestrichelten Linien „S. n“ am Rand, wo im A4-PDF eine Seite beginnt. Die Präambel bleibt unverändert
+  Notizbuch, mit gestrichelten Linien „p. n“ am Rand, wo im A4-PDF eine Seite beginnt. Die Präambel bleibt unverändert
   (`.notizbuch/nb-lang.tex` wird mit `latexmk -usepretex` davorgesetzt). `% !TEX program = xelatex` bzw. `lualatex` in den
   ersten Zeilen wählt die Engine.
 - Oben rechts auf der langen Seite steht klein und grau „Built 3 Dec 14:05 · source saved 14:04“: wann gesetzt wurde und
@@ -219,3 +219,23 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
 
 Tests: `node test/latex-test.mjs` (braucht latexmk) und gegen den lokalen Server
 `BASE=http://127.0.0.1:8791 KEY=testkey node native/Notizbuch/claude-fragen/test/latex-server-test.mjs`.
+
+### iCloud-Projekte (Wunsch 5.12., Ansicht „a4“)
+
+Eine eigene Ordnerart: Notizbuch-Ordner ↔ `iCloud Drive/Claude icloud/Notizbuch/<Name>`, mit eigenem Claude am Mac.
+
+- Anlegen: in der App „New Folder“ → „Create iCloud Project“ (oder lange auf einen Ordner drücken → „Make iCloud
+  Project“). Die App schickt `POST /api/projekte/<Ordner>/anlegen`, der Helfer legt `~/Documents/ClaudeCode/Notizbuch/
+  <Name>` an (`notizbuch.json` mit `ordner`, `icloudOrdner`, `"ansicht": "a4"`, dazu CLAUDE.md) und den iCloud-Ordner.
+  Ein Ordner, den jemand direkt in `Claude icloud/Notizbuch` anlegt (Finder, Air), wird ebenso ein Projekt.
+- Abgleich alle 3 s: Der ganze Ordner wird gespiegelt (beide Richtungen, ohne Verstecktes, `notizbuch.json`, Hilfsdateien von LaTeX);
+  beide geändert: iCloud gilt, die Fassung von hier liegt in `Conflicts/`. Gelöschtes wird auf der anderen Seite gelöscht
+  (Sicherung in `.notizbuch/icloud-geloescht/`). Die A4-PDFs gehen nur nach iCloud. git und `.notizbuch` bleiben am Pro.
+- Jede .tex mit `\documentclass` erscheint im Notizbuch. „New LaTeX Document“ in der App (`POST
+  /api/projekte/<Ordner>/tex {name}`) legt eine .tex aus einer englischen amsart-Vorlage an.
+- Ansicht: normal auf A4 setzen, dann (stapel.mjs, reines Node) je Seite Kopf-/Fußzeile und leere Ränder abschneiden und
+  nahtlos untereinander stapeln (hohe Seiten bis 14 400 pt), mit Linien „p. n“ an den Nähten. Links, benannte Ziele und
+  `nbTeX`/`nbS<n>` bleiben; SyncTeX wird umgerechnet (`stand/sync.json`), die Striche wandern wie auf der langen Seite.
+  Geht das Stapeln schief, kommt das A4-PDF ins Notizbuch.
+
+Tests: `node test/latex-a4-test.mjs` (braucht latexmk), Server `server/test/projekte.mjs`.

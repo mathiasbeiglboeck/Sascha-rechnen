@@ -46,7 +46,7 @@ struct StatusLine: View {
             // Die Fläche zum Tippen reicht bis an den Rand, die Zeichnung bleibt, wo sie ist
             deviceState.fixedSize()
                 .padding(.trailing, Self.edge)
-                .tappable(onDevice, hint: "Stift oder Radierer")
+                .tappable(onDevice, hint: "Pen or eraser")
                 .padding(.trailing, -Self.edge)
         }
         if #available(iOS 26, *) {
@@ -72,12 +72,12 @@ struct StatusLine: View {
                     .monospacedDigit()
                     .padding(.trailing, showDate ? 3 : 0)
                     .padding(.leading, Self.edge)
-                    .tappable(onClock, hint: "Zu den Notizbüchern")
+                    .tappable(onClock, hint: "Back to the library")
                     .padding(.leading, -Self.edge)
                 if showDate {
                     Text(Self.day.string(from: context.date))
                         .padding(.leading, 3)
-                        .tappable(onDate, hint: "Leiste aus- oder einblenden")
+                        .tappable(onDate, hint: "Show or hide the toolbar")
                 }
             }
         }
@@ -99,7 +99,7 @@ struct StatusLine: View {
         HStack(spacing: 5) {
             if let wifi = device.wifi {
                 Image(systemName: wifi ? "wifi" : "wifi.slash")
-                    .accessibilityLabel(wifi ? "WLAN" : "Keine Verbindung")
+                    .accessibilityLabel(wifi ? "Wi-Fi" : "No connection")
             }
             if let level = device.batteryLevel {
                 Text(level, format: .percent.precision(.fractionLength(0)))

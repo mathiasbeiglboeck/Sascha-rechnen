@@ -75,10 +75,10 @@
 				LastUpgradeCheck = 1600;
 			};
 			buildConfigurationList = 5B2200000000000000000011 /* Build configuration list for PBXProject "Notizbuch" */;
-			developmentRegion = de;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
-				de,
+				en,
 				Base,
 			);
 			mainGroup = 5B2200000000000000000005;

@@ -19,7 +19,7 @@ final class ToolState: ObservableObject {
         UIColor(displayP3Red: 0x2B / 255.0, green: 0x64 / 255.0, blue: 0x53 / 255.0, alpha: 1), // grün
         UIColor(displayP3Red: 0xE8 / 255.0, green: 0x9F / 255.0, blue: 0x43 / 255.0, alpha: 1), // orange
     ]
-    static let colorNames = ["Schwarz", "Grau", "Blau", "Rot", "Grün", "Orange"]
+    static let colorNames = ["Black", "Gray", "Blue", "Red", "Green", "Orange"]
     /// Eingestellte Strichbreiten in Seitenpunkten (Seite = 768 Punkte breit, 1 Punkt ≈ 0,27 mm auf A4). Gezeichnet
     /// werden sie anders: PencilKits Stift (.pen) brachte bei Mathias' Druck nur etwa 0,69 + 0,22 × Breite aufs Papier
     /// (gemessen 19.11. an seiner Seite mit den Stufen von 120) und geht nur von etwa 0,88 bis 25,66 Punkte der
@@ -86,7 +86,7 @@ final class ToolState: ObservableObject {
     func toggleEraser() {
         mode = mode == .eraser ? .pen : .eraser
         guard menusHidden || barHidden else { return }
-        show(mode == .eraser ? "Radierer" : "Stift", seconds: 0.9)
+        show(mode == .eraser ? "Eraser" : "Pen", seconds: 0.9)
     }
 
     /// Pencil Pro zweimal hin und her gedreht: Lasso ↔ Stift (Wunsch 25.11.). Der Hinweis kommt auch bei eingeklappter
@@ -95,7 +95,7 @@ final class ToolState: ObservableObject {
         mode = mode == .lasso ? .pen : .lasso
         let collapsed = UIDevice.current.userInterfaceIdiom == .pad && menuCollapsed
         guard menusHidden || barHidden || collapsed else { return }
-        show(mode == .lasso ? "Lasso" : "Stift", seconds: 0.9)
+        show(mode == .lasso ? "Lasso" : "Pen", seconds: 0.9)
     }
 
     /// Drücken am Pencil Pro: alle Menüs aus und wieder ein. Ist nur die Leiste mit dem Datum ausgeblendet, holt ein
@@ -379,7 +379,7 @@ struct ToolBar: View {
                 Button { tools.viewOnly = false } label: {
                     // Nie gekürzt und nie über die Nachbarn: Das Feld ist genau so breit wie die Beschriftung, die
                     // anderen teilen sich den Rest
-                    Label("Bearbeiten", systemImage: "pencil.tip").labelStyle(.titleAndIcon)
+                    Label("Edit", systemImage: "pencil.tip").labelStyle(.titleAndIcon)
                         .padding(.horizontal, wide ? 10 : 0)
                         .frame(minHeight: wide ? 44 : nil)
                         .contentShape(Rectangle())
@@ -415,7 +415,7 @@ struct ToolBar: View {
                 Button { tools.menuCollapsed = true } label: {
                     Image(systemName: "arrow.down.right.and.arrow.up.left").cell(wide)
                 }
-                .accessibilityLabel("Leiste einklappen")
+                .accessibilityLabel("Collapse Toolbar")
             }
             }
         }
@@ -463,7 +463,7 @@ struct ToolBar: View {
             Button { tools.menuCollapsed = false } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right").padding(5)
             }
-            .accessibilityLabel("Leiste ausklappen")
+            .accessibilityLabel("Expand Toolbar")
         }
         .font(.body)
         .tint(.primary)
@@ -485,25 +485,25 @@ struct ToolBar: View {
 
     private func shareMenuButton(_ wide: Bool) -> some View {
         Menu {
-            Button { tools.canvas?.startLiveSharing() } label: { Label("Live teilen (Link)", systemImage: "link") }
+            Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
             if tools.guests != nil {
                 Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
-                    Label("Live-Teilen beenden", systemImage: "xmark.circle")
+                    Label("Stop Live Sharing", systemImage: "xmark.circle")
                 }
             }
             Divider()
-            Button { share(.pagePDF) } label: { Label("Diese Seite als PDF", systemImage: "doc") }
-            Button { share(.pageImage) } label: { Label("Diese Seite als Bild", systemImage: "photo") }
-            Button { share(.documentPDF) } label: { Label("Alles als PDF", systemImage: "doc.on.doc") }
+            Button { share(.pagePDF) } label: { Label("This Page as PDF", systemImage: "doc") }
+            Button { share(.pageImage) } label: { Label("This Page as Image", systemImage: "photo") }
+            Button { share(.documentPDF) } label: { Label("Everything as PDF", systemImage: "doc.on.doc") }
             Divider()
             Menu {
-                Button { share(.sendTo("claude")) } label: { Label("Diese Seite", systemImage: "doc") }
-                Button { share(.sendDocumentTo("claude")) } label: { Label("Ganzes Dokument", systemImage: "doc.on.doc") }
-            } label: { Label("An Claude senden", systemImage: "tray.and.arrow.up") }
+                Button { share(.sendTo("claude")) } label: { Label("This Page", systemImage: "doc") }
+                Button { share(.sendDocumentTo("claude")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
+            } label: { Label("Send to Claude", systemImage: "tray.and.arrow.up") }
             Menu {
-                Button { share(.sendTo("chatgpt")) } label: { Label("Diese Seite", systemImage: "doc") }
-                Button { share(.sendDocumentTo("chatgpt")) } label: { Label("Ganzes Dokument", systemImage: "doc.on.doc") }
-            } label: { Label("An ChatGPT senden", systemImage: "tray.and.arrow.up") }
+                Button { share(.sendTo("chatgpt")) } label: { Label("This Page", systemImage: "doc") }
+                Button { share(.sendDocumentTo("chatgpt")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
+            } label: { Label("Send to ChatGPT", systemImage: "tray.and.arrow.up") }
         } label: {
             Image(systemName: "square.and.arrow.up").cell(wide)
         }
@@ -518,9 +518,9 @@ struct ToolBar: View {
     /// Stift, Zeigestift, Radierer und Lasso in einem Menü; zeigt das aktuelle Werkzeug
     private func modeMenu(_ wide: Bool) -> some View {
         Menu {
-            Button { tools.mode = .pen } label: { Label("Stift", systemImage: "pencil.tip") }
-            Button { tools.mode = .pointer } label: { Label("Zeigestift", systemImage: "scribble") }
-            Button { tools.mode = .eraser } label: { Label("Radierer", systemImage: "eraser") }
+            Button { tools.mode = .pen } label: { Label("Pen", systemImage: "pencil.tip") }
+            Button { tools.mode = .pointer } label: { Label("Pointer", systemImage: "scribble") }
+            Button { tools.mode = .eraser } label: { Label("Eraser", systemImage: "eraser") }
             Button { tools.mode = .lasso } label: { Label("Lasso", systemImage: "lasso") }
         } label: {
             Image(systemName: Self.symbol(for: tools.mode))
@@ -606,7 +606,7 @@ struct ToolBar: View {
             .padding(.trailing, wide ? 0 : 7)
             Menu {
                 ForEach(ToolState.widths.indices, id: \.self) { i in
-                    Button("Dicke \(i + 1)") {
+                    Button("Width \(i + 1)") {
                         tools.widthIndex = i
                         tools.mode = .pen
                     }

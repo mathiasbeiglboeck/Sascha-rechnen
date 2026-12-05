@@ -323,7 +323,7 @@ final class LinkPreviewController: UIViewController {
         fade.colors = [Self.background.cgColor, Self.background.withAlphaComponent(0).cgColor]
         view.layer.addSublayer(fade)
         if let first = content.slices.first {
-            badge.text = "Seite \(first.page + 1)"
+            badge.text = "Page \(first.page + 1)"
         }
         badge.font = .systemFont(ofSize: 12, weight: .medium)
         badge.textColor = UIColor(white: 0.3, alpha: 1)
@@ -433,7 +433,7 @@ final class WebPreviewController: UIViewController, WKNavigationDelegate, WKUIDe
         view.addSubview(address)
 
         var button = UIButton.Configuration.plain()
-        button.title = "In Safari öffnen"
+        button.title = "Open in Safari"
         button.image = UIImage(systemName: "safari")
         button.imagePadding = 5
         button.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
@@ -523,7 +523,7 @@ final class WebPreviewController: UIViewController, WKNavigationDelegate, WKUIDe
         failedTarget = started ?? pending
         let offline = e.domain == NSURLErrorDomain
             && [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed].contains(e.code)
-        show(offline ? "Keine Verbindung" : "Die Seite lässt sich hier nicht laden.")
+        show(offline ? "No connection" : "This page can't be loaded here.")
     }
 
     // MARK: WebKit
@@ -566,7 +566,7 @@ final class WebPreviewController: UIViewController, WKNavigationDelegate, WKUIDe
         // den failed() übergeht)
         failedTarget = started ?? pending
         decisionHandler(.cancel)
-        show("Diese Datei lässt sich hier nicht zeigen.")
+        show("This file can't be shown here.")
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

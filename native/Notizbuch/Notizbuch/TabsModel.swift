@@ -247,7 +247,7 @@ final class TabsModel: ObservableObject {
         guard let victim = oldest?.element else { return }
         let name = title(for: victim)
         remove(victim)
-        tools.show("„\(name)“ geschlossen (höchstens \(Self.maxTabs) Tabs)", seconds: 3)
+        tools.show("Closed “\(name)” (at most \(Self.maxTabs) tabs)", seconds: 3)
     }
 
     private func remove(_ id: UUID) {
@@ -343,7 +343,7 @@ struct TabStrip: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Tab schließen")
+            .accessibilityLabel("Close Tab")
         }
         // So breit wie der Name, höchstens 220 Punkte: Ein ganzer Standardname („Notizen 28. Sept. 2026, 20:08“) passt,
         // erst längere Namen werden gekürzt. Fest, damit sich die Tabs die Breite nicht gleichmäßig teilen (am iPhone

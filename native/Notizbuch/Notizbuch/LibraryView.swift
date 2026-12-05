@@ -32,6 +32,12 @@ struct LibraryView: View {
     @State private var pendingSetup: SetupLink?
     /// Angelegte, aber noch leere Ordner (nur auf diesem Gerät; mit dem ersten Dokument gelten sie überall)
     @AppStorage("emptyFolders") private var emptyFoldersRaw = ""
+    /// Name einer neuen LaTeX-Datei im geöffneten iCloud-Projekt
+    @State private var askingTexName = false
+    @State private var texName = ""
+    /// Kurzer Hinweis unten (verschwindet nach ein paar Sekunden), etwa nach einem Auftrag an den Mac
+    @State private var notice: String?
+    @State private var noticeTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -40,7 +46,8 @@ struct LibraryView: View {
                     if currentFolder == nil {
                         ForEach(folders, id: \.self) { name in
                             FolderCard(name: name, count: shownDocs.filter { $0.folder == name }.count,
-                                       isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name))
+                                       isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name),
+                                       isIcloud: store.isIcloudProject(name))
                                 .onTapGesture { currentFolder = name }
                                 .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
                                 .contextMenu {
@@ -48,9 +55,15 @@ struct LibraryView: View {
                                     Button {
                                         folderName = name
                                         renamingFolder = name
-                                    } label: { Label("Ordner umbenennen", systemImage: "pencil") }
+                                    } label: { Label("Rename Folder", systemImage: "pencil") }
+                                    // Ein bestehender Ordner wird iCloud-Projekt (Projekte am Mac bleiben, wie sie sind)
+                                    if !store.isProject(name) && sync.isConfigured {
+                                        Button { requestIcloud(name) } label: {
+                                            Label("Make iCloud Project", systemImage: "icloud.and.arrow.up")
+                                        }
+                                    }
                                     Button(role: .destructive) { removeFolder(name) } label: {
-                                        Label("Ordner auflösen", systemImage: "folder.badge.minus")
+                                        Label("Dissolve Folder", systemImage: "folder.badge.minus")
                                     }
                                     }
                                 }
@@ -64,11 +77,11 @@ struct LibraryView: View {
                                 Button {
                                     newTitle = doc.title
                                     renaming = doc
-                                } label: { Label("Umbenennen", systemImage: "pencil") }
+                                } label: { Label("Rename", systemImage: "pencil") }
                                 moveMenu(doc)
                                 Button(role: .destructive) {
                                     startDelete(doc)
-                                } label: { Label("Löschen", systemImage: "trash") }
+                                } label: { Label("Delete", systemImage: "trash") }
                             }
                     }
                 }
@@ -138,17 +151,15 @@ struct LibraryView: View {
             }
             .overlay {
                 if visibleDocs.isEmpty && (currentFolder != nil || folders.isEmpty) {
-                    ContentUnavailableView(currentFolder == nil ? "Noch leer" : "Ordner ist leer", systemImage: "square.and.pencil",
-                                           description: Text(currentFolder == nil
-                                                             ? "Leg ein Notizbuch an oder importiere ein PDF oder Markdown."
-                                                             : "Leg hier ein Notizbuch an, oder verschieb ein Dokument hierher (lange drücken)."))
+                    ContentUnavailableView(currentFolder == nil ? "Nothing Here Yet" : "This Folder Is Empty",
+                                           systemImage: "square.and.pencil", description: Text(emptyHint))
                 }
             }
             .navigationTitle(currentFolder ?? "BetterNotes")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if currentFolder != nil {
-                        Button { currentFolder = nil } label: { Label("Alle", systemImage: "chevron.left") }
+                        Button { currentFolder = nil } label: { Label("All", systemImage: "chevron.left") }
                     } else {
                         Button { showSettings = true } label: { Label("Sync", systemImage: "gearshape") }
                     }
@@ -165,13 +176,20 @@ struct LibraryView: View {
                             folderName = ""
                             moving = nil
                             askingFolderName = true
-                        } label: { Label("Neuer Ordner", systemImage: "folder.badge.plus") }
+                        } label: { Label("New Folder", systemImage: "folder.badge.plus") }
                     }
-                    Button { importing = true } label: { Label("PDF oder Markdown importieren", systemImage: "doc.badge.plus") }
+                    // Im iCloud-Projekt: eine neue .tex aus der Vorlage (legt der Mac an und setzt sie)
+                    if store.isIcloudProject(currentFolder) {
+                        Button {
+                            texName = ""
+                            askingTexName = true
+                        } label: { Label("New LaTeX Document", systemImage: "doc.text") }
+                    }
+                    Button { importing = true } label: { Label("Import PDF or Markdown", systemImage: "doc.badge.plus") }
                     Button {
                         tabs.open(store.createNotebook(inFolder: currentFolder))
                         Task { await sync.syncLibrary() }
-                    } label: { Label("Neues Notizbuch", systemImage: "square.and.pencil") }
+                    } label: { Label("New Notebook", systemImage: "square.and.pencil") }
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf] + MarkdownTypesetter.contentTypes) { result in
@@ -231,9 +249,9 @@ struct LibraryView: View {
             .fullScreenCover(isPresented: $tabs.editorShown, onDismiss: { store.reload() }) {
                 EditorView(tabs: tabs, tools: tabs.tools).environmentObject(store).environmentObject(sync)
             }
-            .alert("Umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-                TextField("Titel", text: $newTitle)
-                Button("Abbrechen", role: .cancel) {}
+            .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Title", text: $newTitle)
+                Button("Cancel", role: .cancel) {}
                 Button("OK") {
                     if let doc = renaming {
                         store.rename(doc, to: newTitle)
@@ -244,10 +262,10 @@ struct LibraryView: View {
             .overlay(alignment: .bottom) {
                 if let doc = deleting {
                     HStack(spacing: 16) {
-                        Text("„\(doc.title)“ gelöscht")
+                        Text("“\(doc.title)” deleted")
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Button("Rückgängig") { undoDelete() }
+                        Button("Undo") { undoDelete() }
                             .fontWeight(.semibold)
                     }
                     .font(.subheadline)
@@ -257,27 +275,57 @@ struct LibraryView: View {
                     .shadow(radius: 6, y: 2)
                     .padding(.bottom, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if let notice {
+                    Text(notice)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        .shadow(radius: 6, y: 2)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 20)
+                        .onTapGesture { self.notice = nil }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.easeOut(duration: 0.2), value: deleting?.id)
-            .alert("Neuer Ordner", isPresented: $askingFolderName) {
+            .animation(.easeOut(duration: 0.2), value: notice)
+            .alert("New Folder", isPresented: $askingFolderName) {
                 TextField("Name", text: $folderName)
-                Button("Abbrechen", role: .cancel) { moving = nil }
-                Button("Anlegen") { createFolder(folderName) }
+                Button("Cancel", role: .cancel) { moving = nil }
+                Button("Create") { createFolder(folderName) }
+                // Wunsch 5.12.: eine eigene Ordnerart mit Ordner in iCloud Drive und eigenem Claude am Mac
+                if sync.isConfigured {
+                    Button("Create iCloud Project") { createFolder(folderName, icloud: true) }
+                }
+            } message: {
+                if sync.isConfigured {
+                    Text("An iCloud project also gets a folder in iCloud Drive › Claude icloud › Notizbuch and its own "
+                         + "Claude on the Mac. All LaTeX files in it show up here.")
+                }
             }
-            .alert("Ordner umbenennen", isPresented: Binding(get: { renamingFolder != nil }, set: { if !$0 { renamingFolder = nil } })) {
+            .alert("Rename Folder", isPresented: Binding(get: { renamingFolder != nil }, set: { if !$0 { renamingFolder = nil } })) {
                 TextField("Name", text: $folderName)
-                Button("Abbrechen", role: .cancel) {}
+                Button("Cancel", role: .cancel) {}
                 Button("OK") { if let old = renamingFolder { renameFolder(old, to: folderName) } }
+            }
+            .alert("New LaTeX Document", isPresented: $askingTexName) {
+                TextField("Name", text: $texName)
+                Button("Cancel", role: .cancel) {}
+                Button("Create") { createTex(texName) }
+            } message: {
+                Text("The Mac creates the .tex file from the template in the iCloud folder and typesets it. "
+                     + "It shows up here a few seconds later.")
             }
             .overlay {
                 if typesetting > 0 {
-                    ProgressView("Markdown wird gesetzt …")
+                    ProgressView("Typesetting Markdown …")
                         .padding(20)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
             }
-            .alert("Konnte nicht importiert werden",
+            .alert("Could Not Import",
                    isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -286,8 +334,8 @@ struct LibraryView: View {
             .alert(pendingSetup?.title ?? "",
                    isPresented: Binding(get: { pendingSetup != nil }, set: { if !$0 { pendingSetup = nil } }),
                    presenting: pendingSetup) { setup in
-                Button("Abbrechen", role: .cancel) {}
-                Button("Übernehmen") {
+                Button("Cancel", role: .cancel) {}
+                Button("Apply") {
                     if let server = setup.server { sync.serverURL = server }
                     if let key = setup.key { sync.key = key }
                     // Erst wenn die Meldung weg ist, sonst erscheinen die Einstellungen nicht
@@ -306,7 +354,7 @@ private struct SetupLink {
     let key: String?
 
     var title: String {
-        server != nil ? "Mit diesem Server synchronisieren?" : "Schlüssel für den Sync ändern?"
+        server != nil ? "Sync with This Server?" : "Change the Sync Key?"
     }
 
     var message: String {
@@ -314,11 +362,11 @@ private struct SetupLink {
         if let server = server {
             // Der Rechnername des Servers (ohne Benutzerteil vor einem @), sonst die ganze Adresse
             let host = URL(string: server)?.host ?? server
-            change = "Ein Link will den Sync auf „\(host)“ umstellen. Deine Notizen gehen dann an diesen Server."
+            change = "A link wants to switch sync to “\(host)”. Your notes will then go to this server."
         } else {
-            change = "Ein Link will den Schlüssel für den Sync ändern."
+            change = "A link wants to change the sync key."
         }
-        return change + " Nur übernehmen, wenn der Link aus deiner eigenen Einrichtung stammt."
+        return change + " Only apply it if the link comes from your own setup."
     }
 }
 
@@ -327,12 +375,26 @@ extension LibraryView {
         emptyFoldersRaw.split(separator: "\n").map(String.init)
     }
 
-    /// Alle Ordner: zuerst „temp“ (immer da), dann die aus den Dokumenten (kommen auch über den Sync) und die noch leeren
+    /// Alle Ordner: zuerst „temp“ (immer da), dann die aus den Dokumenten (kommen auch über den Sync), die noch leeren
+    /// und die Projekt-Ordner, die der Mac meldet, auch ohne Dokument (etwa ein eben angelegtes iCloud-Projekt)
     private var folders: [String] {
         let temp = DocumentStore.tempFolder
-        return [temp] + Set(store.documents.compactMap(\.folder) + emptyFolders)
+        var names = Set(store.documents.compactMap(\.folder) + emptyFolders)
+        let keys = Set(names.map(DocumentStore.folderKey))
+        for name in store.projectFolderNames where !keys.contains(DocumentStore.folderKey(name)) { names.insert(name) }
+        return [temp] + names
             .subtracting([temp])
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Text unter „This Folder Is Empty“
+    private var emptyHint: String {
+        guard let folder = currentFolder else { return "Create a notebook or import a PDF or Markdown file." }
+        if store.isIcloudProject(folder) {
+            let mac = store.projectFolders[DocumentStore.folderKey(folder)] ?? folder
+            return "Tap “New LaTeX Document”, or put .tex files into iCloud Drive › Claude icloud › Notizbuch › \(mac)."
+        }
+        return "Create a notebook here, or move a document here (long press)."
     }
 
     /// Eine Datei aus einer anderen App: PDF oder (nach dem Inhalt) Markdown, in einem neuen Tab, auch wenn gerade ein
@@ -413,12 +475,12 @@ extension LibraryView {
                 folderName = ""
                 moving = doc
                 askingFolderName = true
-            } label: { Label("Neuer Ordner …", systemImage: "folder.badge.plus") }
+            } label: { Label("New Folder …", systemImage: "folder.badge.plus") }
             if doc.folder != nil {
                 Divider()
-                Button { move(doc, to: nil) } label: { Label("Aus dem Ordner nehmen", systemImage: "arrow.up.doc") }
+                Button { move(doc, to: nil) } label: { Label("Remove from Folder", systemImage: "arrow.up.doc") }
             }
-        } label: { Label("In Ordner verschieben", systemImage: "folder") }
+        } label: { Label("Move to Folder", systemImage: "folder") }
     }
 
     private func move(_ doc: NoteDocument, to folder: String?) {
@@ -433,7 +495,7 @@ extension LibraryView {
         return !docs.isEmpty
     }
 
-    private func createFolder(_ raw: String) {
+    private func createFolder(_ raw: String, icloud: Bool = false) {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         defer { moving = nil }
         guard !name.isEmpty else { return }
@@ -441,6 +503,47 @@ extension LibraryView {
             move(doc, to: name)
         } else if !folders.contains(name) {
             emptyFoldersRaw = (emptyFolders + [name]).joined(separator: "\n")
+        }
+        if icloud { requestIcloud(name) }
+    }
+
+    /// Der Mac legt den Ordner in iCloud Drive an und meldet das Projekt; mit dem nächsten Abgleich wird die Karte blau
+    private func requestIcloud(_ name: String) {
+        guard DocumentStore.folderKey(name) != DocumentStore.folderKey(DocumentStore.tempFolder) else {
+            show("“temp” can't be an iCloud project")
+            return
+        }
+        Task { @MainActor in
+            do {
+                try await sync.requestIcloudProject(name)
+                show("The Mac is creating “\(name)” in iCloud Drive › Claude icloud › Notizbuch.")
+            } catch {
+                show("No iCloud project: \(SyncEngine.projectErrorText(error))")
+            }
+        }
+    }
+
+    /// Neue .tex im geöffneten iCloud-Projekt: Der Mac legt sie aus der Vorlage an, setzt sie und schickt das PDF
+    private func createTex(_ raw: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let folder = currentFolder else { return }
+        Task { @MainActor in
+            do {
+                try await sync.requestTex(in: folder, name: name)
+                show("“\(name)” requested. It shows up here once the Mac has typeset it.")
+            } catch {
+                show("Not created: \(SyncEngine.projectErrorText(error))")
+            }
+        }
+    }
+
+    private func show(_ text: String) {
+        noticeTask?.cancel()
+        notice = text
+        noticeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            notice = nil
         }
     }
 
@@ -461,14 +564,14 @@ extension LibraryView {
 
     /// Ein offenes Dokument: sein Titel; mehrere: wie viele
     private var openTabsLabel: String {
-        if tabs.ids.count == 1, let id = tabs.ids.first { return "Zurück zu „\(tabs.title(for: id))“" }
-        return "Zurück zu \(tabs.ids.count) Tabs"
+        if tabs.ids.count == 1, let id = tabs.ids.first { return "Back to “\(tabs.title(for: id))”" }
+        return "Back to \(tabs.ids.count) Tabs"
     }
 
     private var syncLine: String {
         if !sync.status.isEmpty { return "Sync: " + sync.status }
         guard let last = sync.lastSync else { return "Sync …" }
-        return "Abgeglichen " + last.formatted(date: .omitted, time: .shortened)
+        return "Synced " + last.formatted(date: .omitted, time: .shortened)
     }
 }
 
@@ -489,9 +592,9 @@ struct SyncSettingsView: View {
 
     private static let versionNote: String = {
         let info = Bundle.main.infoDictionary ?? [:]
-        guard let commit = info["BNCommit"] as? String, !commit.isEmpty else { return "Direkt aus Xcode gebaut." }
-        let date = (info["BNDate"] as? String).map { "vom \($0) " } ?? ""
-        return "Stand \(date)(\(commit)). Dieselbe Nummer steht im Namen der App-Datei."
+        guard let commit = info["BNCommit"] as? String, !commit.isEmpty else { return "Built directly from Xcode." }
+        let date = (info["BNDate"] as? String).map { "from \($0) " } ?? ""
+        return "Build \(date)(\(commit)). The same number is in the name of the app file."
     }()
 
     var body: some View {
@@ -502,21 +605,21 @@ struct SyncSettingsView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Schlüssel", text: $sync.key)
+                    SecureField("Key", text: $sync.key)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: {
                     Text("Server")
                 } footer: {
-                    Text("Auf iPad und iPhone dieselbe Adresse und denselben Schlüssel eintragen.")
+                    Text("Enter the same address and key on iPad and iPhone.")
                 }
                 Section {
-                    Button(testing ? "Prüfe …" : "Verbindung prüfen") {
+                    Button(testing ? "Checking …" : "Check Connection") {
                         testing = true
                         Task {
                             do {
                                 let n = try await sync.test()
-                                result = "Verbunden, \(n) Dokumente am Server"
+                                result = "Connected, \(n) documents on the server"
                                 await sync.syncLibrary()
                             } catch {
                                 result = error.localizedDescription
@@ -536,7 +639,7 @@ struct SyncSettingsView: View {
             .navigationTitle("Sync")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
     }
@@ -548,6 +651,8 @@ struct FolderCard: View {
     var isTemp = false
     /// Ein Projekt-Ordner (ein Ordner am Mac und ein eigener Claude, claude.ai-Projekt liefert hinein): eigene Farbe
     var isProject = false
+    /// Ein iCloud-Projekt (Ordner in „Claude icloud/Notizbuch“): Wolke statt Ordner
+    var isIcloud = false
 
     /// Projekt-Ordner: ein ruhiges Blau, passend zur Tinte; sonst das Papierbraun
     private var paper: Color {
@@ -561,7 +666,7 @@ struct FolderCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 6).fill(paper)
-                Image(systemName: isTemp ? "clock.arrow.circlepath" : "folder.fill")
+                Image(systemName: isTemp ? "clock.arrow.circlepath" : isIcloud ? "icloud.fill" : "folder.fill")
                     .font(.system(size: 54))
                     .foregroundStyle(ink)
                 if isProject {
@@ -576,8 +681,9 @@ struct FolderCard: View {
             .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
 
             Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
-            Text((isProject ? "Projekt · " : "") + (count == 1 ? "1 Dokument" : "\(count) Dokumente")
-                 + (isTemp ? " · löscht nach 2 Wochen" : ""))
+            Text((isIcloud ? "iCloud project · " : isProject ? "Project · " : "")
+                 + (count == 1 ? "1 document" : "\(count) documents")
+                 + (isTemp ? " · deleted after 2 weeks" : ""))
                 .font(.caption).foregroundStyle(isProject ? ink : .secondary).lineLimit(1)
         }
         .contentShape(Rectangle())

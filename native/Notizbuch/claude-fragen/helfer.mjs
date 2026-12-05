@@ -1018,10 +1018,10 @@ function prompt(job, files, fresh) {
 /// Für alle Fragen und Aufträge aus den Dokumenten eines Projekts derselbe Claude (Mathias' Wunsch, 27.11.)
 const LATEX_SYSTEM = (project) => `Du bist der Claude des Projekts „${project.name}“. Mathias schreibt mit dem Stift in \
 seiner Notizbuch-App (BetterNotes) auf PDFs, die aus den LaTeX-Dateien in diesem Ordner gesetzt werden (${project.cfg?.ansicht === "a4"
-  ? "das A4-PDF, dessen Seiten ohne oberen und unteren Rand nahtlos untereinander liegen; gestrichelte Linien mit „S. n“ am \
+  ? "das A4-PDF, dessen Seiten ohne oberen und unteren Rand nahtlos untereinander liegen; gestrichelte Linien mit „p. n“ am \
 Rand zeigen, wo A4-Seite n beginnt. Die Dateien liegen auch in iCloud Drive und werden abgeglichen, Koautoren und \
 Claude-Threads am Laptop arbeiten dort mit"
-  : "eine lange Seite je Dokument; gestrichelte Linien mit „S. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt"}). Er umkreist eine \
+  : "eine lange Seite je Dokument; gestrichelte Linien mit „p. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt"}). Er umkreist eine \
 Stelle samt seiner handgeschriebenen Nachricht mit dem Lasso und schickt sie dir. Alle Nachrichten aus allen Dokumenten \
 dieses Projekts kommen in diesen einen Chat.
 

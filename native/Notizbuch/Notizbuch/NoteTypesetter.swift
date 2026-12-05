@@ -267,7 +267,7 @@ enum NoteTypesetter {
             ], in: nil, contentWorld: .page)
             struct Box: Decodable { var left: Double; var top: Double; var width: Double; var height: Double }
             guard let json = result as? String, let box = try? JSONDecoder().decode(Box.self, from: Data(json.utf8)),
-                  box.width > 0 else { throw MarkdownTypesetter.Failure.script("unerwartete Antwort der Seite") }
+                  box.width > 0 else { throw MarkdownTypesetter.Failure.script("unexpected answer from the page") }
             let height = max(1, ceil(box.height))
             web.frame.size.height = max(height + ceil(box.top) + 4, 50)
             let config = WKPDFConfiguration()

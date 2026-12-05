@@ -7,7 +7,7 @@
 //
 // Dieses Modul liest das A4-PDF (pdfTeX, XeTeX, LuaTeX: auch mit Objekt- und Querverweis-Strömen), macht aus jeder
 // Seite ein Formular-XObject, das auf den Streifen beschnitten ist, und schreibt ein neues PDF. Links (\ref, \cite,
-// URLs) wandern mit, ebenso die benannten Sprungziele. Dazu kommen die Linien „S. n“ an jeder Naht, die Sprungmarken
+// URLs) wandern mit, ebenso die benannten Sprungziele. Dazu kommen die Linien „p. n“ an jeder Naht, die Sprungmarken
 // nbS<n> (Seitenübersicht der App) und nbTeX (Lasso-Menü CLD …), und oben rechts die graue Zeile „Built …“.
 // Keine Abhängigkeiten außer Node.
 
@@ -539,7 +539,7 @@ const num = (v, fallback = 0) => (typeof v === "number" && Number.isFinite(v) ? 
 /// Baut aus dem A4-PDF das gestapelte. opts:
 ///   crops: je A4-Seite {top, bottom} in bp ab der Oberkante der Seite (fehlt: ganze Seite), oder eine Funktion, die
 ///          sie aus den Höhen der Seiten (bp) berechnet
-///   stand: Text der grauen Zeile oben rechts (oder null), maxHeight (14 400), marks (Linien „S. n“, an)
+///   stand: Text der grauen Zeile oben rechts (oder null), maxHeight (14 400), marks (Linien „p. n“, an)
 /// Ergebnis: {pdf (Buffer), pages: [{width, height}] je hoher Seite, place: je A4-Seite {tall (ab 1), y (bp ab Oberkante
 /// der hohen Seite, wo der Streifen beginnt), top, bottom (der Streifen auf der A4-Seite)}, a4: Zahl der A4-Seiten}
 export function stack(a4bytes, opts = {}) {
@@ -736,7 +736,7 @@ export function stack(a4bytes, opts = {}) {
     }
   });
 
-  // Inhalt der hohen Seiten: Streifen, Linien „S. n“, graue Zeile
+  // Inhalt der hohen Seiten: Streifen, Linien „p. n“, graue Zeile
   const marks = opts.marks !== false;
   talls.forEach((t, k) => {
     const lines = [];
@@ -750,7 +750,7 @@ export function stack(a4bytes, opts = {}) {
       for (const it of t.items) {
         if (it.i === 0) continue;
         const y = t.height - it.y;
-        const label = winAnsi(`S. ${it.i + 1}`).toString("hex");
+        const label = winAnsi(`p. ${it.i + 1}`).toString("hex");
         for (const x of [10, width - 50]) {
           lines.push(`q 0 G 0.9 w [4.5 2.5] 0 d ${fmtNum(x)} ${fmtNum(y + 0.45)} m ${fmtNum(x + 39.5)} ${fmtNum(y + 0.45)} l S Q`);
           lines.push(`BT /NbB 8 Tf 0 g ${fmtNum(x)} ${fmtNum(y + 4)} Td <${label}> Tj ET`);

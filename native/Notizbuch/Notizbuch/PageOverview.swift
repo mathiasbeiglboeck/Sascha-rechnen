@@ -108,7 +108,7 @@ struct PageOverview: View {
                     .onAppear { proxy.scrollTo(current, anchor: .center) }
                 }
                 .background(Color(white: 0.92))
-                .navigationTitle(count == 1 ? "1 Seite" : "\(count) Seiten")
+                .navigationTitle(count == 1 ? "1 Page" : "\(count) Pages")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
                 .safeAreaInset(edge: .bottom) {
@@ -241,10 +241,10 @@ struct PageOverview: View {
 
     @ViewBuilder
     private func pageActions(_ i: Int) -> some View {
-        Button { insert(at: i) } label: { Label("Leere Seite davor", systemImage: "arrow.up.doc") }
-        Button { insert(at: i + 1) } label: { Label("Leere Seite danach", systemImage: "arrow.down.doc") }
+        Button { insert(at: i) } label: { Label("Blank Page Before", systemImage: "arrow.up.doc") }
+        Button { insert(at: i + 1) } label: { Label("Blank Page After", systemImage: "arrow.down.doc") }
         Divider()
-        Button(role: .destructive) { delete([i]) } label: { Label("Seite löschen", systemImage: "trash") }
+        Button(role: .destructive) { delete([i]) } label: { Label("Delete Page", systemImage: "trash") }
     }
 
     /// Neue Momentaufnahme kurz nach der letzten Änderung von außen (nicht bei jedem einzelnen Strich)
@@ -280,7 +280,7 @@ struct PageOverview: View {
             }
             if !sectioned {
                 Button { insert(at: count) } label: { Image(systemName: "plus") }
-                Button(selecting ? "Fertig" : "Auswählen") {
+                Button(selecting ? "Done" : "Select") {
                     selecting.toggle()
                     selected = []
                 }
@@ -290,14 +290,14 @@ struct PageOverview: View {
 
     private var selectionBar: some View {
         HStack(spacing: 22) {
-            Text(selected.isEmpty ? "Seiten antippen" : selected.count == 1 ? "1 Seite" : "\(selected.count) Seiten")
+            Text(selected.isEmpty ? "Tap pages" : selected.count == 1 ? "1 page" : "\(selected.count) pages")
                 .foregroundStyle(.secondary)
             Spacer()
             if selected.count == 1, let i = selected.first {
-                Button { insert(at: i) } label: { Label("Davor", systemImage: "arrow.up.doc") }
-                Button { insert(at: i + 1) } label: { Label("Danach", systemImage: "arrow.down.doc") }
+                Button { insert(at: i) } label: { Label("Before", systemImage: "arrow.up.doc") }
+                Button { insert(at: i + 1) } label: { Label("After", systemImage: "arrow.down.doc") }
             }
-            Button(role: .destructive) { delete(selected) } label: { Label("Löschen", systemImage: "trash") }
+            Button(role: .destructive) { delete(selected) } label: { Label("Delete", systemImage: "trash") }
                 .disabled(selected.isEmpty)
         }
         .padding(.horizontal, 20)
@@ -316,7 +316,7 @@ struct PageOverview: View {
             finished(error) { after in
                 // Gezählt wird, was wirklich wegfiel (die leere Seite am Ende bleibt immer)
                 let n = before - after
-                return n == 1 ? "Seite gelöscht" : "\(max(n, 0)) Seiten gelöscht"
+                return n == 1 ? "Page deleted" : "\(max(n, 0)) pages deleted"
             }
         }
     }
@@ -327,7 +327,7 @@ struct PageOverview: View {
         refreshTask?.cancel()
         let number = min(max(index, 0), count) + 1
         controller.insertBlankPage(at: index) { error in
-            finished(error) { _ in "Leere Seite \(number) eingefügt" }
+            finished(error) { _ in "Blank page \(number) inserted" }
         }
     }
 
@@ -336,7 +336,7 @@ struct PageOverview: View {
         busy = true
         refreshTask?.cancel()
         controller.undoPageChange { error in
-            finished(error) { _ in "Rückgängig gemacht" }
+            finished(error) { _ in "Undone" }
         }
     }
 

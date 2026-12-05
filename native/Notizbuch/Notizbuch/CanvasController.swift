@@ -893,10 +893,10 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
 
     func startLiveSharing() {
         guard sync.isConfigured else {
-            onFlash("Erst den Server einrichten (Zahnrad in der Übersicht)")
+            onFlash("Set up the server first (gear icon in the library)")
             return
         }
-        onFlash("Link wird erstellt …")
+        onFlash("Creating link …")
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -906,13 +906,13 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
                 self.connectLive()
                 self.syncCycle()
                 UIPasteboard.general.url = url
-                self.onFlash("Link kopiert")
+                self.onFlash("Link copied")
                 let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
                 sheet.popoverPresentationController?.sourceView = self.view
                 sheet.popoverPresentationController?.sourceRect = CGRect(x: self.view.bounds.midX, y: 60, width: 1, height: 1)
                 self.presentOnTop(sheet)
             } catch {
-                self.onFlash("Teilen fehlgeschlagen: \(error.localizedDescription)")
+                self.onFlash("Sharing failed: \(error.localizedDescription)")
             }
         }
     }
@@ -924,9 +924,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
                 try await self.sync.stopSharing(self.doc.id)
                 self.shared = false
                 self.onGuests(nil)
-                self.onFlash("Teilen beendet, der Link gilt nicht mehr")
+                self.onFlash("Sharing stopped, the link no longer works")
             } catch {
-                self.onFlash("Beenden fehlgeschlagen: \(error.localizedDescription)")
+                self.onFlash("Stopping failed: \(error.localizedDescription)")
             }
         }
     }
@@ -1638,7 +1638,7 @@ extension CanvasController {
             short.append(ch)
         }
         short = short.trimmingCharacters(in: edges)
-        return short.isEmpty ? "Notizen" : short
+        return short.isEmpty ? "Notes" : short
     }
 
     /// Über dem zeigen, was gerade offen ist (etwa der Karte mit der Antwort am iPhone): Sonst zeigt UIKit nichts
@@ -1674,7 +1674,7 @@ extension CanvasController {
         // Großes PDF: Hinweis, bis es fertig ist (nur diesen räumt das Ende wieder weg, keinen fremden)
         let showsProgress: Bool
         if case .documentPDF = kind, pages > 10 { showsProgress = true } else { showsProgress = false }
-        if showsProgress { onFlashTimed("PDF mit \(pages) Seiten wird erstellt …", 30) }
+        if showsProgress { onFlashTimed("Creating a PDF with \(pages) pages …", 30) }
         // Hinweise auch, wenn diese Leinwand inzwischen zu ist (Tab gewechselt): Sie erscheinen dann im sichtbaren Tab
         let flash = onFlashTimed
         Task { [weak self] in
@@ -1686,7 +1686,7 @@ extension CanvasController {
                     let tmp = FileManager.default.temporaryDirectory
                     switch kind {
                     case .pagePDF:
-                        let url = tmp.appendingPathComponent("\(title) – Seite \(i + 1).pdf")
+                        let url = tmp.appendingPathComponent("\(title) – Page \(i + 1).pdf")
                         try export.writePDF(pages: [i], to: url, inkScale: 4)
                         return url
                     case .documentPDF:
@@ -1694,7 +1694,7 @@ extension CanvasController {
                         try export.writePDF(pages: Array(export.frames.indices), to: url, inkScale: 3)
                         return url
                     default:
-                        let url = tmp.appendingPathComponent("\(title) – Seite \(i + 1).png")
+                        let url = tmp.appendingPathComponent("\(title) – Page \(i + 1).png")
                         try export.pngData(page: i).write(to: url, options: .atomic)
                         return url
                     }
@@ -1706,7 +1706,7 @@ extension CanvasController {
                 sheet.popoverPresentationController?.sourceRect = sourceRect
                 self.presentOnTop(sheet)
             } catch {
-                flash("Export fehlgeschlagen: \(error.localizedDescription)", 3)
+                flash("Export failed: \(error.localizedDescription)", 3)
             }
         }
     }
@@ -1717,16 +1717,16 @@ extension CanvasController {
     /// Ganzes Dokument (Hintergrund und Notizen) als ein PDF an Claude oder ChatGPT
     private func sendDocument(to recipient: String) {
         guard sync.isConfigured else {
-            onFlashTimed("Erst den Server einrichten (Zahnrad in der Übersicht)", 2.5)
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
             return
         }
         let count = min(layout.frames.count, Self.maxPagesToAI)
         let cut = layout.frames.count > count
         let title = Self.fileName(currentTitle)
-        let name = cut ? "\(title) – Seiten 1-\(count).pdf" : "\(title).pdf"
+        let name = cut ? "\(title) – Pages 1-\(count).pdf" : "\(title).pdf"
         let who = recipient == "claude" ? "Claude" : "ChatGPT"
         let snap = exporter, notes = settledNotes(pages: 0...max(count - 1, 0))
-        onFlashTimed("Wird gesendet …", 60)
+        onFlashTimed("Sending …", 60)
         let sync = self.sync
         // Das Ergebnis auch melden, wenn diese Leinwand inzwischen zu ist (Tab gewechselt)
         let flash = onFlashTimed
@@ -1742,9 +1742,9 @@ extension CanvasController {
                     return try Data(contentsOf: url)
                 }
                 try await sync.sendToOutbox(to: recipient, name: name, data: pdf, type: "application/pdf")
-                flash(cut ? "Seiten 1–\(count) liegen bereit für \(who)" : "Ganzes Dokument liegt bereit für \(who)", 2.5)
+                flash(cut ? "Pages 1–\(count) are ready for \(who)" : "The whole document is ready for \(who)", 2.5)
             } catch {
-                flash("Senden fehlgeschlagen: \(error.localizedDescription)", 3)
+                flash("Sending failed: \(error.localizedDescription)", 3)
             }
         }
     }
@@ -1752,12 +1752,12 @@ extension CanvasController {
     /// Legt die Seite als PDF und als Bild in den Ausgang des Briefkastens, wo Claude oder Codex sie abholen
     private func sendPage(_ i: Int, to recipient: String) {
         guard sync.isConfigured else {
-            onFlashTimed("Erst den Server einrichten (Zahnrad in der Übersicht)", 2.5)
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
             return
         }
-        let base = "\(Self.fileName(currentTitle)) – Seite \(i + 1)"
+        let base = "\(Self.fileName(currentTitle)) – Page \(i + 1)"
         let snap = exporter, notes = settledNotes(pages: i...i)
-        onFlashTimed("Wird gesendet …", 30)
+        onFlashTimed("Sending …", 30)
         let sync = self.sync
         // Das Ergebnis auch melden, wenn diese Leinwand inzwischen zu ist (Tab gewechselt)
         let flash = onFlashTimed
@@ -1774,9 +1774,9 @@ extension CanvasController {
                 }
                 try await sync.sendToOutbox(to: recipient, name: base + ".pdf", data: pdf, type: "application/pdf")
                 try await sync.sendToOutbox(to: recipient, name: base + ".png", data: png, type: "image/png")
-                flash("Seite \(i + 1) liegt bereit für \(recipient == "claude" ? "Claude" : "ChatGPT")", 2.5)
+                flash("Page \(i + 1) is ready for \(recipient == "claude" ? "Claude" : "ChatGPT")", 2.5)
             } catch {
-                flash("Senden fehlgeschlagen: \(error.localizedDescription)", 3)
+                flash("Sending failed: \(error.localizedDescription)", 3)
             }
         }
     }
@@ -1860,14 +1860,14 @@ extension CanvasController {
     /// Löscht Seiten samt ihren Notizen; die Seiten darunter rücken nach
     func deletePages(_ pages: Set<Int>, done: @escaping (String?) -> Void) {
         // Schon verlassen (etwa die Uhrzeit getippt, während ein Menü noch zuging): nichts mehr an der Datei ändern
-        guard !left else { done("Das Dokument ist schon geschlossen"); return }
-        guard !restructuring else { done("Einen Moment, die letzte Änderung läuft noch"); return }
+        guard !left else { done("The document is already closed"); return }
+        guard !restructuring else { done("One moment, the last change is still in progress"); return }
         var gone = pages.filter { layout.frames.indices.contains($0) }
         guard !gone.isEmpty else { done(nil); return }
         let count = layout.frames.count
         if pdf != nil {
             if gone.count >= count {
-                done("Mindestens eine Seite muss bleiben")
+                done("At least one page must remain")
                 return
             }
         } else {
@@ -1876,7 +1876,7 @@ extension CanvasController {
             let tail = (lastInk + 1)..<count
             if !tail.isEmpty, tail.allSatisfy({ gone.contains($0) }), let keep = tail.last { gone.remove(keep) }
             guard !gone.isEmpty else {
-                done("Die leere Seite am Ende bleibt immer da")
+                done("The blank page at the end always stays")
                 return
             }
         }
@@ -1908,8 +1908,8 @@ extension CanvasController {
 
     /// Fügt eine leere karierte Seite ein, sodass sie Seite `index` wird
     func insertBlankPage(at index: Int, done: @escaping (String?) -> Void) {
-        guard !left else { done("Das Dokument ist schon geschlossen"); return }
-        guard !restructuring else { done("Einen Moment, die letzte Änderung läuft noch"); return }
+        guard !left else { done("The document is already closed"); return }
+        guard !restructuring else { done("One moment, the last change is still in progress"); return }
         let j = min(max(index, 0), layout.frames.count)
         let mapping: (Int) -> Int? = { i in i >= j ? i + 1 : i }
         let inverse: (Int) -> Int? = { n in n < j ? n : (n == j ? nil : n - 1) }
@@ -1923,7 +1923,7 @@ extension CanvasController {
                 width = abs(neighbor.rotation) % 180 == 90 ? box.height : box.width
             }
             guard let page = PDFDocument(data: CanvasController.gridPagePDF(width: width))?.page(at: 0) else {
-                throw PageEditError(errorDescription: "Leere Seite konnte nicht erstellt werden")
+                throw PageEditError(errorDescription: "Could not create a blank page")
             }
             doc.insert(page, at: j)
         } }
@@ -1960,7 +1960,7 @@ extension CanvasController {
 
     /// Macht die letzte Seitenänderung rückgängig
     func undoPageChange(done: @escaping (String?) -> Void) {
-        guard !left else { done("Das Dokument ist schon geschlossen"); return }
+        guard !left else { done("The document is already closed"); return }
         guard let undo = pageUndo, !restructuring else { done(nil); return }
         pageUndo = nil
         restructuring = true
@@ -1977,7 +1977,7 @@ extension CanvasController {
                 self.pageUndo = undo
                 self.restructuring = false
                 self.syncCycle()
-                done("Auf der eingefügten Seite steht inzwischen etwas. Zum Entfernen die Seite löschen.")
+                done("The inserted page has content now. Delete the page to remove it.")
                 return
             }
             if let backup = undo.pdfBackup {
@@ -1989,7 +1989,7 @@ extension CanvasController {
                     self.pageUndo = undo
                     self.restructuring = false
                     self.syncCycle()
-                    done("Rückgängig fehlgeschlagen: \(error.localizedDescription)")
+                    done("Undo failed: \(error.localizedDescription)")
                     return
                 }
                 guard let restored = CGPDFDocument(url as CFURL) else {
@@ -1997,7 +1997,7 @@ extension CanvasController {
                     self.sync.asks.dropHidden(self.doc.id, undo.hiddenAsks, place: self.notePlacer())
                     self.restructuring = false
                     self.syncCycle()
-                    done("Rückgängig fehlgeschlagen: PDF lässt sich nicht öffnen")
+                    done("Undo failed: the PDF can't be opened")
                     return
                 }
                 self.pdf = restored
@@ -2097,13 +2097,13 @@ extension CanvasController {
                         let saved = (try? fm.copyItem(at: url, to: copy)) != nil ? copy : nil
                         do {
                             guard let doc = PDFDocument(url: url) else {
-                                throw PageEditError(errorDescription: "PDF lässt sich nicht öffnen")
+                                throw PageEditError(errorDescription: "The PDF can't be opened")
                             }
                             try pdfEdit(doc)
                             let tmp = url.deletingLastPathComponent().appendingPathComponent("source-new.pdf")
                             try? fm.removeItem(at: tmp)
                             guard doc.write(to: tmp) else {
-                                throw PageEditError(errorDescription: "PDF lässt sich nicht speichern")
+                                throw PageEditError(errorDescription: "The PDF can't be saved")
                             }
                             _ = try fm.replaceItemAt(url, withItemAt: tmp)
                         } catch {
@@ -2113,14 +2113,14 @@ extension CanvasController {
                         return saved
                     }
                     guard let p = CGPDFDocument(url as CFURL) else {
-                        throw PageEditError(errorDescription: "Geändertes PDF lässt sich nicht öffnen")
+                        throw PageEditError(errorDescription: "The changed PDF can't be opened")
                     }
                     newPDF = p
                 } catch {
                     if let backup { try? FileManager.default.removeItem(at: backup) }
                     self.restructuring = false
                     self.syncCycle()
-                    done("Seiten ändern fehlgeschlagen: \(error.localizedDescription)")
+                    done("Changing pages failed: \(error.localizedDescription)")
                     return
                 }
             }
@@ -2524,16 +2524,16 @@ extension CanvasController: UIGestureRecognizerDelegate {
     private func askEntries() -> [(effort: String, mode: String?, title: String, short: String, symbol: String, on: Bool)] {
         let latex = isLaTeXDocument
         return [
-            ("quick", nil, "Claude fragen", "C?", "questionmark.bubble", true),
-            ("thorough", nil, "Claude gründlich fragen", "C?+", "text.bubble", true),
-            ("quick", "write", "Claude schreiben lassen", "CS", "pencil.line", !latex),
-            ("thorough", "write", "Claude gründlich schreiben lassen", "CS+", "square.and.pencil", !latex),
-            ("quick", "write", "LaTeX direkt ändern lassen", "CLD", "doc.text", latex),
-            ("thorough", "write", "LaTeX gründlich direkt ändern lassen", "CLD+", "doc.text.magnifyingglass", latex),
-            ("quick", "suggest", "LaTeX-Vorschlag schreiben lassen", "CLC", "text.badge.plus", latex),
-            ("thorough", "suggest", "LaTeX-Vorschlag gründlich schreiben lassen", "CLC+", "doc.richtext", latex),
-            ("quick", "approve", "LaTeX-Vorschlag übernehmen", "CLA", "checkmark.seal", latex),
-            ("quick", "discard", "LaTeX-Vorschlag verwerfen", "CLX", "xmark.seal", latex),
+            ("quick", nil, "Ask Claude", "C?", "questionmark.bubble", true),
+            ("thorough", nil, "Ask Claude Thoroughly", "C?+", "text.bubble", true),
+            ("quick", "write", "Let Claude Write", "CS", "pencil.line", !latex),
+            ("thorough", "write", "Let Claude Write Thoroughly", "CS+", "square.and.pencil", !latex),
+            ("quick", "write", "Edit LaTeX Directly", "CLD", "doc.text", latex),
+            ("thorough", "write", "Edit LaTeX Directly, Thoroughly", "CLD+", "doc.text.magnifyingglass", latex),
+            ("quick", "suggest", "Write LaTeX Suggestion", "CLC", "text.badge.plus", latex),
+            ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "CLC+", "doc.richtext", latex),
+            ("quick", "approve", "Accept LaTeX Suggestion", "CLA", "checkmark.seal", latex),
+            ("quick", "discard", "Discard LaTeX Suggestion", "CLX", "xmark.seal", latex),
         ]
     }
 
@@ -2683,7 +2683,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
     private func askClaude(effort: String, mode: String? = nil, from menu: SelectionMenuContext) {
         guard k > 0, !viewOnly else { return }
         guard sync.isConfigured else {
-            onFlashTimed("Erst den Server einrichten (Zahnrad in der Übersicht)", 2.5)
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
             return
         }
         // Der zuletzt gezogene Weg gehört zu dieser Auswahl: Die Tinte darunter ist unverändert (nichts verschoben,
@@ -2696,7 +2696,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
         guard let lasso = lassoPath, inkPrint(near: lasso.bounds) == lasso.inkPrint,
               source.map({ lasso.bounds.insetBy(dx: -120, dy: -120).contains($0) }) ?? true
         else {
-            onFlashTimed("Bitte die Frage noch einmal mit dem Lasso umkreisen", 2.5)
+            onFlashTimed("Please circle the question with the lasso again", 2.5)
             return
         }
         // Striche, die mindestens zur Hälfte im Lasso liegen (sonst die, deren Mitte darin liegt)
@@ -2710,7 +2710,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
             picked = near.filter { LassoGeometry.contains(polygon, CGPoint(x: $0.renderBounds.midX, y: $0.renderBounds.midY)) }
         }
         guard !picked.isEmpty else {
-            onFlashTimed("Im Lasso ist keine Schrift", 2)
+            onFlashTimed("There is no writing in the lasso", 2)
             return
         }
         let ink = PKDrawing(strokes: picked).transformed(using: toPage)
@@ -2767,11 +2767,11 @@ extension CanvasController: UIGestureRecognizerDelegate {
                 }
                 // Die Markierung gleich; hinauf geht die Frage, sobald die Seiten um sie fertig sind
                 asks.add(id, ask, preparing: true)
-                let what = mode == "write" ? "Auftrag" : mode == "suggest" ? "Bitte um Vorschlag"
-                    : mode == "approve" ? "Übernahme" : mode == "discard" ? "Verwerfen" : "Frage"
-                flash(effort == "thorough" ? "\(what) an Claude geschickt (gründlich)" : "\(what) an Claude geschickt", 2)
+                let what = mode == "write" ? "Request" : mode == "suggest" ? "Suggestion request"
+                    : mode == "approve" ? "Accept" : mode == "discard" ? "Discard" : "Question"
+                flash(effort == "thorough" ? "\(what) sent to Claude (thorough)" : "\(what) sent to Claude", 2)
             } catch {
-                flash("Frage konnte nicht vorbereitet werden: \(error.localizedDescription)", 3)
+                flash("Could not prepare the question: \(error.localizedDescription)", 3)
                 return
             }
             e.notes = await spanNotes()
@@ -2840,8 +2840,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
                 // „Rückgängig“ nur, wenn es das Verschieben träfe: nicht schon vergeblich versucht, seither kein
                 // Werkzeug, und es gibt noch Rückgängig (fremde Striche räumen es ab, applyPending)
                 let back = undone == nil && toolUses == pending.toolUses && canvas.undoManager?.canUndo == true
-                    ? "Rückgängig" : "zurückschieben"
-                onFlashTimed("∞ hat die Auswahl verschoben – \(back), dann die Auswahl aufheben", 3)
+                    ? "undo" : "move it back"
+                onFlashTimed("∞ moved the selection – \(back), then deselect", 3)
                 return
             }
         }
@@ -2942,13 +2942,13 @@ extension CanvasController: UIGestureRecognizerDelegate {
     private func askMeaning(_ match: InfinityMatch) {
         guard k > 0, !layout.frames.isEmpty else { return }
         guard sync.isConfigured else {
-            onFlashTimed("Erst den Server einrichten (Zahnrad in der Übersicht)", 2.5)
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
             return
         }
         let page = layout.page(at: match.bounds.midY)
         let frame = layout.frames[page]
         guard let spot = InfinityGesture.spot(match.bounds, frame: frame) else {
-            onFlashTimed("Das ∞ liegt nicht auf einer Seite", 2)
+            onFlashTimed("The ∞ is not on a page", 2)
             return
         }
         let toCanvas = CGAffineTransform(scaleX: k, y: k)
@@ -2956,7 +2956,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
         let spotArea = spot.offsetBy(dx: frame.minX, dy: frame.minY).applying(toCanvas)
         // Im Notizbuch muss unter dem ∞ etwas geschrieben sein; im PDF steht dort meist Gedrucktes
         guard pdf != nil || strokes.contains(where: { $0.renderBounds.intersects(spotArea) }) else {
-            onFlashTimed("Unter dem ∞ steht nichts", 2)
+            onFlashTimed("There is nothing under the ∞", 2)
             return
         }
         let context = InfinityGesture.context(around: spot, pageSize: frame.size)
@@ -2995,9 +2995,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
                     try pageImage.write(to: folder.appendingPathComponent("page.jpg"), options: .atomic)
                 }
                 asks.add(id, ask, preparing: true)
-                flash("∞ – Claude erklärt die Stelle", 2)
+                flash("∞ – Claude explains this spot", 2)
             } catch {
-                flash("Frage konnte nicht vorbereitet werden: \(error.localizedDescription)", 3)
+                flash("Could not prepare the question: \(error.localizedDescription)", 3)
                 return
             }
             e.notes = await spanNotes()
@@ -3035,7 +3035,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
         // Neue Antwort, während das Dokument offen ist. Gesammelt, nicht ersetzt: Eine Markierung, die mit ihrer Seite
         // kurz verschwand (Seite gelöscht, dann Rückgängig), meldet sich danach nicht als neue Antwort
         let answered = Set(list.filter { $0.isAnswered && $0.isVisible }.map(\.id))
-        if let known = knownAnswered, !answered.subtracting(known).isEmpty { onFlash("Claude hat geantwortet") }
+        if let known = knownAnswered, !answered.subtracting(known).isEmpty { onFlash("Claude answered") }
         knownAnswered = (knownAnswered ?? []).union(answered)
         // Die Seite für die Antworten schon laden, damit die erste Karte gleich etwas zeigt
         if !list.isEmpty, !Self.answerPageWarm {
