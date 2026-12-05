@@ -27,7 +27,11 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     let canvas = InkCanvasView()
     private let pagesView = UIView()
     private(set) var pdf: CGPDFDocument? {
-        didSet { if pdf !== oldValue { linksChanged() } }
+        didSet {
+            guard pdf !== oldValue else { return }
+            linksChanged()
+            findPDFChanged()
+        }
     }
     /// Ob `pdf` vom Helfer aus LaTeX gesetzt ist (einmal je PDF nachgesehen)
     private var latexCheck: (pdf: CGPDFDocument, isLaTeX: Bool)?
@@ -98,6 +102,10 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private let askOverlay = AskOverlay()
     /// Was Claude bei „Claude schreiben lassen“ ins Dokument geschrieben hat: über den Seiten, unter der Tinte
     private let notesOverlay = NotesOverlay()
+    /// Suche im gedruckten Text des PDFs (Lupe in der Leiste): Stand und Treffer, über den Seiten unter der Tinte
+    let finder = PDFFinder()
+    /// Stand der Suche fürs Feld unter der Leiste („3 of 12“ …)
+    var onFindStatus: (FindStatus) -> Void = { _ in }
     private let askTap = MarkTapGesture()
     private var askWatch: AnyCancellable?
     private weak var answerCard: AnswerCardController?
@@ -210,6 +218,11 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // Notizen von Claude: gleich über den Seiten, unter der Tinte, wie die Seiten mitskaliert
         notesOverlay.layer.anchorPoint = .zero
         canvas.insertSubview(notesOverlay, aboveSubview: pagesView)
+        // Treffer der Suche: gleich über den Seiten, unter den Notizen und der Tinte
+        canvas.insertSubview(finder.overlay, aboveSubview: pagesView)
+        finder.anchor = { [weak self] in self?.findAnchor() ?? (0, 0) }
+        finder.onReveal = { [weak self] in self?.revealFind($0) }
+        finder.onStatus = { [weak self] in self?.onFindStatus($0) }
 
         // Eigener Radierer: kleiner Kreis, löscht jeden Strich, den der Kreis berührt
         eraserGesture.addTarget(self, action: #selector(handleErase(_:)))
@@ -444,6 +457,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         detach()
         // Die Seitenübersicht gehört jetzt zum nächsten Tab (ihr Rückruf hielte sonst diese Leinwand fest)
         onPagesChanged = nil
+        // Gelesener Text und Treffer gehören zu diesem Dokument
+        finder.close()
     }
 
     /// Ist ein Strich unterwegs oder eben abgesetzt (PencilKit übernimmt ihn erst kurz danach in die Zeichnung)?
@@ -867,6 +882,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         sendView()
+        if finder.isOpen { finder.overlay.visibleChanged(visiblePageRect()) }
     }
 
     // Die Liste einer Lasso-Auswahl steht fest im Fenster; scrollt oder zoomt die Seite, passt sie nicht mehr zur
@@ -1120,7 +1136,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // Bei jedem Aufruf nachsehen: PencilKit könnte eine Geste neu anlegen oder wieder einschalten
         let onCanvas = (canvas.gestureRecognizers ?? []).filter { $0 !== appHover && Self.watchesPencil($0) }
         let pencilKitViews = canvas.subviews.filter {
-            $0 !== pagesView && $0 !== pointerOverlay && $0 !== askOverlay && $0 !== notesOverlay
+            $0 !== pagesView && $0 !== pointerOverlay && $0 !== askOverlay && $0 !== notesOverlay && $0 !== finder.overlay
         }
         for g in onCanvas + pencilKitViews.flatMap({ Self.pencilWatchers(in: $0) })
         where g.isEnabled && !pausedPencilKitHover.contains(where: { $0 === g }) {
@@ -1440,6 +1456,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         updatePixelScale()
         updateContentSize()
         reloadAskMarks()
+        finder.layoutChanged(layout.frames)
     }
 
     /// Alle Seiten neu anlegen, wenn sich Reihenfolge oder Inhalt der Seiten geändert hat
@@ -1467,8 +1484,14 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         notesOverlay.bounds = pagesView.bounds
         notesOverlay.layer.position = .zero
         notesOverlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.transform = .identity
+        finder.overlay.bounds = pagesView.bounds
+        finder.overlay.layer.position = .zero
+        finder.overlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.scale = s
         askOverlay.layout(scale: s)
         canvas.contentSize = CGSize(width: PageLayout.width * s, height: layout.totalHeight * s)
+        if finder.isOpen { finder.overlay.visibleChanged(visiblePageRect()) }
     }
 
     /// Unterkante der Tinte in Seitenpunkten (nil = keine Tinte)
@@ -1511,6 +1534,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         pagesView.transform = CGAffineTransform(scaleX: s, y: s)
         pointerOverlay.transform = CGAffineTransform(scaleX: s, y: s)
         notesOverlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.scale = s
+        if finder.isOpen { finder.overlay.visibleChanged(visiblePageRect()) }
         askOverlay.layout(scale: s)
     }
 
@@ -3162,6 +3188,112 @@ extension CanvasController: UIPopoverPresentationControllerDelegate {
         if closing { NSLog("Asks-Debug: Antippen neben der Karte, während sie zugeht: nichts") }
         #endif
         return !closing
+    }
+}
+
+// MARK: Suchen im gedruckten Text eines PDFs (Wunsch 5.12.): Lupe in der Leiste, Treffer unter der Tinte (PDFFind.swift)
+
+extension CanvasController {
+    /// Unter Leiste und Suchfeld: So weit reicht das Suchfeld (samt Abstand) in die Leinwand hinein
+    static let findBarSpace: CGFloat = 52
+
+    /// Die Suche geht auf: Text im Hintergrund lesen, mit `text` gleich suchen
+    func openFind(text: String) {
+        guard doc.kind == .pdf, let pdf, k > 0 else { return }
+        finder.open(url: store.pdfURL(doc.id), pageCount: pdf.numberOfPages, frames: layout.frames, text: text)
+        finder.overlay.visibleChanged(visiblePageRect())
+    }
+
+    func closeFind() { finder.close() }
+
+    func findTextChanged(_ text: String, immediately: Bool = false) { finder.setText(text, immediately: immediately) }
+
+    /// Zum nächsten (1) oder vorigen (-1) Treffer
+    func stepFind(_ dir: Int) { finder.step(dir) }
+
+    /// Enter im Suchfeld: den aktuellen Treffer zeigen (eine noch wartende Eingabe gilt sofort)
+    func submitFind() { finder.submit() }
+
+    /// Neues PDF: Text neu lesen (ist die Suche offen)
+    fileprivate func findPDFChanged() {
+        guard finder.isOpen else { return }
+        guard let pdf else {
+            finder.close()
+            return
+        }
+        finder.documentChanged(url: store.pdfURL(doc.id), pageCount: pdf.numberOfPages, frames: layout.frames)
+    }
+
+    /// Sichtbarer Bereich der Leinwand in Seitenpunkten (alle Seiten untereinander)
+    func visiblePageRect() -> CGRect {
+        let s = k * canvas.zoomScale
+        guard s > 0 else { return .null }
+        return CGRect(x: canvas.contentOffset.x / s, y: canvas.contentOffset.y / s,
+                      width: canvas.bounds.width / s, height: canvas.bounds.height / s)
+    }
+
+    /// Oben im freien Bereich (unter Leiste und Suchfeld): Seite und Höhe auf ihr. Dort beginnt die Suche
+    fileprivate func findAnchor() -> (page: Int, y: CGFloat) {
+        let s = k * canvas.zoomScale
+        guard s > 0, !layout.frames.isEmpty else { return (0, 0) }
+        let y = (canvas.contentOffset.y + canvas.contentInset.top + (finder.isOpen ? Self.findBarSpace : 0)) / s
+        let page = layout.page(at: y)
+        return (page, y - layout.frames[page].minY)
+    }
+
+    /// Frei sichtbarer Bereich in der Ansicht: unter Leiste und Suchfeld, über der Tastatur bzw. dem unteren Rand
+    private func findFreeBand() -> (top: CGFloat, bottom: CGFloat) {
+        let top = canvas.contentInset.top + Self.findBarSpace
+        var bottom = canvas.bounds.height - canvas.contentInset.bottom
+        if let keyboard = finder.keyboardFrame, let space = view.window?.windowScene?.screen.coordinateSpace {
+            let r = view.convert(keyboard, from: space)
+            if r.height > 0, r.minY < view.bounds.maxY, r.maxY > view.bounds.minY { bottom = min(bottom, r.minY) }
+        }
+        return (top, max(bottom, top + 40))
+    }
+
+    /// Den aktuellen Treffer zeigen (`r` in Seitenpunkten): Liegt er nicht gut sichtbar im freien Bereich, rückt er auf
+    /// ein Drittel von dessen Höhe; quer nur, wenn er seitlich hinausragt (hineingezoomt). Weite Sprünge ohne
+    /// Animation (sonst zeichnete sie alle Seiten dazwischen), danach die Tinte neu wie nach einem Seitensprung
+    fileprivate func revealFind(_ r: CGRect) {
+        guard k > 0 else { return }
+        let s = k * canvas.zoomScale
+        let band = findFreeBand()
+        let offset0 = canvas.contentOffset
+        var offset = offset0
+        let y0 = r.minY * s - offset0.y, y1 = r.maxY * s - offset0.y
+        if y0 < band.top + 4 || y1 > band.bottom - 8 {
+            offset.y = r.minY * s - (band.top + (band.bottom - band.top) * 0.3)
+        }
+        let x0 = r.minX * s - offset0.x, x1 = r.maxX * s - offset0.x
+        if x0 < 8 || x1 > canvas.bounds.width - 8 { offset.x = r.midX * s - canvas.bounds.width / 2 }
+        let maxX = max(canvas.contentSize.width - canvas.bounds.width, 0)
+        let maxY = max(canvas.contentSize.height + canvas.contentInset.bottom - canvas.bounds.height, -canvas.contentInset.top)
+        offset.x = min(max(offset.x, 0), maxX)
+        offset.y = min(max(offset.y, -canvas.contentInset.top), maxY)
+        guard abs(offset.x - offset0.x) > 0.5 || abs(offset.y - offset0.y) > 0.5 else { return }
+        let far = abs(offset.y - offset0.y) > canvas.bounds.height * 2
+        canvas.setContentOffset(offset, animated: !far)
+        if far {
+            sendView(force: true)
+            redrawInkSoon()
+        }
+    }
+
+    /// Für Tests im Simulator: Stand der Suche, Lage der Ansicht und der aktuelle Treffer im Fenster (Punkte);
+    /// `page`: dazu alle Treffer dieser Seite (Seitenpunkte auf ihr)
+    func debugFindState(hitsOf page: Int? = nil) -> String {
+        var text = finder.debugState()
+        let s = k * canvas.zoomScale
+        text += String(format: ", Zoom %.2f, oben y %.0f", canvas.zoomScale, (canvas.contentOffset.y + canvas.contentInset.top) / max(s, 0.001))
+        if let r = finder.currentBounds {
+            let w = canvas.convert(CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s), to: nil)
+            text += String(format: ", im Fenster x %.1f…%.1f y %.1f…%.1f", w.minX, w.maxX, w.minY, w.maxY)
+        }
+        let band = findFreeBand()
+        text += String(format: ", frei %.0f…%.0f", band.top, band.bottom)
+        if let page { text += ", Seite \(page): " + finder.debugHits(page: page) }
+        return text
     }
 }
 
