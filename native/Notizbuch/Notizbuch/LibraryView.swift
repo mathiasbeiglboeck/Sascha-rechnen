@@ -654,18 +654,18 @@ struct FolderCard: View {
     /// Ein iCloud-Projekt (Ordner in „Claude icloud/Notizbuch“): Wolke statt Ordner
     var isIcloud = false
 
-    /// Projekt-Ordner: ein ruhiges Blau, passend zur Tinte; sonst das Papierbraun
-    private var paper: Color {
-        isProject ? Color(red: 0.84, green: 0.89, blue: 0.96) : Color(red: 0.89, green: 0.87, blue: 0.80)
-    }
+    /// Die Farbe des Ordners, aus der Palette der Leiste (Wunsch 6.12.): iCloud-Projekte grün (eigene Farbe für die neue
+    /// Ordnerart), Projekt-Ordner am Mac blau, alle anderen (auch temp) grau
     private var ink: Color {
-        isProject ? Color(red: 0.13, green: 0.36, blue: 0.66) : Color(red: 0.55, green: 0.52, blue: 0.44)
+        isIcloud ? .paletteGreen : isProject ? .paletteBlue : .paletteGray
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6).fill(paper)
+                // Das Papier: die Farbe des Ordners, ganz hell auf Weiß
+                RoundedRectangle(cornerRadius: 6).fill(.white)
+                RoundedRectangle(cornerRadius: 6).fill(ink.opacity(isProject || isIcloud ? 0.16 : 0.28))
                 Image(systemName: isTemp ? "clock.arrow.circlepath" : isIcloud ? "icloud.fill" : "folder.fill")
                     .font(.system(size: 54))
                     .foregroundStyle(ink)
@@ -684,7 +684,7 @@ struct FolderCard: View {
             Text((isIcloud ? "iCloud project · " : isProject ? "Project · " : "")
                  + (count == 1 ? "1 document" : "\(count) documents")
                  + (isTemp ? " · kept 2 weeks" : ""))
-                .font(.caption).foregroundStyle(isProject ? ink : .secondary).lineLimit(1)
+                .font(.caption).foregroundStyle(isProject || isIcloud ? ink : .secondary).lineLimit(1)
         }
         .contentShape(Rectangle())
     }

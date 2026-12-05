@@ -148,6 +148,13 @@ export function parseSynctex(text) {
       }
       continue;
     }
+    // Dateien, die erst nach der ersten Seite aufgemacht werden (\input mitten im Dokument), meldet SyncTeX hier, mitten im
+    // Inhalt: Ohne sie fehlte jeder Zeile daraus ihre Datei, und Notizen daneben rückten nie mit (A4-Seiten, 6.12.)
+    if (c === "I" && l.startsWith("Input:")) {
+      const im = /^Input:(\d+):(.*)$/.exec(l);
+      if (im) inputs.set(Number(im[1]), im[2]);
+      continue;
+    }
     const m = /^.(\d+),(\d+):(-?\d+),(-?\d+)(?::(-?\d+),(-?\d+),(-?\d+))?/.exec(l);
     if (!m) {
       if (l.startsWith("Postamble:")) break;
@@ -570,10 +577,16 @@ export function newestSource(dir, files) {
 // oder von Claude-Threads bearbeitet) und eine Kopie am Mac mit dem Helfer unter ~/Documents/ClaudeCode/Notizbuch/<Name>,
 // wo git, .notizbuch und der Claude des Ordners arbeiten. Beide Seiten werden ganz abgeglichen (folderSync). Jede .tex
 // mit \documentclass erscheint im Notizbuch, gesetzt als das normale A4-PDF und dort ohne obere und untere Ränder
-// gestapelt (stapel.mjs; notizbuch.json "ansicht": "a4"). Anlegen: aus der App (Auftrag über den Server) oder einfach
+// gestapelt (stapel.mjs; seit 6.12. die Ansicht aller Projekte). Anlegen: aus der App (Auftrag über den Server) oder einfach
 // einen Ordner in „Claude icloud/Notizbuch“ anlegen.
 
 export const ICLOUD_BASE = "Claude icloud/Notizbuch";
+
+/// Ansicht der Dokumente eines Projekts: „a4“ (Standard seit 6.12., Mathias' Wunsch: das A4-PDF ohne obere und untere
+/// Ränder gestapelt, stapel.mjs) oder „lang“ (eine lange Seite je Dokument, nur noch mit notizbuch.json "ansicht": "lang")
+export function viewOf(cfg) {
+  return /^(lang|long)$/i.test(String(cfg?.ansicht ?? "").trim()) ? "lang" : "a4";
+}
 
 /// Ordnername am Mac aus dem Namen im Notizbuch: ohne / \ : und führende Punkte, höchstens 80 Zeichen
 export function folderFileName(name) {
@@ -607,7 +620,7 @@ export function texTemplate(title) {
     "\\theoremstyle{remark}",
     "\\newtheorem{remark}[theorem]{Remark}",
     "",
-    "% Suggestions written from the notebook (CLC); CLA applies one, CLX removes it",
+    "% Suggestions written from the notebook (Suggestion); a check mark and Edit applies one, an X and Edit removes it",
     "\\providecommand{\\nbSuggestion}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Suggestion:} #1}\\par\\smallskip}",
     "",
     `\\title{${t}}`,
@@ -692,7 +705,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   // zwei Indizes, Grabstein des alten mit einem), ein gelöschter etwa 2. Am 3.12. verschoben 43 Setzläufe (Koautoren
   // speicherten laufend in iCloud) 19.000 Striche und brauchten so das Limit allein auf. Darum zählt der Helfer mit, was
   // er heute geschrieben hat, und setzt bei Änderungen an den Quellen umso seltener neu, je mehr es schon war.
-  // Aufträge (CLD, CLC, …) setzen weiterhin sofort.
+  // Aufträge (Edit, Suggestion, …) setzen weiterhin sofort.
   const budgetFile = () => path.join(process.env.BETTERNOTES_HELFER_HOME ||
     path.join(os.homedir(), "Library", "Application Support", "BetterNotes-Helfer"), "schreib-budget.json");
   const today = () => new Date(now()).toISOString().slice(0, 10);
@@ -1009,8 +1022,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   function docDir(project, file) {
     return path.join(project.dir, ".notizbuch", file.replace(/\.tex$/, ""));
   }
-  /// Ansicht „a4“: das A4-PDF ohne obere und untere Ränder gestapelt (iCloud-Projekte); sonst eine lange Seite
-  const isA4 = (project) => project.cfg?.ansicht === "a4";
+  /// Ansicht „a4“ (Standard): das A4-PDF ohne obere und untere Ränder gestapelt; „lang“: eine lange Seite (viewOf)
+  const isA4 = (project) => viewOf(project.cfg) === "a4";
   /// SyncTeX des Stands, der gerade im Notizbuch liegt (sync.json: Ansicht „a4“, synctex.gz: lange Seite), oder null
   function standSync(dir) {
     try {
@@ -1045,7 +1058,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       ...(pretex ? [`-usepretex=${pretex}`] : []), file], { cwd: project.dir, env, timeout: 180000 });
   }
 
-  /// Ansicht „a4“ (iCloud-Projekte): nur der gewohnte A4-Lauf (dazu je Seite der Satzspiegel in <job>.nbgeo), danach
+  /// Ansicht „a4“ (Standard): nur der gewohnte A4-Lauf (dazu je Seite der Satzspiegel in <job>.nbgeo), danach
   /// die Seiten ohne oberen und unteren Rand gestapelt (stapel.mjs). stand: Text der grauen Zeile. Ergebnis wie compile,
   /// dazu sync (SyncTeX-Zeilen, schon auf den hohen Seiten) und pages. Geht das Stapeln nicht, das A4-PDF wie es ist
   async function compileA4(project, file, stand) {
@@ -1054,7 +1067,10 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const a4dir = path.join(dir, "a4");
     fs.mkdirSync(a4dir, { recursive: true });
     fs.writeFileSync(path.join(project.dir, ".notizbuch", "nb-geo.tex"), Stapel.GEO_PRETEX);
-    const res = await latexmk(project, file, a4dir, "\\input{.notizbuch/nb-geo.tex}");
+    // Ohne Satzspiegel (<job>.nbgeo) neu setzen lassen: Lag die lange Seite davor, steht in a4/ ihr A4-Lauf ohne ihn, und
+    // latexmk hielte ihn für aktuell (ein anderes -usepretex merkt es nicht). Dann käme jede Seite samt Rändern ins Notizbuch
+    const geoMissing = !fs.existsSync(path.join(a4dir, job + ".nbgeo"));
+    const res = await latexmk(project, file, a4dir, "\\input{.notizbuch/nb-geo.tex}", geoMissing);
     const read = (ext) => { try { return fs.readFileSync(path.join(a4dir, job + ext), "utf8"); } catch { return ""; } };
     const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
     const logText = read(".log");
@@ -1099,6 +1115,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const a4dir = path.join(dir, "a4");
     fs.mkdirSync(a4dir, { recursive: true });
     const a4 = await latexmkHere(a4dir, null);
+    // Dieser A4-Lauf schreibt keinen Satzspiegel: einen alten (Ansicht „a4“ davor) weg, sonst passte er vielleicht nicht
+    try { fs.rmSync(path.join(a4dir, job + ".nbgeo")); } catch {}
     const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
     const a4ok = a4.ok && fs.existsSync(a4pdf) && fs.existsSync(a4sync);
     const marks = path.relative(project.dir, path.join(dir, "marken.tex"));
@@ -1186,6 +1204,10 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       // Graue Zeile: nur neu, wenn sich die Quellen geändert haben (sonst setzt latexmk nicht neu und das PDF bleibt gleich)
       const before = (watched.get(key) || {}).inputs || zustand.inputs || [file];
       const a4mode = isA4(project);
+      const view = a4mode ? "a4" : "lang";
+      // Ansicht, in der das Dokument gerade im Notizbuch liegt (ältere zustand.json kennen sie nicht: am Stand ablesen)
+      const prevView = zustand.ansicht || (fs.existsSync(path.join(dir, "stand", "sync.json")) ? "a4"
+        : fs.existsSync(path.join(dir, "stand", "synctex.gz")) ? "lang" : null);
       const standFile = path.join(dir, a4mode ? "stand.txt" : "stand.tex");
       if (!fs.existsSync(standFile) || String(zustand.hash || "").split(":")[0] !== hashFiles(project.dir, before)) {
         fs.writeFileSync(standFile, a4mode ? standText(t0, newestSource(project.dir, before), true)
@@ -1248,6 +1270,17 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         const oldSync = standSync(dir);
         let plan = [];
         let all = null;
+        // Andere Ansicht als bisher (etwa lange Seite → A4, seit 6.12. Standard): Alles rückt weit, darum vorher jeden
+        // Strich mit seinen Daten sichern (.notizbuch/<Name>/vor-ansicht/<Zeit>-<alte Ansicht>.json, Format wie geloescht/)
+        if (prevView && prevView !== view) {
+          all = await strokes(meta.id);
+          const backup = path.join(dir, "vor-ansicht");
+          fs.mkdirSync(backup, { recursive: true });
+          fs.writeFileSync(path.join(backup, `${new Date(now()).toISOString().replace(/[:.]/g, "-")}-${prevView}.json`),
+            JSON.stringify([...all.strokes].map(([id, data]) => ({ id, data }))));
+          log(`LaTeX: ${project.name}/${file}: Ansicht ${prevView === "a4" ? "A4" : "lange Seite"} → ` +
+            `${view === "a4" ? "A4" : "lange Seite"}, ${all.strokes.size} Striche vorher gesichert`);
+        }
         const gone = []; // Striche, die nach einem Auftrag wegkommen
         if (oldSync && zustand.pages) {
           const oldFiles = new Map();
@@ -1262,7 +1295,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
             try { after = fs.readFileSync(path.join(project.dir, rel), "utf8"); } catch {}
             if (before !== null) maps.set(rel, lineMap(before, after));
           }
-          all = await strokes(meta.id);
+          all = all || await strokes(meta.id);
           let items = wiresOf(all);
           // Der umgesetzte Auftrag selbst: weg statt verschieben
           const rect = opts.erase && anchorRect(opts.erase, zustand.pages);
@@ -1320,7 +1353,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       else fs.copyFileSync(r.synctex, path.join(stand + ".neu", "synctex.gz"));
       fs.rmSync(stand, { recursive: true, force: true });
       fs.renameSync(stand + ".neu", stand);
-      writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, gesetzt: new Date(now()).toISOString() });
+      writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, ansicht: view, gesetzt: new Date(now()).toISOString() });
       return { ok: true, doc: meta.id, moved, changed, erased };
     } finally {
       busy.delete(key);

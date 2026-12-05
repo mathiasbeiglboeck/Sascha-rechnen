@@ -52,14 +52,16 @@ enum NoteTypesetter {
         }
     }
 
+    /// Die Farben der Leiste (Palette, seit 6.12.): Claude schreibt blau (Vorgabe), rot, grün, schwarz, grau oder orange.
+    /// Lila gibt es nicht mehr, ältere lila Notizen erscheinen blau
     nonisolated static func cssColor(_ color: String?) -> String {
         switch color {
-        case "red": return "#c8102e"
-        case "green": return "#1a7f37"
-        case "black": return "#111111"
-        case "orange": return "#c25700"
-        case "purple": return "#7a3fc4"
-        default: return "#1d4ed8"
+        case "red": return "#750200"
+        case "green": return "#036652"
+        case "black": return "#1a1a1c"
+        case "gray": return "#a8a8ad"
+        case "orange": return "#f59b25"
+        default: return "#05468f"
         }
     }
 

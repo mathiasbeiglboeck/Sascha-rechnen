@@ -33,6 +33,17 @@ const ok = (cond, name, extra = "") => {
   ok(crops[0].top > 100 && crops[0].top < 116 && crops[0].bottom >= 804, "Streifen: ohne Kopfzeile, mit der Zeile darunter", JSON.stringify(crops));
 }
 
+// SyncTeX: Dateien, die erst nach der ersten Seite aufgehen (\input mitten im Dokument), stehen mitten im Inhalt
+{
+  const text = ["SyncTeX Version:1", "Input:1:/p/./main.tex", "Output:pdf", "Magnification:1000", "Unit:1", "X Offset:0",
+    "Y Offset:0", "Content:", "!100", "{1", "[1,10:0,0:100,200,0", "(1,11:10,20:50,10,2", "x1,11:10,20", ")", "]", "}1",
+    "Input:2:/p/./sections/two.tex", "{2", "[1,30:0,0:100,200,0", "(2,3:10,40:50,10,2", "x2,3:10,40", ")", "]", "}2",
+    "Postamble:", ""].join("\n");
+  const sync = L.parseSynctex(text);
+  ok(sync.inputs.get(2) === "/p/./sections/two.tex" && sync.rows.some((r) => r.page === 2 && r.tag === 2 && r.line === 3),
+    "SyncTeX: Datei, die mitten im Inhalt aufgeht", JSON.stringify([[...sync.inputs], sync.rows]));
+}
+
 // ---------- mit LaTeX ----------
 const texbin = process.argv[2] || (fs.existsSync("/Library/TeX/texbin/latexmk") ? "/Library/TeX/texbin" : "/usr/bin");
 if (!fs.existsSync(path.join(texbin, "latexmk"))) {
@@ -190,6 +201,86 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   await H.tick();
   const air = L.findProjects(H.cfg().roots).find((p) => p.folder === "Air Ordner");
   ok(air && fs.existsSync(path.join(air.dir, "note.tex")), "Ordner aus iCloud übernommen", logs.slice(-6).join("\n"));
+
+  // Ein bestehendes Projekt mit langer Seite wird A4 (Standard seit 6.12.): Striche wandern mit, vorher gesichert
+  {
+    const altDir = path.join(root, "ClaudeCode", "Alt");
+    fs.mkdirSync(altDir, { recursive: true });
+    const setView = (extra) => fs.writeFileSync(path.join(altDir, "notizbuch.json"), JSON.stringify({ ordner: "Alt", ...extra }));
+    ok(L.viewOf({}) === "a4" && L.viewOf({ ansicht: "lang" }) === "lang" && L.viewOf({ ansicht: "a4" }) === "a4", "A4 ist Standard");
+    setView({ ansicht: "lang" });
+    fs.writeFileSync(path.join(altDir, "alt.tex"), [
+      "\\documentclass[11pt]{amsart}", "\\usepackage[a4paper]{geometry}", "\\begin{document}",
+      "ZEILEA " + par(1, 120), "", par(2, 120), "", par(3, 120), "",
+      "\\begin{figure}[t]\\centering\\rule{5cm}{4cm}\\caption{A figure that floats on A4}\\end{figure}", "",
+      par(4, 120), "", par(5, 120), "", "ZEILEB " + par(6, 120), "", par(7, 120), "", par(8, 120), "", par(9, 120), "",
+      "ZEILEC " + par(10, 120), "", "\\end{document}", ""].join("\n"));
+    const altProject = () => L.findProjects(H.cfg().roots).find((p) => p.dir === altDir);
+    const zdir = path.join(altDir, ".notizbuch", "alt");
+    const zustandAlt = () => JSON.parse(fs.readFileSync(path.join(zdir, "zustand.json"), "utf8"));
+    // Wo eine Quellzeile gerade im Notizbuch steht (erste gesetzte Zeile, Koordinaten der App), aus dem Stand
+    const where = (needle) => {
+      const json = path.join(zdir, "stand", "sync.json");
+      const sync = fs.existsSync(json) ? S.syncFromJSON(fs.readFileSync(json, "utf8")) : L.readSynctex(path.join(zdir, "stand", "synctex.gz"));
+      const line = fs.readFileSync(path.join(altDir, "alt.tex"), "utf8").split("\n").findIndex((l) => l.includes(needle)) + 1;
+      const rows = sync.rows.filter((x) => x.line === line && x.n > 0);
+      const frames = L.pageFrames(zustandAlt().pages);
+      const ys = rows.map((x) => { const f = frames[x.page - 1]; return { y: f.top + x.v * f.scale, y0: f.top + x.top * f.scale, y1: f.top + x.bottom * f.scale }; });
+      return { y: ys[0].y, y0: Math.min(...ys.map((v) => v.y0)), y1: Math.max(...ys.map((v) => v.y1)) };
+    };
+    let ra = await H.build(altProject(), "alt.tex", "Test");
+    ok(ra.ok && zustandAlt().ansicht === "lang" && fs.existsSync(path.join(zdir, "stand", "synctex.gz")), "lange Seite wie bisher",
+      JSON.stringify(ra) + logs.slice(-3).join("\n"));
+    const marks = { ZEILEA: where("ZEILEA"), ZEILEB: where("ZEILEB"), ZEILEC: where("ZEILEC"), figure: where("A figure that floats") };
+    const wireAt = (x, y) => ({ ink: "pen", c: [0, 0, 0, 1], p: [[x, y, 0, 2, 2, 1, 1, 0, 0], [x + 20, y + 3, 0.1, 2, 2, 1, 1, 0, 0]], pk: "QQ==" });
+    const mine = new Map(); // x des Strichs → Stelle
+    let x = 700;
+    for (const [name, m] of Object.entries(marks)) {
+      const w = wireAt(x, name === "figure" ? (m.y0 + m.y1) / 2 : m.y - 3);
+      strokes.set(L.strokeID(w), { doc: ra.doc, data: JSON.stringify(w), seq: ++seq });
+      mine.set(x, name);
+      x += 10;
+    }
+    const docStrokes = () => [...strokes.values()].filter((v) => v.doc === ra.doc).map((v) => JSON.parse(v.data));
+
+    // Ohne „ansicht“: A4
+    clock += 60000;
+    setView({});
+    const rb = await H.build(altProject(), "alt.tex", "Start");
+    ok(rb.ok && !rb.unchanged && rb.doc === ra.doc && rb.moved === 4, "umgestellt, alle vier Striche gerückt",
+      JSON.stringify(rb) + logs.slice(-3).join("\n"));
+    const z2 = zustandAlt();
+    ok(z2.ansicht === "a4" && fs.existsSync(path.join(zdir, "stand", "sync.json")) && !fs.existsSync(path.join(zdir, "stand", "synctex.gz")),
+      "jetzt A4 gestapelt", JSON.stringify(z2.pages));
+    const saved = fs.existsSync(path.join(zdir, "vor-ansicht")) ? fs.readdirSync(path.join(zdir, "vor-ansicht")) : [];
+    const savedList = saved.length ? JSON.parse(fs.readFileSync(path.join(zdir, "vor-ansicht", saved[0]), "utf8")) : [];
+    ok(saved.length === 1 && saved[0].endsWith("-lang.json") && savedList.length === 4 && savedList.every((it) => it.id && JSON.parse(it.data).p),
+      "vorher alle Striche gesichert", saved.join(","));
+    ok(logs.some((l) => /alt\.tex: Ansicht lange Seite → A4, 4 Striche vorher gesichert/.test(l)), "im Protokoll", logs.slice(-4).join("\n"));
+    const check = (label) => {
+      const after = Object.fromEntries(Object.keys(marks).map((k) => [k, where(k === "figure" ? "A figure that floats" : k)]));
+      const bad = [];
+      for (const w of docStrokes()) {
+        const name = mine.get(w.p[0][0]);
+        const m = after[name], y = w.p[0][1];
+        const fine = name === "figure" ? y >= m.y0 - 2 && y <= m.y1 + 2 : Math.abs(y - (m.y - 3)) < 0.6;
+        if (!fine) bad.push({ name, y, want: m });
+      }
+      ok(docStrokes().length === 4 && !bad.length, `${label}: jeder Strich neben seiner Zeile`, JSON.stringify(bad));
+      return after;
+    };
+    const afterA4 = check("A4");
+    ok(afterA4.ZEILEC.y < marks.ZEILEC.y, "auf A4 ohne Ränder rückt das Ende nach oben", `${marks.ZEILEC.y} → ${afterA4.ZEILEC.y}`);
+    ok((await H.build(altProject(), "alt.tex", "Start")).unchanged, "zweiter Start: nichts neu");
+
+    // Zurück zur langen Seite (notizbuch.json "ansicht": "lang"): ebenso
+    clock += 60000;
+    setView({ ansicht: "lang" });
+    const rc = await H.build(altProject(), "alt.tex", "Start");
+    ok(rc.ok && rc.moved === 4 && zustandAlt().ansicht === "lang", "zurück zur langen Seite", JSON.stringify(rc));
+    ok(fs.readdirSync(path.join(zdir, "vor-ansicht")).some((f) => f.endsWith("-a4.json")), "auch dann gesichert");
+    check("wieder lang");
+  }
 
   // Ein PDF, das sich nicht lesen lässt: das A4-PDF kommt so ins Notizbuch (Stapeln geht nicht)
   {

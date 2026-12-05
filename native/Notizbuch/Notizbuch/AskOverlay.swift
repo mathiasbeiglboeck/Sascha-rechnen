@@ -26,8 +26,8 @@ final class AskOverlay: UIView {
         isUserInteractionEnabled = false
         backgroundColor = .clear
         clipsToBounds = false
-        highlight.fillColor = UIColor.systemBlue.withAlphaComponent(0.06).cgColor
-        highlight.strokeColor = UIColor.systemBlue.withAlphaComponent(0.7).cgColor
+        highlight.fillColor = Palette.blue.withAlphaComponent(0.06).cgColor
+        highlight.strokeColor = Palette.blue.withAlphaComponent(0.7).cgColor
         highlight.lineWidth = 1.5
         highlight.lineDashPattern = [5, 4]
         highlight.isHidden = true
@@ -106,8 +106,8 @@ final class AskOverlay: UIView {
                          width: rect.width * scale, height: rect.height * scale).insetBy(dx: -8, dy: -8)
         let glow = CAShapeLayer()
         glow.path = UIBezierPath(roundedRect: box, cornerRadius: 10).cgPath
-        glow.fillColor = UIColor.systemBlue.withAlphaComponent(0.22).cgColor
-        glow.strokeColor = UIColor.systemBlue.cgColor
+        glow.fillColor = Palette.blue.withAlphaComponent(0.22).cgColor
+        glow.strokeColor = Palette.blue.cgColor
         glow.lineWidth = 2
         glow.opacity = 0
         layer.addSublayer(glow)
@@ -168,22 +168,22 @@ final class AskMarkView: UIView {
         switch ask.status {
         case "answered":
             name = ask.seen == true ? "text.bubble" : "text.bubble.fill"
-            color = .systemBlue
+            color = Palette.blue
             clock = false
             label = "Answer from Claude"
         case "failed":
             name = "exclamationmark.bubble.fill"
-            color = .systemOrange
+            color = Palette.orange
             clock = false
             label = "Question to Claude, failed"
         case "claimed":
             name = "ellipsis.bubble.fill"
-            color = .systemGray
+            color = Palette.gray
             clock = false
             label = "Claude is thinking"
         default:
             name = "bubble.left.fill"
-            color = .systemGray2
+            color = Palette.gray.withAlphaComponent(0.7)
             clock = true
             label = "Question to Claude, waiting"
         }
@@ -192,7 +192,7 @@ final class AskMarkView: UIView {
         badge.image = clock
             ? UIImage(systemName: "clock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))
             : nil
-        badge.tintColor = .systemGray
+        badge.tintColor = Palette.gray
         badge.isHidden = !clock
         accessibilityLabel = label
     }

@@ -22,7 +22,7 @@ struct AskNote: Codable, Equatable, Hashable {
     var y: Double
     var w: Double
     var text: String
-    /// blue (Vorgabe), red, green, black, orange, purple
+    /// blue (Vorgabe), red, green, black, gray, orange (Palette der Leiste); purple aus alten Antworten erscheint blau
     var color: String?
     /// small, normal (Vorgabe), large
     var size: String?
@@ -61,9 +61,10 @@ struct Ask: Codable, Identifiable, Equatable {
     /// Gerät, auf dem gefragt wurde
     var from: String?
     var v: Int?
-    /// "write": „Claude schreiben lassen“, die Antwort kommt mit Notizen fürs Dokument
+    /// "write": Annotate („Claude schreiben lassen“), die Antwort kommt mit Notizen fürs Dokument; in LaTeX-Dokumenten
+    /// Edit (die Quelle ändern, keine Notizen). "annotate": Annotate in LaTeX-Dokumenten. "suggest": Suggestion
     var mode: String?
-    /// Notizen auf den Seiten (nur bei mode "write", sobald beantwortet)
+    /// Notizen auf den Seiten (nur bei mode "write" oder "annotate", sobald beantwortet)
     var notes: [AskNote]?
 
     // Nur auf diesem Gerät
@@ -92,7 +93,7 @@ struct Ask: Codable, Identifiable, Equatable {
     var isFailed: Bool { status == "failed" }
     var isWaiting: Bool { !isAnswered && !isFailed }
     var isThorough: Bool { effort == "thorough" }
-    var isWrite: Bool { mode == "write" }
+    var isWrite: Bool { mode == "write" || mode == "annotate" }
     /// Die Notizen, die auf den Seiten stehen (nicht mit ihrer Seite gelöscht)
     var shownNotes: [(index: Int, note: AskNote)] {
         guard isVisible, isAnswered else { return [] }

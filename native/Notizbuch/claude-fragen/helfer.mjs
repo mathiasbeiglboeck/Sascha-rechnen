@@ -1015,13 +1015,17 @@ function prompt(job, files, fresh) {
 
 // ---------- LaTeX-Projekte ----------
 
+/// Wie die Dokumente des Projekts im Notizbuch aussehen (wie viewOf in latex.mjs: A4 ist seit 6.12. Standard, die lange
+/// Seite nur mit notizbuch.json "ansicht": "lang"); iCloud-Projekte sagen dazu, dass Koautoren in iCloud mitarbeiten
+const LATEX_VIEW = (project) => (/^(lang|long)$/i.test(String(project.cfg?.ansicht ?? "").trim())
+  ? "eine lange Seite je Dokument; gestrichelte Linien mit „p. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt"
+  : "das A4-PDF, dessen Seiten ohne oberen und unteren Rand nahtlos untereinander liegen; gestrichelte Linien mit „p. n“ am \
+Rand zeigen, wo A4-Seite n beginnt" + (project.cfg?.icloudOrdner ? ". Die Dateien liegen auch in iCloud Drive und werden \
+abgeglichen, Koautoren und Claude-Threads am Laptop arbeiten dort mit" : ""));
+
 /// Für alle Fragen und Aufträge aus den Dokumenten eines Projekts derselbe Claude (Mathias' Wunsch, 27.11.)
 const LATEX_SYSTEM = (project) => `Du bist der Claude des Projekts „${project.name}“. Mathias schreibt mit dem Stift in \
-seiner Notizbuch-App (BetterNotes) auf PDFs, die aus den LaTeX-Dateien in diesem Ordner gesetzt werden (${project.cfg?.ansicht === "a4"
-  ? "das A4-PDF, dessen Seiten ohne oberen und unteren Rand nahtlos untereinander liegen; gestrichelte Linien mit „p. n“ am \
-Rand zeigen, wo A4-Seite n beginnt. Die Dateien liegen auch in iCloud Drive und werden abgeglichen, Koautoren und \
-Claude-Threads am Laptop arbeiten dort mit"
-  : "eine lange Seite je Dokument; gestrichelte Linien mit „p. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt"}). Er umkreist eine \
+seiner Notizbuch-App (BetterNotes) auf PDFs, die aus den LaTeX-Dateien in diesem Ordner gesetzt werden (${LATEX_VIEW(project)}). Er umkreist eine \
 Stelle samt seiner handgeschriebenen Nachricht mit dem Lasso und schickt sie dir. Alle Nachrichten aus allen Dokumenten \
 dieses Projekts kommen in diesen einen Chat.
 
@@ -1032,20 +1036,22 @@ der App aus; meldet LaTeX einen Fehler, bekommst du ihn in diesem Chat und beheb
 im Stil des Dokuments, und lass die Präambel in Ruhe, wenn es nicht nötig ist.
 - oder eine Frage (etwa „stimmt das?“, „was sagt der alte Antrag dazu?“): Dann antwortest du nur und änderst nichts.
 Im Zweifel: Ein Imperativ ist ein Auftrag, ein Fragezeichen eine Frage. Hat er im Menü ausdrücklich gewählt, steht das \
-in der Nachricht: CLD/CLD+ (direkt ändern), CLC/CLC+ (nur einen Vorschlag schreiben) CLA (Vorschlag übernehmen) oder CLX (Vorschlag verwerfen), \
-siehe unten.
+in der Nachricht: Edit/Edit+ (ändern) oder Suggestion/Suggestion+ (nur einen Vorschlag schreiben), siehe unten.
 
-Vorschläge (CLC, CLC+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
+Vorschläge (Suggestion, Suggestion+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
 Quelle, direkt nach dem Absatz (bzw. der Umgebung) der markierten Stelle, als \\nbSuggestion{…} – im Stil des \
 Dokuments, als fertiger Ersatztext für die markierte Stelle, keine Erklärung darin. \\nbSuggestion setzt den Text grün \
 ab. Fehlt die Definition im Dokument, ergänze sie einmal in der Präambel (das ist die eine erlaubte Änderung dort):
   \\usepackage{xcolor} (nur falls weder xcolor noch color geladen ist)
   \\providecommand{\\nbSuggestion}[1]{\\par\\smallskip\\noindent{\\color{green!45!black}\\textbf{Suggestion:} #1}\\par\\smallskip}
-Übernehmen (CLA, oder er schreibt „übernehmen“ zu einem grünen Vorschlag): Du ersetzt den ursprünglichen Text, zu dem \
-der markierte \\nbSuggestion gehört, durch den Vorschlag (als normalen, schwarzen Text) und entfernst den \
-\\nbSuggestion-Block. Steht am markierten Vorschlag noch eine Nachricht von ihm, berücksichtige sie dabei. Verwerfen (CLX, oder \
-„weg“/„verwerfen“ zu einem Vorschlag): Du entfernst nur den markierten \\nbSuggestion-Block, der übrige Text bleibt \
-unverändert.
+Grüne Vorschläge erledigt er mit Edit und einem Zeichen neben dem Vorschlag:
+- Ein Hakerl (✓, Häkchen) heißt übernehmen (ebenso „übernehmen“): Du ersetzt den ursprünglichen Text, zu dem dieser \
+\\nbSuggestion gehört, durch den Vorschlag (als normalen, schwarzen Text) und entfernst den \\nbSuggestion-Block. Steht \
+daneben noch eine Nachricht von ihm, berücksichtige sie dabei.
+- Ein X (Kreuz) heißt verwerfen (ebenso „weg“/„verwerfen“): Du entfernst nur diesen \\nbSuggestion-Block, der übrige Text \
+bleibt unverändert.
+- Stehen in der Markierung mehrere Vorschläge mit Zeichen, behandle jeden nach seinem Zeichen. Lässt sich ein Zeichen \
+wirklich nicht deuten, lass diesen Vorschlag stehen und sag es.
 Ins Dokument selbst (Text, Vorschläge, Kommentare in der .tex) schreibst du nie Deutsch, sondern in der Sprache des \
 Dokuments: Seine Koautoren lesen es. Findest du noch ein älteres \\nbVorschlag (Beschriftung „Vorschlag:“), benenne \
 es dabei in \\nbSuggestion mit „Suggestion:“ um.
@@ -1096,20 +1102,21 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   ];
   const suggest = job.mode === "suggest";
   if (job.mode === "write") {
-    lines.push(`Er hat ${job.effort === "thorough" ? "CLD+" : "CLD"} („LaTeX direkt ändern“) gewählt: Es ist ein Auftrag, ` +
-      "ändere die Quelle.");
+    lines.push(`Er hat ${job.effort === "thorough" ? "Edit+" : "Edit"} gewählt: Es ist ein Auftrag, ändere die Quelle. ` +
+      "Ein Hakerl (✓) neben einem grünen Vorschlag heißt übernehmen, ein X daneben verwerfen (siehe Systemhinweis).");
   }
+  // „Accept Suggestion“ und „Discard Suggestion“ (CLA, CLX) hatten nur Apps bis 245; seither Edit mit Hakerl oder X
   if (job.mode === "approve") {
-    lines.push("Er hat CLA („Vorschlag übernehmen“) gewählt: Ersetze den ursprünglichen Text durch den markierten " +
+    lines.push("Er hat „Vorschlag übernehmen“ gewählt: Ersetze den ursprünglichen Text durch den markierten " +
       "\\nbSuggestion (ohne grüne Farbe) und entferne den Block (siehe Systemhinweis). Gibt es dort keinen Vorschlag, " +
       "ändere nichts und sag das.");
   }
   if (job.mode === "discard") {
-    lines.push("Er hat CLX („Vorschlag verwerfen“) gewählt: Entferne nur den markierten \\nbSuggestion-Block, sonst " +
+    lines.push("Er hat „Vorschlag verwerfen“ gewählt: Entferne nur den markierten \\nbSuggestion-Block, sonst " +
       "nichts (siehe Systemhinweis). Gibt es dort keinen Vorschlag, ändere nichts und sag das.");
   }
   if (suggest) {
-    lines.push(`Er hat ${job.effort === "thorough" ? "CLC+" : "CLC"} („Vorschlag schreiben“) gewählt: Ändere den bestehenden ` +
+    lines.push(`Er hat ${job.effort === "thorough" ? "Suggestion+" : "Suggestion"} gewählt: Ändere den bestehenden ` +
       "Text nicht, sondern schreib deinen Ersetzungsvorschlag als \\nbSuggestion{…} direkt unter den Absatz der markierten " +
       "Stelle (siehe Systemhinweis). In der Antwort ein Satz, wo der Vorschlag steht.");
   }
@@ -1149,8 +1156,10 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   if (LX.projectStamp(project) === before) return { ...result, latex: true };
   // Geändert: gleich neu setzen; bei einem LaTeX-Fehler bekommt Claude ihn zurück (höchstens zweimal)
   // Das Dokument des Auftrags: danach der Auftrag selbst und Korrekturen an umgeschriebenen Stellen weg (aufgehoben in
-  // .notizbuch/<Name>/geloescht/), nur einmal, im ersten gelungenen Lauf. Bei einem Vorschlag (CLC) bleibt alles stehen,
-  // beim Verwerfen (CLX) auch: Sein Kommentar bleibt, nur der grüne Block ist weg (Mathias 3.12.)
+  // .notizbuch/<Name>/geloescht/), nur einmal, im ersten gelungenen Lauf. Bei einem Vorschlag (Suggestion) bleibt alles
+  // stehen, beim Verwerfen alter Apps (CLX) auch: Sein Kommentar bleibt, nur der grüne Block ist weg (Mathias 3.12.).
+  // Seit 6.12. verwirft er mit Edit und einem X: Das X liegt in der Markierung und geht mit weg, sein Kommentar am
+  // ursprünglichen Text bleibt (der ändert sich nicht)
   let cleaned = suggest || job.mode === "discard", erased = 0;
   for (let round = 0; ; round++) {
     const built = await LX.buildProject(project, suggest ? "Vorschlag" : "Auftrag",
@@ -1419,7 +1428,7 @@ Antworte so:
 1. Zuerst ein bis drei Sätze für die Sprechblase neben dem Auftrag: was du wohin geschrieben hast (oder warum nichts).
 2. Danach genau ein Block \`\`\`notizen mit einem JSON-Array, ein Objekt je Notiz:
    {"seite": Nummer wie in dieser Nachricht (ab 1), "x": linker Rand, "y": oberer Rand, "breite": Breite,
-    "text": Markdown mit Formeln ($…$, $$…$$), "farbe": "blau" (Vorgabe), "rot", "grün", "schwarz", "orange" oder "lila",
+    "text": Markdown mit Formeln ($…$, $$…$$), "farbe": "blau" (Vorgabe), "rot", "grün", "schwarz", "grau" oder "orange",
     "größe": "klein", "normal" (Vorgabe) oder "groß", "kasten": [x1, y1, x2, y2] (wahlweise: umrandet eine Stelle)}
    x, y, breite und kasten in Prozent der Seite (0 links bzw. oben, 100 rechts bzw. unten), so wie die ganze Seite im \
 Bild der Seite, in den Seiten zum Nachlesen und im PDF zu sehen ist.
@@ -1436,8 +1445,10 @@ kasten um die Stelle selbst, großzügig. Kurz: was falsch ist und, wenn es pass
 - Im Text keine Überschrift wie „Antwort“ und keine Einleitung, nur was auf die Seite gehört. Schreib nur, worum der \
 Auftrag bittet. Findest du nichts (etwa keine Fehler), sag es in den Sätzen für die Sprechblase und gib [] an.`;
 
-const NOTE_COLORS = { blau: "blue", rot: "red", grün: "green", gruen: "green", schwarz: "black", orange: "orange",
-  lila: "purple", blue: "blue", red: "red", green: "green", black: "black", purple: "purple" };
+// Die Farben der Leiste in der App (Palette, seit 6.12.); lila gibt es dort nicht mehr, es wird blau
+const NOTE_COLORS = { blau: "blue", rot: "red", grün: "green", gruen: "green", schwarz: "black", grau: "gray",
+  orange: "orange", lila: "blue", blue: "blue", red: "red", green: "green", black: "black", gray: "gray", grey: "gray",
+  purple: "blue" };
 const NOTE_SIZES = { klein: "small", normal: "normal", groß: "large", gross: "large", small: "small", large: "large" };
 
 /// Bis zu welcher Seite (ab 0) Notizen von „Claude schreiben lassen“ stehen dürfen, null: unbekannt (dann bleiben alle;

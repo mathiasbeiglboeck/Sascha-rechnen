@@ -10,16 +10,9 @@ enum ToolMode {
 /// Stift, Farbe, Dicke und ob die Menüs sichtbar sind
 @MainActor
 final class ToolState: ObservableObject {
-    static let colors: [UIColor] = [
-        UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1), // schwarz
-        UIColor(red: 0.66, green: 0.66, blue: 0.68, alpha: 1), // grau
-        // Blau, Rot, Grün und Orange wie in Mathias' Notizen (aus seinem Bild gemessen, Display P3)
-        UIColor(displayP3Red: 0x1D / 255.0, green: 0x45 / 255.0, blue: 0x8A / 255.0, alpha: 1), // blau
-        UIColor(displayP3Red: 0x6B / 255.0, green: 0x13 / 255.0, blue: 0x0A / 255.0, alpha: 1), // rot
-        UIColor(displayP3Red: 0x2B / 255.0, green: 0x64 / 255.0, blue: 0x53 / 255.0, alpha: 1), // grün
-        UIColor(displayP3Red: 0xE8 / 255.0, green: 0x9F / 255.0, blue: 0x43 / 255.0, alpha: 1), // orange
-    ]
-    static let colorNames = ["Black", "Gray", "Blue", "Red", "Green", "Orange"]
+    /// Schwarz, Grau, Blau, Rot, Grün, Orange (Palette: zugleich die einzigen Farbtöne der App)
+    static let colors: [UIColor] = Palette.all
+    static let colorNames = Palette.names
     /// Eingestellte Strichbreiten in Seitenpunkten (Seite = 768 Punkte breit, 1 Punkt ≈ 0,27 mm auf A4). Gezeichnet
     /// werden sie anders: PencilKits Stift (.pen) brachte bei Mathias' Druck nur etwa 0,69 + 0,22 × Breite aufs Papier
     /// (gemessen 19.11. an seiner Seite mit den Stufen von 120) und geht nur von etwa 0,88 bis 25,66 Punkte der

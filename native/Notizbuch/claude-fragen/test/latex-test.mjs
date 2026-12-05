@@ -1,4 +1,5 @@
 // Test für latex.mjs: setzt echte LaTeX-Dokumente (braucht latexmk und pdflatex) gegen einen Server im Speicher.
+// Die Projekte hier haben "ansicht": "lang": Getestet wird die lange Seite (seit 6.12. nicht mehr Standard, A4 ist es).
 // node test/latex-test.mjs [texbin]   (texbin: Ordner mit latexmk, Vorgabe /Library/TeX/texbin bzw. /usr/bin)
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -49,7 +50,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-latex-")));
   const proj = path.join(root, "Exciting Games");
   fs.mkdirSync(proj);
-  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "Exciting Games" }));
+  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "Exciting Games", ansicht: "lang" }));
   const words = "Spiel Strategie Gleichgewicht Wahrscheinlichkeit Markov Kette optimal Transport Martingal Wert".split(" ");
   const par = (k, n = 50) => Array.from({ length: n }, (_, i) => words[(i * 7 + k) % words.length]).join(" ") + ".";
   const doc = (extra) => [
