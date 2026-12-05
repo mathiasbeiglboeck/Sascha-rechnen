@@ -35,7 +35,9 @@ final class ToolState: ObservableObject {
     /// Durchmesser der Punkte, die in der Leiste für die Dicken stehen: gleiche Schritte wie die Wurzel der Dicke
     static let widthDots: [CGFloat] = [3, 6.5, 10, 13.5, 17]
 
-    @Published var colorIndex = 0
+    /// Blau: Startfarbe beim Öffnen eines Notizbuchs (Wunsch 1.12.)
+    static let startColorIndex = 2
+    @Published var colorIndex = ToolState.startColorIndex
     /// Beim Start Dicke 3 (≈ 0,38 mm), am nächsten an der bisherigen Startdicke (120: ≈ 0,32 mm)
     @Published var widthIndex = 2
     @Published var mode = ToolMode.pen
