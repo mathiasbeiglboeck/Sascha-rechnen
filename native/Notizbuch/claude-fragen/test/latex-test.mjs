@@ -30,6 +30,25 @@ const ok = (cond, name, extra = "") => {
     { id: 3, box: { x0: 200, y0: 300, x1: 210, y1: 310 } },
   ]);
   ok(g.length === 2, "Gruppen", JSON.stringify(g.map((x) => x.map((y) => y.id))));
+  // Zeilen ineinander (Tabelle, die als Ganzes in einer Zeile steht, deren Quelle \end{table} ist): Auf A4 fehlt die
+  // äußere Zeile, die Tabelle rückt als Gleitumgebung 500 nach unten, der Text danach 120 nach oben
+  {
+    const R = (line, v, top, bottom) => ({ page: 1, tag: 1, line, v, top, bottom, n: 3 });
+    const oldRows = [R(10, 50, 41, 53), R(21, 110, 102, 113), R(22, 122, 114, 125), R(23, 134, 126, 137),
+      R(24, 146, 138, 149), R(30, 150, 100, 200), R(25, 158, 150, 161), R(28, 195, 186, 198), R(40, 230, 221, 233)];
+    const newRows = [R(10, 50, 41, 53), R(40, 110, 101, 113),
+      ...oldRows.filter((r) => r.line >= 21 && r.line <= 28 && r.line !== 30).map((r) => R(r.line, r.v + 500, r.top + 500, r.bottom + 500))];
+    const side = (rows) => ({ sync: { rows, inputs: new Map() }, frames: [{ top: 0, scale: 1 }], files: new Map([[1, "main.tex"]]) });
+    const text = Array.from({ length: 50 }, (_, i) => `Zeile ${i + 1}`).join("\n");
+    const maps = new Map([["main.tex", L.lineMap(text, text)]]);
+    const at = (y0, y1) => [{ id: `${y0}`, box: { x0: 700, y0, x1: 708, y1 } }];
+    const plan = L.planMoves([at(142, 146), at(100.5, 101.5), at(225, 229), at(45, 49)], side(oldRows), side(newRows), maps);
+    const dyOf = (id) => plan.find((m) => m.items[0].id === id)?.dy ?? 0;
+    ok(dyOf("142") === 500, "Tabellenzeile in der Zeile der ganzen Tabelle: rückt mit der Tabelle", JSON.stringify(plan));
+    ok(dyOf("100.5") === 500, "nur in der äußeren Zeile (fehlt auf A4): mit der nächsten Zeile, die es gibt", JSON.stringify(plan));
+    ok(dyOf("225") === -120, "Text danach rückt mit seiner Zeile", JSON.stringify(plan));
+    ok(dyOf("45") === 0 && plan.length === 3, "Text davor bleibt", JSON.stringify(plan));
+  }
   const w = { ink: "pen", c: [0, 0, 0, 1], p: [[1, 2, 0, 3, 3, 1, 1, 0, 0]], pk: "x" };
   const s = L.shifted(w, 0, 10.004);
   ok(s.p[0][1] === 12 && s.dy === 10 && L.strokeID(s) !== L.strokeID(w), "verschieben mit dy und neuer ID");

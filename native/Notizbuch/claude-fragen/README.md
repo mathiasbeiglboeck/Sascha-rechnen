@@ -204,7 +204,10 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
   iCloud daneben als „<Name> (notebook 3 Dec 14.05).tex“. Beim ersten Abgleich gilt iCloud, die alte Fassung von hier
   liegt in `.notizbuch/icloud-alt/`. git und `.notizbuch` bleiben am Mac des Helfers (nur einer, der Pro).
 - Die Striche im Notizbuch wandern mit: Jede Gruppe hängt über SyncTeX an einer Quellzeile; über den Zeilen-Diff alt → neu
-  rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Wurde ihre Zeile umgeschrieben, an den Anfang der
+  rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Liegen gesetzte Zeilen ineinander (eine
+  Tabellen- oder Bildzeile in der Zeile, die die ganze Tabelle oder Abbildung trägt), zählt die innerste; fehlt eine
+  unveränderte Zeile im neuen Satz (etwa `\end{figure}`, auf A4 keine eigene Zeile), rückt die Gruppe mit der
+  nächstgelegenen, die es dort gibt. Wurde ihre Zeile umgeschrieben, an den Anfang der
   neuen Fassung. Keine Server- oder App-Änderung nötig. Seit 6.12. rücken Claudes Sprechblasen (die Stellen der Fragen)
   ebenso mit, per `PATCH /api/doc/<doc>/asks` mit dem neuen Seitenstand; eine Frage mit Notizen alter Art bleibt bei
   ihren Notizen (deren Lage kann nur die App ändern).
@@ -252,4 +255,5 @@ Eine eigene Ordnerart: Notizbuch-Ordner ↔ `iCloud Drive/Claude icloud/Notizbuc
 Tests: `node test/latex-a4-test.mjs` (braucht latexmk), Server `server/test/projekte.mjs`.
 Probe der Umstellung lange Seite → A4 an einem echten Dokument (Kopie in einem Wegwerf-Ordner, kein Server, kein iCloud):
 `node test/ansicht-probe.mjs <Projektordner> <Datei.tex> <aus>` legt Probestriche neben Quellzeilen, stellt um und
-prüft, ob jeder danach neben seiner Zeile steht (bericht.json, lang.pdf, a4.pdf in `<aus>`).
+prüft, ob jeder danach neben seiner Zeile steht (bericht.json, lang.pdf, a4.pdf in `<aus>`). Dichter mit
+`ABSTAND=6 PROBEN=2000` davor (neben fast jeder Quellzeile ein Strich).
