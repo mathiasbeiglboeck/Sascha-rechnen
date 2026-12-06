@@ -36,6 +36,14 @@ native/Lernwoerter/bauen.sh <UDID>               # bauen und installieren (über
 native/Lernwoerter/bauen.sh <UDID> einrichten    # beim ersten Mal: dazu einrichten
 ```
 
+Eine fertige App (Lernwoerter-<N>.zip, etwa in Sascha/notizbuch-patches/lernwoerter-app/) spielt `installieren.sh`
+auf die iPads und richtet sie ein, auch ohne Kabel, wenn die iPads wach und im selben WLAN sind:
+
+```
+zsh installieren.sh              # beide iPads (iPad Pro, iPad mini), wartet, bis sie erreichbar und entsperrt sind
+zsh installieren.sh <UDID>       # nur dieses
+```
+
 Bundle-ID `de.beiglboeck.lernwoerter`, nur iPad, ab iPadOS 17. Die Nummer der App ist die Zahl der Commits, die
 `native/Lernwoerter` geändert haben; sie steht mit Commit und Zeit unter dem Zahnrad. Das Symbol zeichnet `symbol.py`
 (Python mit Pillow) nach `Lernwoerter/Assets.xcassets/AppIcon.appiconset/icon-1024.png`.
