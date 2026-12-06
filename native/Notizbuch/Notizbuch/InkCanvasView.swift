@@ -21,7 +21,7 @@ struct SelectionMenuContext {
 /// - Mit dem Lasso bleiben Ausschneiden, Kopieren, Löschen, Duplizieren und Einsetzen; im Menü einer Auswahl
 ///   kommen vorn die Einträge für Claude dazu (`selectionMenuItems`).
 /// - Das Menü einer Auswahl zeigt alle Einträge auf einmal, nebeneinander als kurze Reihe (Claudes Einträge als Kürzel
-///   wie „C?“, PencilKits als Symbole), in einer eigenen Liste neben der Auswahl (siehe `presentSelectionPanel`): Das
+///   wie „Ask“, PencilKits als Symbole), in einer eigenen Liste neben der Auswahl (siehe `presentSelectionPanel`): Das
 ///   Bearbeiten-Menü zeigt seit iPadOS 26 nur etwa drei davon und den Rest hinter einem Pfeil.
 /// - „Alles auswählen“ fällt immer weg. Bleibt nichts übrig, kommt kein Menü.
 /// - „Leerzeile (oben) einfügen“ fällt anhand von PencilKits eigenen Übersetzungen weg (die Einträge tragen zufällige
@@ -719,13 +719,22 @@ final class InkCanvasView: PKCanvasView {
 
     /// PencilKits Einträge sind UIActions mit zufälliger Kennung, daher zählt ihr Titel; Befehle zählen am Selektor
     private static func isHidden(_ element: UIMenuElement) -> Bool {
-        if let action = element as? UIAction { return hiddenTitles.contains(action.title) }
+        if let action = element as? UIAction {
+            return hiddenTitles.contains(action.title) || (Edition.isWalter && walterHiddenTitles.contains(action.title))
+        }
         if let command = element as? UICommand {
             return command.action == #selector(UIResponderStandardEditActions.selectAll(_:))
                 || NSStringFromSelector(command.action).lowercased().contains("insertspace")
         }
         return false
     }
+
+    /// Walters App (Wunsch 6.12.: im Lasso-Menü nur Cut, Copy, Delete von PencilKit): ohne „Duplizieren“
+    private static let walterHiddenTitles: Set<String> = Set(["Duplicate"].flatMap { key in
+        [key, "Duplizieren"] + [Bundle(for: PKCanvasView.self), Bundle(for: UIView.self)].map {
+            $0.localizedString(forKey: key, value: key, table: "Localizable")
+        }
+    })
 
     /// „Alles auswählen“, „Leerzeile einfügen“ und „Leerzeile oben einfügen“, so wie PencilKit sie selbst übersetzt
     /// (Schlüssel aus PencilKit.framework/…/Localizable.strings)
@@ -734,7 +743,7 @@ final class InkCanvasView: PKCanvasView {
     })
 
     /// Kennung für einen Eintrag (`selectionMenuItems`), den die Liste einer Auswahl als Kürzel `short` zeigt, etwa
-    /// „C?“ für „Claude fragen“. Der volle Titel bleibt für Bedienungshilfen und UIKits Bearbeiten-Menü
+    /// „Ask“ für „Ask Claude“. Der volle Titel bleibt für Bedienungshilfen und UIKits Bearbeiten-Menü
     static func shortTitleIdentifier(_ short: String) -> UIAction.Identifier {
         UIAction.Identifier(shortTitlePrefix + short)
     }
@@ -779,7 +788,7 @@ final class InkCanvasView: PKCanvasView {
 
 /// Das Menü einer Auswahl mit allen Einträgen (InkCanvasView.presentSelectionPanel): alle nebeneinander in einer
 /// kurzen Reihe wie UIKits Bearbeiten-Menü, aber ohne Pfeil zum Weiterblättern. Claudes Einträge stehen als Kürzel da
-/// („C?“, „C?+“, „CS“, „CS+“), PencilKits als Symbole (Schere, Kopieren, Papierkorb, Duplizieren), unbekannte mit
+/// („Ask“, „Ask+“, „Edit“, „Annotate“ …), PencilKits als Symbole (Schere, Kopieren, Papierkorb, Duplizieren), unbekannte mit
 /// ihrem Titel; Bedienungshilfen lesen immer den vollen Titel. Zwischen zwei Abschnitten liegt ein breiterer Strich.
 /// Passt nicht alles in eine Reihe (`maxWidth`: große Schrift, schmales iPhone), beginnt ein Abschnitt, der nicht mehr
 /// daneben passt, eine neue Reihe, und ein Abschnitt, der allein zu breit ist, bricht um. Die Liste liegt in der Ansicht
@@ -988,7 +997,7 @@ private final class SelectionMenuButton: UIButton {
     init(_ action: UIAction) {
         super.init(frame: .zero)
         let enabled = !action.attributes.contains(.disabled)
-        let color: UIColor = !enabled ? .tertiaryLabel : action.attributes.contains(.destructive) ? .systemRed : .label
+        let color: UIColor = !enabled ? .tertiaryLabel : action.attributes.contains(.destructive) ? Palette.red : .label
         let body = UIFontMetrics(forTextStyle: .body)
         let short = InkCanvasView.shortTitle(of: action)
         // Das Symbol in der Schriftgröße der Kürzel, fest beim Bauen (die Liste wird für jedes Menü neu gebaut und

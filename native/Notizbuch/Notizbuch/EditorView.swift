@@ -10,16 +10,9 @@ enum ToolMode {
 /// Stift, Farbe, Dicke und ob die Menüs sichtbar sind
 @MainActor
 final class ToolState: ObservableObject {
-    static let colors: [UIColor] = [
-        UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1), // schwarz
-        UIColor(red: 0.66, green: 0.66, blue: 0.68, alpha: 1), // grau
-        // Blau, Rot, Grün und Orange wie in Mathias' Notizen (aus seinem Bild gemessen, Display P3)
-        UIColor(displayP3Red: 0x1D / 255.0, green: 0x45 / 255.0, blue: 0x8A / 255.0, alpha: 1), // blau
-        UIColor(displayP3Red: 0x6B / 255.0, green: 0x13 / 255.0, blue: 0x0A / 255.0, alpha: 1), // rot
-        UIColor(displayP3Red: 0x2B / 255.0, green: 0x64 / 255.0, blue: 0x53 / 255.0, alpha: 1), // grün
-        UIColor(displayP3Red: 0xE8 / 255.0, green: 0x9F / 255.0, blue: 0x43 / 255.0, alpha: 1), // orange
-    ]
-    static let colorNames = ["Black", "Gray", "Blue", "Red", "Green", "Orange"]
+    /// Schwarz, Grau, Blau, Rot, Grün, Orange (Palette: zugleich die einzigen Farbtöne der App)
+    static let colors: [UIColor] = Palette.all
+    static let colorNames = Palette.names
     /// Eingestellte Strichbreiten in Seitenpunkten (Seite = 768 Punkte breit, 1 Punkt ≈ 0,27 mm auf A4). Gezeichnet
     /// werden sie anders: PencilKits Stift (.pen) brachte bei Mathias' Druck nur etwa 0,69 + 0,22 × Breite aufs Papier
     /// (gemessen 19.11. an seiner Seite mit den Stufen von 120) und geht nur von etwa 0,88 bis 25,66 Punkte der
@@ -58,6 +51,13 @@ final class ToolState: ObservableObject {
     @Published var guests: Int?
     /// Seitenübersicht (drei Spalten) ist offen
     @Published var overviewShown = false
+    /// Suche im gedruckten Text eines PDFs (Wunsch 5.12.): Feld unter der Leiste offen, Eingabe, Stand („3 of 12“).
+    /// Die Eingabe bleibt beim Schließen und für das nächste Dokument stehen
+    @Published var findShown = false
+    @Published var findText = ""
+    @Published var findStatus = FindStatus()
+    /// Zählt Cmd+F bei schon offenem Feld: Das Feld nimmt dann wieder die Eingabe
+    @Published var findFocusRequest = 0
 
     weak var canvas: CanvasController?
     private var flashTask: Task<Void, Never>?
@@ -77,8 +77,33 @@ final class ToolState: ObservableObject {
     /// Werkzeug, Farbe und Dicke bleiben; am iPhone beginnt jedes Dokument wieder im Nur-Sehen-Modus
     func prepareForDocument() {
         overviewShown = false
+        findShown = false
+        findStatus = FindStatus()
         guests = nil
         if UIDevice.current.userInterfaceIdiom == .phone { viewOnly = true }
+    }
+
+    /// Lupe oder Cmd+F: Suchfeld auf (nur bei PDFs); ist es schon offen, nimmt es wieder die Eingabe
+    func openFind() {
+        guard let canvas, canvas.doc.kind == .pdf else { return }
+        if findShown {
+            findFocusRequest += 1
+            return
+        }
+        findShown = true
+        canvas.openFind(text: findText)
+    }
+
+    /// Kreuz oder Esc: Suchfeld zu, Treffer weg, gelesener Text frei
+    func closeFind() {
+        findShown = false
+        findStatus = FindStatus()
+        canvas?.closeFind()
+    }
+
+    /// Antippen der Lupe: auf und zu
+    func toggleFind() {
+        if findShown { closeFind() } else { openFind() }
     }
 
     /// Doppeltippen am Pencil oder Antippen von WLAN und Akku: Radierer ↔ Stift (vom Lasso aus zum Radierer). Ohne
@@ -138,7 +163,8 @@ struct EditorView: View {
     /// Hinweise stehen unter der Leiste; ohne sie gleich unter der eigenen Zeile, ohne Menüs ganz oben
     private var flashTop: CGFloat {
         if tools.menusHidden { return 10 }
-        return tools.barHidden ? aboveBar + 10 : 64 + aboveBar
+        let find: CGFloat = tools.findShown ? FindBar.height + 6 : 0
+        return (tools.barHidden ? aboveBar + 10 : 64 + aboveBar) + find
     }
 
     // Antippen in der eigenen Zeile am iPad (Wunsch 25.11.)
@@ -172,7 +198,13 @@ struct EditorView: View {
                                     .transition(.opacity)
                             }
                             if !tools.barHidden {
-                                ToolBar(tools: tools, onClose: { tabs.closeEditor() })
+                                ToolBar(tools: tools, onClose: { tabs.closeEditor() },
+                                        canSearch: tabs.activeDocument?.kind == .pdf)
+                                    .padding(.horizontal, 12)
+                                    .transition(.opacity)
+                            }
+                            if tools.findShown {
+                                FindBar(tools: tools)
                                     .padding(.horizontal, 12)
                                     .transition(.opacity)
                             }
@@ -235,6 +267,7 @@ struct EditorView: View {
         .animation(.easeOut(duration: 0.2), value: tools.menuCollapsed)
         .animation(.easeOut(duration: 0.2), value: tools.flash)
         .animation(.easeOut(duration: 0.2), value: tabsShown)
+        .animation(.easeOut(duration: 0.15), value: tools.findShown)
         #if DEBUG
         // Nur für Tests im Simulator: notizbuch://debug/… (CanvasController.debugCommand)
         .onOpenURL { url in
@@ -285,6 +318,33 @@ struct EditorView: View {
                 }
                 return
             }
+            // debug/find?q=…: Suche öffnen und eingeben (wie Lupe und Tippen); &step=next|prev, &submit (Enter), &close,
+            // &hits=N (alle Treffer der Seite N ab 0 ins Protokoll). 0,8 s danach steht der Stand im Protokoll
+            // („Find-Debug: …“), mit dem aktuellen Treffer im Fenster (Punkte)
+            if url.path == "/find" {
+                let tools = self.tools
+                if items.contains(where: { $0.name == "close" }) {
+                    tools.closeFind()
+                } else {
+                    if !tools.findShown { tools.openFind() }
+                    // Kein PDF: bleibt zu, und die Eingabe bleibt die alte (wie beim Tippen, das hier nicht geht)
+                    if tools.findShown, let q = value("q") {
+                        tools.findText = q
+                        tools.canvas?.findTextChanged(q, immediately: true)
+                    }
+                    switch value("step") {
+                    case "next"?: tools.canvas?.stepFind(1)
+                    case "prev"?: tools.canvas?.stepFind(-1)
+                    default: break
+                    }
+                    if items.contains(where: { $0.name == "submit" }) { tools.canvas?.submitFind() }
+                }
+                let page = value("hits").flatMap { Int($0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    NSLog("Find-Debug: %@", tools.canvas?.debugFindState(hitsOf: page) ?? "keine Leinwand")
+                }
+                return
+            }
             // debug/awake?lowpower=1|0|auto&seconds=N: Stromsparmodus vortäuschen, Frist verkürzen; meldet den Stand
             if url.path == "/awake" {
                 KeepAwake.shared.debug(lowPower: value("lowpower"), seconds: value("seconds").flatMap { Double($0) })
@@ -319,6 +379,11 @@ struct CanvasRepresentable: UIViewControllerRepresentable {
         controller.onGuests = { [weak tools] guests in
             if tools?.canvas?.doc.id == id { tools?.guests = guests }
         }
+        // Stand der Suche nur für das Dokument, das gerade zu sehen ist (wie die Gästezahl)
+        controller.onFindStatus = { [weak tools] status in
+            guard let tools, tools.canvas?.doc.id == id, tools.findStatus != status else { return }
+            tools.findStatus = status
+        }
         controller.onToggleMenus = { [weak tools] in tools?.toggleMenus() }
         controller.onToggleEraser = { [weak tools] in tools?.toggleEraser() }
         controller.onToggleLasso = { [weak tools] in tools?.toggleLasso() }
@@ -345,6 +410,8 @@ struct CanvasRepresentable: UIViewControllerRepresentable {
 struct ToolBar: View {
     @ObservedObject var tools: ToolState
     let onClose: () -> Void
+    /// Lupe für die Suche im gedruckten Text (nur bei PDFs)
+    var canSearch = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var colorScheme
 
@@ -361,6 +428,9 @@ struct ToolBar: View {
             ViewThatFits(in: .horizontal) {
                 bar(spacing: 14, compact: false)
                 bar(spacing: 8, compact: false)
+                // Mit der Lupe (PDFs) wird die Leiste etwas breiter: am iPad mini hochkant erst noch enger, bevor
+                // Farben und Dicken in Menüs wandern
+                bar(spacing: 6, compact: false)
                 bar(spacing: 7, compact: true)
             }
         }
@@ -372,6 +442,7 @@ struct ToolBar: View {
         return HStack(spacing: spacing) {
             backButton(spacing: spacing, edge: edge, rim: rim, wide: wide)
             Button { tools.overviewShown = true } label: { Image(systemName: "square.grid.3x3").cell(wide) }
+            if canSearch { searchButton(wide) }
             divider
             if tools.viewOnly {
                 shareMenu(wide)
@@ -398,7 +469,10 @@ struct ToolBar: View {
                 // Am iPhone ist zu wenig Platz: Werkzeuge in einem Menü
                 modeMenu(wide)
             } else {
-                modeButton(.pointer, symbol: "scribble", tint: Color(uiColor: PointerOverlay.ownColor))
+                // Zeigestift nur in Mathias' App (Vorführen beim Live-Teilen)
+                if !Edition.isWalter {
+                    modeButton(.pointer, symbol: "scribble", tint: Color(uiColor: PointerOverlay.ownColor))
+                }
                 modeButton(.eraser, symbol: "eraser")
                 modeButton(.lasso, symbol: "lasso")
             }
@@ -472,6 +546,25 @@ struct ToolBar: View {
         .barBackground()
     }
 
+    /// Lupe: Suchfeld auf und zu. Cmd+F öffnet es immer (und gibt ihm die Eingabe), daher ein eigener unsichtbarer Knopf
+    private func searchButton(_ wide: Bool) -> some View {
+        Button { tools.toggleFind() } label: {
+            Image(systemName: "magnifyingglass")
+                .padding(5)
+                .background(tools.findShown ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .cell(wide)
+        }
+        .accessibilityLabel("Search")
+        .background {
+            Button("Search") { tools.openFind() }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
     private func shareMenu(_ wide: Bool) -> some View {
         HStack(spacing: 4) {
             shareMenuButton(wide)
@@ -485,25 +578,30 @@ struct ToolBar: View {
 
     private func shareMenuButton(_ wide: Bool) -> some View {
         Menu {
-            Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
-            if tools.guests != nil {
-                Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
-                    Label("Stop Live Sharing", systemImage: "xmark.circle")
+            // Walters App: nur Exportieren (kein Live-Teilen, keine Ausgänge an Claude und ChatGPT)
+            if !Edition.isWalter {
+                Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
+                if tools.guests != nil {
+                    Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
+                        Label("Stop Live Sharing", systemImage: "xmark.circle")
+                    }
                 }
+                Divider()
             }
-            Divider()
             Button { share(.pagePDF) } label: { Label("This Page as PDF", systemImage: "doc") }
             Button { share(.pageImage) } label: { Label("This Page as Image", systemImage: "photo") }
             Button { share(.documentPDF) } label: { Label("Everything as PDF", systemImage: "doc.on.doc") }
-            Divider()
-            Menu {
-                Button { share(.sendTo("claude")) } label: { Label("This Page", systemImage: "doc") }
-                Button { share(.sendDocumentTo("claude")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
-            } label: { Label("Send to Claude", systemImage: "tray.and.arrow.up") }
-            Menu {
-                Button { share(.sendTo("chatgpt")) } label: { Label("This Page", systemImage: "doc") }
-                Button { share(.sendDocumentTo("chatgpt")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
-            } label: { Label("Send to ChatGPT", systemImage: "tray.and.arrow.up") }
+            if !Edition.isWalter {
+                Divider()
+                Menu {
+                    Button { share(.sendTo("claude")) } label: { Label("This Page", systemImage: "doc") }
+                    Button { share(.sendDocumentTo("claude")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
+                } label: { Label("Send to Claude", systemImage: "tray.and.arrow.up") }
+                Menu {
+                    Button { share(.sendTo("chatgpt")) } label: { Label("This Page", systemImage: "doc") }
+                    Button { share(.sendDocumentTo("chatgpt")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
+                } label: { Label("Send to ChatGPT", systemImage: "tray.and.arrow.up") }
+            }
         } label: {
             Image(systemName: "square.and.arrow.up").cell(wide)
         }
@@ -519,7 +617,9 @@ struct ToolBar: View {
     private func modeMenu(_ wide: Bool) -> some View {
         Menu {
             Button { tools.mode = .pen } label: { Label("Pen", systemImage: "pencil.tip") }
-            Button { tools.mode = .pointer } label: { Label("Pointer", systemImage: "scribble") }
+            if !Edition.isWalter {
+                Button { tools.mode = .pointer } label: { Label("Pointer", systemImage: "scribble") }
+            }
             Button { tools.mode = .eraser } label: { Label("Eraser", systemImage: "eraser") }
             Button { tools.mode = .lasso } label: { Label("Lasso", systemImage: "lasso") }
         } label: {
@@ -628,6 +728,68 @@ struct ToolBar: View {
                                         width: diameter, height: diameter)).fill()
         }
         return Image(uiImage: image.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
+    }
+}
+
+/// Suchfeld unter der Leiste (Wunsch 5.12.): Eingabe, Stand („3 of 12“), voriger und nächster Treffer, schließen.
+/// Gesucht wird beim Tippen (auch mit dem Pencil ins Feld geschrieben); Enter zeigt den aktuellen Treffer und schließt
+/// die Tastatur, weiter geht es mit den Pfeilen. Mit Tastatur: Cmd+G und Shift+Cmd+G, Esc schließt
+struct FindBar: View {
+    @ObservedObject var tools: ToolState
+    @FocusState private var focused: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    static let height: CGFloat = 44
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search in this PDF", text: $tools.findText)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($focused)
+                .onSubmit { tools.canvas?.submitFind() }
+                .padding(.leading, 4)
+            if !tools.findStatus.text.isEmpty {
+                Text(tools.findStatus.text)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 4)
+            }
+            button("chevron.up", label: "Previous Match") { tools.canvas?.stepFind(-1) }
+                .disabled(!tools.findStatus.canStep)
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+            button("chevron.down", label: "Next Match") { tools.canvas?.stepFind(1) }
+                .disabled(!tools.findStatus.canStep)
+                .keyboardShortcut("g", modifiers: .command)
+            button("xmark", label: "Close Search") { tools.closeFind() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .font(.body)
+        .tint(.primary)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(height: Self.height)
+        // Am iPad ein festes Feld in der Mitte, am iPhone über die Breite wie die Leiste
+        .frame(maxWidth: sizeClass == .compact ? 600 : 440)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+        .onAppear { DispatchQueue.main.async { focused = true } }
+        .onChange(of: tools.findFocusRequest) { _, _ in focused = true }
+        .onChange(of: tools.findText) { _, text in tools.canvas?.findTextChanged(text) }
+    }
+
+    private func button(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.medium))
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
     }
 }
 

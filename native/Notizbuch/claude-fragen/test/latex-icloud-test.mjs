@@ -1,4 +1,5 @@
 // Test für latex.mjs: Gleitumgebungen auf der langen Seite und iCloud-Abgleich (braucht latexmk, pdflatex, pdftotext)
+// Die Projekte hier haben "ansicht": "lang": Getestet wird die lange Seite (seit 6.12. nicht mehr Standard, A4 ist es).
 // node test/latex-icloud-test.mjs [texbin]
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -15,6 +16,10 @@ const texbin = process.argv[2] || (fs.existsSync("/Library/TeX/texbin/latexmk") 
 const pdftotext = ["/usr/bin/pdftotext", "/opt/homebrew/bin/pdftotext", "/usr/local/bin/pdftotext"].find((b) => fs.existsSync(b));
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-icloud-")));
+// Am Mac lägen sonst echte Ordner im Weg: das Schreib-Budget des Helfers (BETTERNOTES_HELFER_HOME), die iCloud-Projekte
+// (~/Documents/ClaudeCode/Notizbuch) und iCloud Drive (RC-Runde 6.12.)
+process.env.BETTERNOTES_HELFER_HOME = path.join(root, "helfer");
+fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
 const icloud = path.join(root, "iCloud");
 const proj = path.join(root, "projekte", "SKR");
 fs.mkdirSync(path.join(icloud, "SKR"), { recursive: true });
@@ -32,7 +37,7 @@ const api = async (method, p, { json } = {}) => {
 const logs = [];
 let clock = Date.now();
 const H = L.create({ api, upload: async () => {}, log: (...a) => logs.push(a.join(" ")), now: () => clock,
-  getConfig: () => ({ latex: { wurzeln: [path.dirname(proj)], texbin, icloud } }) });
+  getConfig: () => ({ latex: { wurzeln: [path.dirname(proj)], texbin, icloud, icloudProjekte: path.join(root, "icloud-lokal") } }) });
 
 // ---------- Gleitumgebungen ----------
 const body = (pre = "") => ["\\documentclass[11pt]{article}", "\\usepackage[a4paper,margin=2cm]{geometry}", pre,
@@ -55,7 +60,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk")) || !pdftotext) {
   console.log("latexmk oder pdftotext fehlt: übersprungen");
 } else {
   const cases = { ohne: "", float: "\\usepackage{float}", block: "\\usepackage{float}\n" + block };
-  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "SKR", dateien: Object.keys(cases).map((k) => k + ".tex") }));
+  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "SKR", ansicht: "lang", dateien: Object.keys(cases).map((k) => k + ".tex") }));
   const project = L.findProjects([path.dirname(proj)])[0];
   for (const [name, pre] of Object.entries(cases)) {
     fs.writeFileSync(path.join(proj, name + ".tex"), body(pre));
@@ -75,7 +80,7 @@ if (fs.existsSync(path.join(texbin, "latexmk")) && pdftotext) {
   const words = "game strategy equilibrium probability Markov chain optimal transport martingale value".split(" ");
   const par = (k) => Array.from({ length: 140 }, (_, i) => words[(i * 7 + k) % words.length]).join(" ") + ".";
   const paras = Array.from({ length: 150 }, (_, k) => (k % 15 === 0 ? `\\section{Part ${k / 15 + 1}}\n` : "") + par(k) + "\n");
-  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "SKR", dateien: ["lang.tex"] }));
+  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "SKR", ansicht: "lang", dateien: ["lang.tex"] }));
   fs.writeFileSync(path.join(proj, "lang.tex"), ["\\documentclass[11pt]{article}", "\\usepackage[a4paper,margin=2cm]{geometry}",
     "\\begin{document}", "\\pagenumbering{roman}", "\\title{Long}\\maketitle", "\\pagenumbering{arabic}", ...paras, "\\end{document}", ""].join("\n"));
   const project = L.findProjects([path.dirname(proj)])[0];
@@ -102,7 +107,7 @@ if (fs.existsSync(path.join(texbin, "latexmk")) && pdftotext) {
 // ---------- iCloud-Abgleich ----------
 {
   const remote = path.join(icloud, "SKR", "paper.tex"), local = path.join(proj, "paper.tex");
-  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "SKR", dateien: ["paper.tex"],
+  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "SKR", ansicht: "lang", dateien: ["paper.tex"],
     icloud: { "paper.tex": "SKR/paper.tex", "refs.bib": "SKR/sub/refs.bib", "../boese.tex": "SKR/x.tex" } }));
   const project = () => L.findProjects([path.dirname(proj)])[0];
   fs.writeFileSync(remote, "A");

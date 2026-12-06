@@ -204,8 +204,9 @@ export const projekteMethods = {
     return json({ ok: true, id, ordner });
   },
 
-  /// Aus der App: eine neue LaTeX-Datei aus der Vorlage in einem iCloud-Projekt ({name}, ohne Endung)
-  requestTex(name, body) {
+  /// Aus der App: eine neue LaTeX-Datei aus der Vorlage in einem iCloud-Projekt ({name}, ohne Endung). konto: wer sie
+  /// anlegt (der Helfer nimmt dessen Namen als Autor, etwa Walter in einem mit ihm geteilten Ordner)
+  requestTex(name, body, konto = null) {
     const p = this.findProject(name);
     if (!p) return fail(this.unknownProject(), "unknown", 404);
     const title = typeof body?.name === "string" ? body.name.normalize("NFC").replace(/\s+/g, " ").trim() : "";
@@ -215,7 +216,7 @@ export const projekteMethods = {
     this.sql.exec("DELETE FROM projekt_ops WHERE k = ? AND kind = 'tex' AND status IS NULL AND json_extract(data, '$.name') = ?", p.k, title);
     const id = crypto.randomUUID();
     this.sql.exec("INSERT INTO projekt_ops (id, k, kind, data, created) VALUES (?, ?, 'tex', ?, ?)",
-      id, p.k, JSON.stringify({ name: title }), Date.now() / 1000);
+      id, p.k, JSON.stringify({ name: title, ...(konto ? { konto } : {}) }), Date.now() / 1000);
     this.broadcast(null, { type: "projekt" }, "helper");
     return json({ ok: true, id, ordner: p.ordner, name: title });
   },
@@ -302,7 +303,7 @@ export const projekteMethods = {
   },
 
   /// /api/projekte…  (Helfer, Connector) und /api/neu/<id> (Apps)
-  async projekteRoute(request, url, id, sub, extra) {
+  async projekteRoute(request, url, id, sub, extra, who = null) {
     const method = request.method;
     if (!id && method === "GET") return json({ projekte: this.projectList(), ops: this.projectOps() });
     if (!id && method === "PUT") return this.putProjects(await safeJSON(request));
@@ -311,7 +312,7 @@ export const projekteMethods = {
     if (id && sub === "dateien" && method === "GET") return this.projectFile(id, url.searchParams.get("pfad"));
     if (id && sub === "ops" && method === "POST") return this.addProjectOp(id, await safeJSON(request), "api");
     if (id && sub === "anlegen" && method === "POST") return this.requestProject(id);
-    if (id && sub === "tex" && method === "POST") return this.requestTex(id, await safeJSON(request));
+    if (id && sub === "tex" && method === "POST") return this.requestTex(id, await safeJSON(request), who?.id || null);
     if (id && sub === "ablegen" && method === "POST") {
       const type = (url.searchParams.get("type") || "").toLowerCase();
       return this.ablegen(id, await request.arrayBuffer(), { title: url.searchParams.get("title"), md: type === "md" || type === "markdown" });

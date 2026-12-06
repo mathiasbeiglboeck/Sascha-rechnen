@@ -62,7 +62,8 @@ async function main() {
   fs.writeFileSync(path.join(FAKE, "help.json"), JSON.stringify({ version: "new" }));
   fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({
     url: BASE, key: KEY, claude: path.join(S, "fake-claude"), retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2,
-    pollSeconds: 300, latex: { wurzeln: [ROOT] },
+    // iCloud-Pfade im Test-Ordner: am Mac sonst die echten iCloud-Projekte und iCloud Drive (RC-Runde 6.12.)
+    pollSeconds: 300, latex: { wurzeln: [ROOT], icloudProjekte: path.join(TMP, "icloud-lokal"), icloud: path.join(TMP, "icloud-drive") },
   }), { mode: 0o600 });
   const out = fs.openSync(path.join(TMP, "helfer.out"), "a");
   helper = spawn(process.execPath, [path.join(S, "..", "helfer.mjs")], {

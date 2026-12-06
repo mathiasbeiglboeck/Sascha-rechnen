@@ -27,7 +27,11 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     let canvas = InkCanvasView()
     private let pagesView = UIView()
     private(set) var pdf: CGPDFDocument? {
-        didSet { if pdf !== oldValue { linksChanged() } }
+        didSet {
+            guard pdf !== oldValue else { return }
+            linksChanged()
+            findPDFChanged()
+        }
     }
     /// Ob `pdf` vom Helfer aus LaTeX gesetzt ist (einmal je PDF nachgesehen)
     private var latexCheck: (pdf: CGPDFDocument, isLaTeX: Bool)?
@@ -98,6 +102,23 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private let askOverlay = AskOverlay()
     /// Was Claude bei „Claude schreiben lassen“ ins Dokument geschrieben hat: über den Seiten, unter der Tinte
     private let notesOverlay = NotesOverlay()
+    /// Lücken in LaTeX-Dokumenten (Gaps.swift): Streifen unter der Tinte, Knöpfe „Typeset“ und „×“ darüber
+    private let gapOverlay = GapOverlay()
+    /// Stand der Lücken am Server (nil: noch nicht geholt, oder kein LaTeX-Dokument)
+    private var gapState: GapState?
+    /// Eigene Aufträge für Lücken, bis ihr Ergebnis hier zu sehen ist (das neue PDF ist da) oder sie scheiterten
+    private var gapLocal: [String: LocalGapOp] = [:]
+    /// Gescheiterte Aufträge, deren Meldung schon erschien
+    private var gapFailuresShown = Set<String>()
+    private var gapFetch: Task<Void, Never>?
+    /// Neu nachsehen, ob in den Lücken Handschrift steht („Typeset“ statt „×“), kurz nach dem Schreiben
+    private var gapInkCheck: DispatchWorkItem?
+    /// Suche im gedruckten Text des PDFs (Lupe in der Leiste): Stand und Treffer, über den Seiten unter der Tinte
+    let finder = PDFFinder()
+    /// So viel ist der untere Rand der Leinwand gerade größer, weil die Tastatur der Suche sie verdeckt
+    fileprivate var findKeyboardInset: CGFloat = 0
+    /// Stand der Suche fürs Feld unter der Leiste („3 of 12“ …)
+    var onFindStatus: (FindStatus) -> Void = { _ in }
     private let askTap = MarkTapGesture()
     private var askWatch: AnyCancellable?
     private weak var answerCard: AnswerCardController?
@@ -210,6 +231,14 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // Notizen von Claude: gleich über den Seiten, unter der Tinte, wie die Seiten mitskaliert
         notesOverlay.layer.anchorPoint = .zero
         canvas.insertSubview(notesOverlay, aboveSubview: pagesView)
+        // Treffer der Suche: gleich über den Seiten, unter den Notizen und der Tinte
+        canvas.insertSubview(finder.overlay, aboveSubview: pagesView)
+        // Lücken (LaTeX): Streifen gleich über den Seiten, unter der Tinte
+        canvas.insertSubview(gapOverlay.bands, aboveSubview: pagesView)
+        finder.anchor = { [weak self] in self?.findAnchor() ?? (0, 0) }
+        finder.onReveal = { [weak self] in self?.revealFind($0) }
+        finder.onStatus = { [weak self] in self?.onFindStatus($0) }
+        finder.onKeyboard = { [weak self] in self?.findKeyboardChanged() }
 
         // Eigener Radierer: kleiner Kreis, löscht jeden Strich, den der Kreis berührt
         eraserGesture.addTarget(self, action: #selector(handleErase(_:)))
@@ -243,7 +272,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         canvas.selectionInk = { [weak self] in self?.selectionInkOnCanvas() }
         canvas.onSelectionAhead = { [weak self] in self?.rebaseLassoDrawing() }
         canvas.onPanelHover = { [weak self] hovering in self?.panelHover(hovering) }
-        // Markierungen der Fragen über der Tinte; Antippen öffnet die Antwort
+        // Knöpfe an den Lücken über der Tinte, darüber die Markierungen der Fragen; Antippen öffnet die Antwort
+        canvas.addSubview(gapOverlay.controls)
         canvas.addSubview(askOverlay)
         askTap.drawing = canvas.drawingGestureRecognizer
         askTap.delegate = self
@@ -444,6 +474,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         detach()
         // Die Seitenübersicht gehört jetzt zum nächsten Tab (ihr Rückruf hielte sonst diese Leinwand fest)
         onPagesChanged = nil
+        // Gelesener Text und Treffer gehören zu diesem Dokument
+        finder.close()
     }
 
     /// Ist ein Strich unterwegs oder eben abgesetzt (PencilKit übernimmt ihn erst kurz danach in die Zeichnung)?
@@ -793,8 +825,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
                     if self.socketFresh {
                         self.socketFresh = false
                         self.syncCycle()
-                        // Ebenso die Fragen an Claude (Antworten, die ohne Verbindung kamen)
+                        // Ebenso die Fragen an Claude (Antworten, die ohne Verbindung kamen) und die Lücken
                         self.sync.asks.refresh(self.doc.id)
+                        self.refreshGaps()
                     }
                     if case .string(let text) = message { self.handleLive(text) }
                     self.receive(task)
@@ -823,7 +856,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             guard let id = obj["id"] as? String, let author = obj["from"] as? String,
                   let pts = obj["pts"] as? [[Double]] else { return }
             let points = pts.compactMap { $0.count >= 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
-            let color = PointerOverlay.color(hex: obj["color"] as? String) ?? PointerOverlay.pink
+            let color = PointerOverlay.color(hex: obj["color"] as? String) ?? PointerOverlay.fallbackColor
             canvas.bringSubviewToFront(pointerOverlay)
             pointerOverlay.add(id: id, author: author, points: points, end: obj["end"] as? Bool ?? false, color: color)
         case "pages":
@@ -846,6 +879,10 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         case "asks":
             // Fragen an Claude haben sich geändert (neue Antwort, gelöscht, verschoben): Liste holen
             sync.asks.hint(doc.id, v: (obj["v"] as? NSNumber)?.intValue)
+        case "luecken":
+            // Lücken oder Aufträge dafür haben sich geändert (der Mac hat gesetzt, ein anderes Gerät schickte einen Auftrag)
+            if let v = (obj["v"] as? NSNumber)?.intValue, let known = gapState?.v, v <= known { return }
+            refreshGaps()
         case "presence":
             guests = obj["guests"] as? Int ?? 0
             onGuests(shared || guests > 0 ? guests : nil)
@@ -867,6 +904,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         sendView()
+        if finder.isOpen { finder.overlay.visibleChanged(visiblePageRect()) }
     }
 
     // Die Liste einer Lasso-Auswahl steht fest im Fenster; scrollt oder zoomt die Seite, passt sie nicht mehr zur
@@ -1031,6 +1069,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         lasso = mode == .lasso
         pointing = mode == .pointer
         applyTool()
+        // In „Nur sehen“ keine Knöpfe an den Lücken
+        reloadGapMarks()
     }
 
     /// Der Stift für Farbe und Dicke (siehe makeInkingTool)
@@ -1120,7 +1160,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // Bei jedem Aufruf nachsehen: PencilKit könnte eine Geste neu anlegen oder wieder einschalten
         let onCanvas = (canvas.gestureRecognizers ?? []).filter { $0 !== appHover && Self.watchesPencil($0) }
         let pencilKitViews = canvas.subviews.filter {
-            $0 !== pagesView && $0 !== pointerOverlay && $0 !== askOverlay && $0 !== notesOverlay
+            $0 !== pagesView && $0 !== pointerOverlay && $0 !== askOverlay && $0 !== notesOverlay && $0 !== finder.overlay
+                && $0 !== gapOverlay.bands && $0 !== gapOverlay.controls
         }
         for g in onCanvas + pencilKitViews.flatMap({ Self.pencilWatchers(in: $0) })
         where g.isEnabled && !pausedPencilKitHover.contains(where: { $0 === g }) {
@@ -1440,6 +1481,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         updatePixelScale()
         updateContentSize()
         reloadAskMarks()
+        reloadGapMarks(fetch: gapState == nil)
+        finder.layoutChanged(layout.frames)
     }
 
     /// Alle Seiten neu anlegen, wenn sich Reihenfolge oder Inhalt der Seiten geändert hat
@@ -1467,8 +1510,15 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         notesOverlay.bounds = pagesView.bounds
         notesOverlay.layer.position = .zero
         notesOverlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.transform = .identity
+        finder.overlay.bounds = pagesView.bounds
+        finder.overlay.layer.position = .zero
+        finder.overlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.scale = s
         askOverlay.layout(scale: s)
+        gapOverlay.layout(scale: s, pageBounds: pagesView.bounds)
         canvas.contentSize = CGSize(width: PageLayout.width * s, height: layout.totalHeight * s)
+        if finder.isOpen { finder.overlay.visibleChanged(visiblePageRect()) }
     }
 
     /// Unterkante der Tinte in Seitenpunkten (nil = keine Tinte)
@@ -1500,6 +1550,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         localChanged = true
         syncSoon()
         growIfNeeded()
+        gapInkChanged()
         pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.saveNow() }
         pendingSave = work
@@ -1511,7 +1562,11 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         pagesView.transform = CGAffineTransform(scaleX: s, y: s)
         pointerOverlay.transform = CGAffineTransform(scaleX: s, y: s)
         notesOverlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.transform = CGAffineTransform(scaleX: s, y: s)
+        finder.overlay.scale = s
+        if finder.isOpen { finder.overlay.visibleChanged(visiblePageRect()) }
         askOverlay.layout(scale: s)
+        gapOverlay.layout(scale: s)
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -2465,7 +2520,7 @@ extension CanvasController {
         holdRing.path = UIBezierPath(arcCenter: CGPoint(x: r, y: r), radius: r + 5, startAngle: -.pi / 2,
                                      endAngle: 1.5 * .pi, clockwise: true).cgPath
         holdRing.fillColor = nil
-        holdRing.strokeColor = UIColor.systemBlue.cgColor
+        holdRing.strokeColor = Palette.blue.cgColor
         holdRing.lineWidth = 2.5
         holdRing.lineCap = .round
         holdRing.strokeEnd = 0
@@ -2498,43 +2553,72 @@ extension CanvasController {
 
 // MARK: Claude fragen: Frage mit dem Lasso markieren, Antwort an ihrer Markierung lesen
 
+/// Ein Eintrag Claudes im Menü einer Auswahl: schnell oder gründlich (`effort`), die Art des Auftrags (`mode`, nil: Frage),
+/// der volle Titel (Bedienungshilfen), das Kürzel in der Liste und ein Symbol (UIKits Menü)
+fileprivate typealias AskMenuEntry = (effort: String, mode: String?, title: String, short: String, symbol: String)
+
 extension CanvasController: UIGestureRecognizerDelegate {
     /// Seitenstand dieses Dokuments jetzt (ms; 0 = nie Seiten geändert)
     private var currentPagesVersion: Int { store.documents.first { $0.id == doc.id }?.pagesVersion ?? 0 }
 
-    /// „Claude fragen“ und „Claude gründlich fragen“ vorn im Menü einer Lasso-Auswahl, dazu „Claude schreiben lassen“
-    /// (schnell und gründlich): Die markierte Schrift ist dann ein Auftrag, Claude schreibt ins Dokument. Die Liste einer
-    /// Auswahl zeigt sie als Kürzel (C?, C?+, CS, CS+; Wunsch 27.11.), Bedienungshilfen und UIKits Menü den Titel.
-    /// Im LaTeX-Modus (Wunsch 3.12., vorher CL, CL+): CLD ändert die LaTeX-Quelle direkt und räumt den Kommentar weg
-    /// („write“; CLD+ dasselbe gründlich), CLC und CLC+ (gründlich) lassen Text und Kommentar stehen und schreiben einen grünen Ersetzungsvorschlag
-    /// unter die Stelle („suggest“), CLA übernimmt einen solchen Vorschlag: ersetzt den Text, macht ihn schwarz und räumt
-    /// den Kommentar weg („approve“), CLX verwirft ihn: nur der grüne Block kommt weg („discard“). Nur in Dokumenten, die der Helfer aus LaTeX setzt, antippbar (dort dafür CS, CS+
-    /// nicht: Claude schreibt dort nicht ins Dokument)
+    /// Claudes Einträge vorn im Menü einer Lasso-Auswahl. Die Liste einer Auswahl zeigt sie alle auf einmal als Kürzel
+    /// (Wunsch 27.11., Namen seit 6.12.), Bedienungshilfen und UIKits Menü den Titel. Nur, was im Dokument geht (Wunsch
+    /// 6.12.: einfacher; vorher standen die übrigen ausgegraut da):
+    /// - nur in einem Dokument, das der Helfer aus LaTeX setzt: Edit, Edit+ ändern die Quelle und räumen den Kommentar
+    ///   weg („write“, schnell und gründlich), Suggestion, Suggestion+ lassen Text und Kommentar stehen und schreiben einen
+    ///   grünen Ersetzungsvorschlag unter die Stelle („suggest“). Einen grünen Vorschlag übernimmt er mit einem Hakerl
+    ///   daneben und Edit, verwirft ihn mit einem X und Edit (bis 245 eigene Einträge CLA „approve“ und CLX „discard“;
+    ///   Server und Helfer kennen sie noch)
+    /// - überall Annotate, Annotate+ (früher CS, „Claude schreiben lassen“: Die markierte Schrift ist ein Auftrag, Claude
+    ///   schreibt ins Dokument; in LaTeX-Dokumenten als „annotate“, weil „write“ dort Edit ist) und Ask, Ask+ (fragen)
     private func askMenuItems(_ context: SelectionMenuContext) -> [UIMenuElement] {
         askEntries().map { entry in
             UIAction(title: entry.title, image: UIImage(systemName: entry.symbol),
-                     identifier: InkCanvasView.shortTitleIdentifier(entry.short),
-                     attributes: entry.on ? [] : .disabled) { [weak self] _ in
-                self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
+                     identifier: InkCanvasView.shortTitleIdentifier(entry.short)) { [weak self] _ in
+                if entry.mode == "space" {
+                    self?.spaceBelowSelection(from: context)
+                } else {
+                    self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
+                }
             }
         }
     }
 
-    /// Die Einträge von askMenuItems; `on`: antippbar
-    private func askEntries() -> [(effort: String, mode: String?, title: String, short: String, symbol: String, on: Bool)] {
+    /// Die Einträge von askMenuItems, in ihrer Reihenfolge: Ask, Ask+ immer zuletzt, direkt vor der Schere. In
+    /// LaTeX-Dokumenten vorn Typeset (die markierte Handschrift an dieser Stelle in die .tex setzen) und + Space (Platz
+    /// unter der Auswahl schaffen; sonst zieht man dafür eine gerade Linie mit dem Lasso), Wunsch 6.12. Walters App
+    /// (Edition.isWalter): Typeset, + Space, Edit, Edit+, Ask, Ask+
+    private func askEntries() -> [AskMenuEntry] {
         let latex = isLaTeXDocument
-        return [
-            ("quick", nil, "Ask Claude", "C?", "questionmark.bubble", true),
-            ("thorough", nil, "Ask Claude Thoroughly", "C?+", "text.bubble", true),
-            ("quick", "write", "Let Claude Write", "CS", "pencil.line", !latex),
-            ("thorough", "write", "Let Claude Write Thoroughly", "CS+", "square.and.pencil", !latex),
-            ("quick", "write", "Edit LaTeX Directly", "CLD", "doc.text", latex),
-            ("thorough", "write", "Edit LaTeX Directly, Thoroughly", "CLD+", "doc.text.magnifyingglass", latex),
-            ("quick", "suggest", "Write LaTeX Suggestion", "CLC", "text.badge.plus", latex),
-            ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "CLC+", "doc.richtext", latex),
-            ("quick", "approve", "Accept LaTeX Suggestion", "CLA", "checkmark.seal", latex),
-            ("quick", "discard", "Discard LaTeX Suggestion", "CLX", "xmark.seal", latex),
+        let typeset: [AskMenuEntry] = latex ? [
+            ("quick", "typeset", "Typeset Handwriting into LaTeX", "Typeset", "text.badge.checkmark"),
+            ("quick", "space", "Make Space Below", "+ Space", "arrow.up.and.down.text.horizontal"),
+        ] : []
+        if Edition.isWalter {
+            let edit: [AskMenuEntry] = latex ? [
+                ("quick", "write", "Edit LaTeX", "Edit", "doc.text"),
+                ("thorough", "write", "Edit LaTeX Thoroughly", "Edit+", "doc.text.magnifyingglass"),
+            ] : []
+            return typeset + edit + [
+                ("quick", nil, "Ask Claude", "Ask", "questionmark.bubble"),
+                ("thorough", nil, "Ask Claude Thoroughly", "Ask+", "text.bubble"),
+            ]
+        }
+        let edit: [AskMenuEntry] = latex ? [
+            ("quick", "write", "Edit LaTeX", "Edit", "doc.text"),
+            ("thorough", "write", "Edit LaTeX Thoroughly", "Edit+", "doc.text.magnifyingglass"),
+            ("quick", "suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus"),
+            ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "Suggestion+", "doc.richtext"),
+        ] : []
+        let annotate: [AskMenuEntry] = [
+            ("quick", latex ? "annotate" : "write", "Let Claude Annotate", "Annotate", "pencil.line"),
+            ("thorough", latex ? "annotate" : "write", "Let Claude Annotate Thoroughly", "Annotate+", "square.and.pencil"),
         ]
+        let ask: [AskMenuEntry] = [
+            ("quick", nil, "Ask Claude", "Ask", "questionmark.bubble"),
+            ("thorough", nil, "Ask Claude Thoroughly", "Ask+", "text.bubble"),
+        ]
+        return typeset + edit + annotate + ask
     }
 
     /// Rechteck des zuletzt gezogenen Lassos auf der Leinwand (nil: keins): Das Menü der Auswahl geht daneben auf. Dazu,
@@ -2631,6 +2715,16 @@ extension CanvasController: UIGestureRecognizerDelegate {
         }
         // Ein anderer Weg nach einem ∞: PencilKits Menü wieder wie sonst
         canvas.menuBlockedUntil = .distantPast
+        // Gerade Linie in einem LaTeX-Dokument: nach unten Platz schaffen, in einer Lücke nach oben sie verkleinern (Wunsch
+        // 6.12.). Ob der Weg nicht doch eine Auswahl verschoben hat, zeigt sich erst, wenn PencilKit fertig ist; sonst
+        // geht es weiter wie bei jedem kurzen Weg (es gibt danach keine Auswahl)
+        if !viewOnly, doc.kind == .pdf, isLaTeXDocument, let line = GapLine.detect(points, scale: s) {
+            let before = start ?? (drawing: canvas.drawing, k: k)
+            let ended = Date()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.gapLineSettled(line, before: before, ended: ended)
+            }
+        }
         guard LassoGeometry.area(points) * s * s >= 400 else {
             // Begann der Zug im Lasso, hat er dessen Auswahl verschoben: Für die Liste daneben taugt noch seine Größe
             if let old = lassoPath, old.bounds.insetBy(dx: -8 / s, dy: -8 / s).contains(points[0]) {
@@ -2699,6 +2793,17 @@ extension CanvasController: UIGestureRecognizerDelegate {
             onFlashTimed("Please circle the question with the lasso again", 2.5)
             return
         }
+        sendAsk(lasso, effort: effort, mode: mode)
+    }
+
+    /// Die Frage (der Auftrag) zu den Strichen in `lasso` (Seitenpunkte), nach askClaude oder vom Knopf „Typeset“ an einer
+    /// Lücke (`gap`: deren Kennung; dann ist das Lasso die Lücke selbst)
+    private func sendAsk(_ lasso: LassoPath, effort: String, mode: String?, gap: String? = nil) {
+        guard k > 0, !viewOnly else { return }
+        guard sync.isConfigured else {
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
+            return
+        }
         // Striche, die mindestens zur Hälfte im Lasso liegen (sonst die, deren Mitte darin liegt)
         let toCanvas = CGAffineTransform(scaleX: k, y: k)
         let polygon = lasso.points.map { $0.applying(toCanvas) }
@@ -2735,11 +2840,13 @@ extension CanvasController: UIGestureRecognizerDelegate {
         // Notizen von Claude: die der Seite der Frage für ihr Bild, die der Seiten um sie für die Seiten dazu (fehlt
         // einer der gesetzte Text, wird darauf gewartet; die Markierung wartet nur auf die Seite der Frage)
         let pageNotes = settledNotes(pages: page...page), spanNotes = settledNotes(pages: span)
-        let ask = Ask(id: UUID().uuidString, status: "local",
+        var ask = Ask(id: UUID().uuidString, status: "local",
                       anchor: AskAnchor(page: page, x: Double(local.minX), y: Double(local.minY),
                                         w: Double(local.width), h: Double(local.height)),
                       pv: currentPagesVersion, effort: effort, created: Date().timeIntervalSince1970,
                       from: isPad ? "iPad" : "iPhone", mode: mode)
+        // Typeset: die Lücke, in der die Handschrift steht (der Mac schließt sie danach)
+        if mode == "typeset" { ask.luecke = gap ?? gapID(containing: rect) }
         lassoPath = nil
         movedLasso = nil
         // Auswahl aufheben, sobald das Menü weg ist
@@ -2767,8 +2874,10 @@ extension CanvasController: UIGestureRecognizerDelegate {
                 }
                 // Die Markierung gleich; hinauf geht die Frage, sobald die Seiten um sie fertig sind
                 asks.add(id, ask, preparing: true)
-                let what = mode == "write" ? "Request" : mode == "suggest" ? "Suggestion request"
-                    : mode == "approve" ? "Accept" : mode == "discard" ? "Discard" : "Question"
+                let what = mode == "suggest" ? "Suggestion request"
+                    : mode == "typeset" ? "Typeset request"
+                    : mode == "write" && isLaTeXDocument ? "Edit request"
+                    : mode == "write" || mode == "annotate" ? "Annotation request" : "Question"
                 flash(effort == "thorough" ? "\(what) sent to Claude (thorough)" : "\(what) sent to Claude", 2)
             } catch {
                 flash("Could not prepare the question: \(error.localizedDescription)", 3)
@@ -3026,6 +3135,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
         askOverlay.set(list, frames: layout.frames, pagesVersion: pv)
         askOverlay.layout(scale: k * canvas.zoomScale)
         if canvas.subviews.last !== askOverlay { canvas.bringSubviewToFront(askOverlay) }
+        reloadGapMarks()
         // Notizen von Claude; was noch gesetzt werden muss, kommt danach
         // Kommt gesetzter Text dazu, zeichnet auch eine offene Übersicht nach
         notesOverlay.set(list, frames: layout.frames, pagesVersion: pv) { [weak self] in
@@ -3061,6 +3171,11 @@ extension CanvasController: UIGestureRecognizerDelegate {
         // bleibt dann schmal, damit ein Punkt gleich daneben Tinte wird. Sonst (Finger am iPad, nur Lesen) ist er
         // breiter, zum leichteren Treffen
         let canDraw = !viewOnly && (touch.type == .pencil || !isPad)
+        // Knöpfe an einer Lücke („Typeset“, „×“): mit Pencil und Finger, wie die Sprechblasen
+        if gapOverlay.button(at: touch.location(in: canvas), padding: canDraw ? 2 : 10) != nil {
+            if askTap.state == .possible { askTap.touchCanDraw = canDraw }
+            return true
+        }
         // Eine Notiz von Claude öffnet ihre Karte nur mit einer Berührung, die nicht schreibt (Finger am iPad): Mit
         // dem Pencil schreibt man auf sie wie auf die Seite
         if !canDraw, askOverlay.mark(at: touch.location(in: canvas), padding: 10) == nil,
@@ -3075,7 +3190,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
 
     @objc private func handleAskTap(_ g: MarkTapGesture) {
         guard g.state == .ended else { return }
-        if let id = askOverlay.mark(at: g.location(in: canvas), padding: 10) {
+        if let hit = gapOverlay.button(at: g.location(in: canvas), padding: 10) {
+            gapButtonTapped(hit.id, hit.kind)
+        } else if let id = askOverlay.mark(at: g.location(in: canvas), padding: 10) {
             showAnswer(id)
         } else if let note = notesOverlay.hit(g.location(in: notesOverlay)) {
             showAnswer(note.ask, note: note)
@@ -3156,6 +3273,160 @@ extension CanvasController: UIPopoverPresentationControllerDelegate {
     }
 }
 
+// MARK: Suchen im gedruckten Text eines PDFs (Wunsch 5.12.): Lupe in der Leiste, Treffer unter der Tinte (PDFFind.swift)
+
+extension CanvasController {
+    /// Unter Leiste und Suchfeld: So weit reicht das Suchfeld (samt Abstand) in die Leinwand hinein
+    static let findBarSpace: CGFloat = 52
+
+    /// Die Suche geht auf: Text im Hintergrund lesen, mit `text` gleich suchen
+    func openFind(text: String) {
+        guard doc.kind == .pdf, let pdf, k > 0 else { return }
+        finder.open(url: store.pdfURL(doc.id), pageCount: pdf.numberOfPages, frames: layout.frames, text: text)
+        finder.overlay.visibleChanged(visiblePageRect())
+    }
+
+    func closeFind() { finder.close() }
+
+    func findTextChanged(_ text: String, immediately: Bool = false) { finder.setText(text, immediately: immediately) }
+
+    /// Zum nächsten (1) oder vorigen (-1) Treffer
+    func stepFind(_ dir: Int) { finder.step(dir) }
+
+    /// Enter im Suchfeld: den aktuellen Treffer zeigen (eine noch wartende Eingabe gilt sofort)
+    func submitFind() { finder.submit() }
+
+    /// Neues PDF: Text neu lesen (ist die Suche offen)
+    fileprivate func findPDFChanged() {
+        guard finder.isOpen else { return }
+        guard let pdf else {
+            finder.close()
+            return
+        }
+        finder.documentChanged(url: store.pdfURL(doc.id), pageCount: pdf.numberOfPages, frames: layout.frames)
+    }
+
+    /// Sichtbarer Bereich der Leinwand in Seitenpunkten (alle Seiten untereinander)
+    func visiblePageRect() -> CGRect {
+        let s = k * canvas.zoomScale
+        guard s > 0 else { return .null }
+        return CGRect(x: canvas.contentOffset.x / s, y: canvas.contentOffset.y / s,
+                      width: canvas.bounds.width / s, height: canvas.bounds.height / s)
+    }
+
+    /// Oben im freien Bereich (unter Leiste und Suchfeld): Seite und Höhe auf ihr. Dort beginnt die Suche
+    fileprivate func findAnchor() -> (page: Int, y: CGFloat) {
+        let s = k * canvas.zoomScale
+        guard s > 0, !layout.frames.isEmpty else { return (0, 0) }
+        let y = (canvas.contentOffset.y + canvas.contentInset.top + (finder.isOpen ? Self.findBarSpace : 0)) / s
+        let page = layout.page(at: y)
+        return (page, y - layout.frames[page].minY)
+    }
+
+    /// Frei sichtbarer Bereich in der Ansicht: unter Leiste und Suchfeld, über der Tastatur bzw. dem unteren Rand
+    private func findFreeBand() -> (top: CGFloat, bottom: CGFloat) {
+        let top = canvas.contentInset.top + Self.findBarSpace
+        var bottom = canvas.bounds.height - canvas.contentInset.bottom
+        if let keyboard = finder.keyboardFrame, let space = view.window?.windowScene?.screen.coordinateSpace {
+            let r = view.convert(keyboard, from: space)
+            if r.height > 0, r.minY < view.bounds.maxY, r.maxY > view.bounds.minY { bottom = min(bottom, r.minY) }
+        }
+        return (top, max(bottom, top + 40))
+    }
+
+    /// Die Tastatur der Suche kam, ging oder änderte ihre Größe. So weit sie die Leinwand verdeckt, wird deren unterer
+    /// Rand größer: Sonst ließe sich das Ende des Dokuments nie über die Tastatur schieben, und ein Treffer dort bliebe
+    /// unter ihr (Test S13 am Mac, 6.12.). Danach den aktuellen Treffer frei zeigen, falls er zu sehen war und die
+    /// Tastatur ihn jetzt verdeckt (wer weggescrollt hat, bleibt, wo er ist). Geht sie weg oder die Suche zu, kommt der
+    /// alte Rand zurück, und eine Ansicht jenseits des Endes rückt ans Ende
+    fileprivate func findKeyboardChanged() {
+        guard k > 0 else { return }
+        let s = k * canvas.zoomScale
+        var onScreen = false
+        if finder.isOpen, let r = finder.currentBounds {
+            let y0 = r.minY * s - canvas.contentOffset.y, y1 = r.maxY * s - canvas.contentOffset.y
+            onScreen = y1 > 0 && y0 < canvas.bounds.height
+        }
+        var covered: CGFloat = 0
+        if finder.isOpen, let keyboard = finder.keyboardFrame, let space = view.window?.windowScene?.screen.coordinateSpace {
+            let r = view.convert(keyboard, from: space), frame = canvas.frame
+            if r.height > 0, r.minY < frame.maxY, r.maxY > frame.minY, r.maxX > frame.minX, r.minX < frame.maxX {
+                covered = frame.maxY - r.minY
+            }
+        }
+        let base = canvas.contentInset.bottom - findKeyboardInset
+        let extra = max(covered + 24 - base, 0)
+        if abs(extra - findKeyboardInset) > 0.5 {
+            let delta = extra - findKeyboardInset
+            findKeyboardInset = extra
+            canvas.contentInset.bottom += delta
+            canvas.verticalScrollIndicatorInsets.bottom += delta
+            let top = canvas.contentInset.top
+            let maxY = max(canvas.contentSize.height + canvas.contentInset.bottom - canvas.bounds.height, -top)
+            if canvas.contentOffset.y > maxY + 0.5 {
+                canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: maxY), animated: true)
+            }
+        }
+        if covered > 0, onScreen, let r = finder.currentBounds { revealFind(r) }
+    }
+
+    /// Den aktuellen Treffer zeigen (`r` in Seitenpunkten): Liegt er nicht gut sichtbar im freien Bereich, rückt er auf
+    /// ein Drittel von dessen Höhe; quer nur, wenn er seitlich hinausragt (hineingezoomt). Weite Sprünge ohne
+    /// Animation (sonst zeichnete sie alle Seiten dazwischen), danach die Tinte neu wie nach einem Seitensprung
+    fileprivate func revealFind(_ r: CGRect) {
+        guard k > 0 else { return }
+        let s = k * canvas.zoomScale
+        let band = findFreeBand()
+        let offset0 = canvas.contentOffset
+        var offset = offset0
+        let y0 = r.minY * s - offset0.y, y1 = r.maxY * s - offset0.y
+        if y0 < band.top + 4 || y1 > band.bottom - 8 {
+            offset.y = r.minY * s - (band.top + (band.bottom - band.top) * 0.3)
+        }
+        let x0 = r.minX * s - offset0.x, x1 = r.maxX * s - offset0.x
+        if x0 < 8 || x1 > canvas.bounds.width - 8 { offset.x = r.midX * s - canvas.bounds.width / 2 }
+        let maxX = max(canvas.contentSize.width - canvas.bounds.width, 0)
+        let maxY = max(canvas.contentSize.height + canvas.contentInset.bottom - canvas.bounds.height, -canvas.contentInset.top)
+        offset.x = min(max(offset.x, 0), maxX)
+        offset.y = min(max(offset.y, -canvas.contentInset.top), maxY)
+        guard abs(offset.x - offset0.x) > 0.5 || abs(offset.y - offset0.y) > 0.5 else { return }
+        let far = abs(offset.y - offset0.y) > canvas.bounds.height * 2
+        canvas.setContentOffset(offset, animated: !far)
+        if far {
+            sendView(force: true)
+            redrawInkSoon()
+        }
+    }
+
+    /// Für Tests im Simulator: Stand der Suche, Lage der Ansicht und der aktuelle Treffer im Fenster (Punkte);
+    /// `page`: dazu alle Treffer dieser Seite (Seitenpunkte auf ihr)
+    func debugFindState(hitsOf page: Int? = nil) -> String {
+        var text = finder.debugState()
+        let s = k * canvas.zoomScale
+        text += String(format: ", Zoom %.2f, oben y %.0f", canvas.zoomScale, (canvas.contentOffset.y + canvas.contentInset.top) / max(s, 0.001))
+        func window(_ r: CGRect) -> CGRect {
+            canvas.convert(CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s), to: nil)
+        }
+        if let r = finder.currentBounds {
+            let w = window(r)
+            text += String(format: ", im Fenster x %.1f…%.1f y %.1f…%.1f", w.minX, w.maxX, w.minY, w.maxY)
+        }
+        // Über mehrere Zeilen: jede Zeile einzeln (pixel.mjs prüft je Zeile)
+        let lines = finder.currentRects
+        if lines.count > 1 {
+            text += ", Zeilen im Fenster " + lines.map { r -> String in
+                let w = window(r)
+                return String(format: "[x %.1f…%.1f y %.1f…%.1f]", w.minX, w.maxX, w.minY, w.maxY)
+            }.joined(separator: " ")
+        }
+        text += String(format: ", unterer Rand %.0f (Tastatur +%.0f)", canvas.contentInset.bottom, findKeyboardInset)
+        let band = findFreeBand()
+        text += String(format: ", frei %.0f…%.0f", band.top, band.bottom)
+        if let page { text += ", Seite \(page): " + finder.debugHits(page: page) }
+        return text
+    }
+}
+
 #if DEBUG
 // MARK: Nur für Tests im Simulator (Debug-Build)
 
@@ -3199,6 +3470,11 @@ extension CanvasController {
     ///   (Protokoll „Asks-Debug: fingerlasso …“ mit der Zahl der Striche, das Menü selbst „InkCanvasView: Menü mit allen
     ///   Einträgen …“)
     /// - `debug/menu`: die Claude-Einträge des Auswahl-Menüs mit an/aus („Asks-Debug: menu: …“)
+    /// - `debug/gaps`: Stand der Lücken („Lücken-Debug: …“: Server, eigene Aufträge, was zu sehen ist, Knöpfe)
+    /// - `debug/gapline?y0=&y1=[&x=]`: wie eine gerade Linie des Lassos von y0 nach y1 (Seitenpunkte, alle Seiten
+    ///   untereinander), nachdem PencilKit fertig ist
+    /// - `debug/gaptap?id=&kind=close|typeset`: wie Antippen eines Knopfs an einer Lücke
+    /// - `debug/gapink?id=&lines=N`: Probeschrift in eine Lücke (eigene Striche)
     func debugCommand(_ url: URL) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
@@ -3410,10 +3686,76 @@ extension CanvasController {
             return log("fingerlasso: an, Werkzeug \(canvas.tool is PKLassoTool ? "Lasso" : "kein Lasso"), "
                        + "\(canvas.drawing.strokes.count) Striche, Probeschrift im Fenster "
                        + (box.isNull ? "keine" : "\(canvas.convert(zoomed, to: nil))"))
+        case "/gaps":
+            reloadGapMarks()
+            var st = "kein Stand"
+            if let g = gapState {
+                let gaps = g.gaps.map { "\($0.id) S.\($0.page) y \(Int($0.y)) h \(Int($0.h))" }.joined(separator: ", ")
+                let ops = g.ops.map { op -> String in
+                    "\(op.id.prefix(8)) \(op.op) \(op.status)" + (op.note.map { " (\($0))" } ?? "")
+                }.joined(separator: ", ")
+                st = "v \(g.v) pv \(g.pv) dv \(g.dv), Lücken \(gaps); Aufträge \(ops)"
+            }
+            let mine = gapLocal.map { "\($0.key.prefix(8)) \($0.value.op)\($0.value.acked ? " angenommen" : "")" }.joined(separator: ", ")
+            let local = store.documents.first { $0.id == doc.id }?.pdfVersion ?? 0
+            let shown = gapMarksNow().map { m -> String in
+                let what: String
+                switch m.kind {
+                case .ready(let ink): what = ink ? "Typeset" : "×"
+                case .busy(let text): what = text
+                }
+                return "\(m.id.prefix(8)) y \(Int(m.rect.minY)) h \(Int(m.rect.height)) \(what)"
+            }
+            let buttons = shown.isEmpty ? "" : "; Knöpfe " + gapMarksNow().compactMap { m -> String? in
+                guard let v = gapOverlay.view(for: m.id, .typeset) ?? gapOverlay.view(for: m.id, .close) else { return nil }
+                // Im Fenster (Punkte), zum Antippen im Simulator
+                let f = canvas.convert(v.frame, to: nil)
+                return "\(m.id.prefix(8)) bei \(Int(f.midX)),\(Int(f.midY))"
+            }.joined(separator: ", ")
+            return NSLog("Lücken-Debug: %@", "LaTeX \(isLaTeXDocument), PDF hier \(local); \(st); eigene: [\(mine)]; zu sehen: "
+                         + shown.joined(separator: "; ") + buttons)
+        case "/gapline":
+            guard let y0 = value("y0").flatMap({ Double($0) }), let y1 = value("y1").flatMap({ Double($0) }) else {
+                return NSLog("Lücken-Debug: gapline braucht y0 und y1")
+            }
+            let x = value("x").flatMap { Double($0) } ?? 300
+            let line = (start: CGPoint(x: x, y: y0), end: CGPoint(x: x, y: y1))
+            NSLog("Lücken-Debug: Linie %@ → %@, erkannt: %@", "\(line.start)", "\(line.end)",
+                  GapLine.detect([line.start, CGPoint(x: x, y: (y0 + y1) / 2), line.end], scale: k * canvas.zoomScale) != nil ? "ja" : "nein")
+            return gapLineSettled(line, before: (canvas.drawing, k), ended: .distantPast)
+        case "/gaptap":
+            guard let id = value("id") else { return NSLog("Lücken-Debug: gaptap braucht id") }
+            return gapButtonTapped(id, value("kind") == "typeset" ? .typeset : .close)
+        case "/gapink":
+            // Probeschrift in eine Lücke, als eigene Striche (wie mit dem Pencil geschrieben, sie gehen also auch zum
+            // Server): id= (sonst die erste zu sehende Lücke), &lines=N Wellenlinien (Vorgabe 2, höchstens 6)
+            let wanted = value("id")
+            guard k > 0, let hit = shownGaps().first(where: { wanted == nil || $0.gap.id == wanted }) else {
+                return NSLog("Lücken-Debug: gapink: keine Lücke zu sehen")
+            }
+            let r = hit.rect
+            let lines = max(1, min(value("lines").flatMap { Int($0) } ?? 2, 6))
+            let toCanvas = CGAffineTransform(scaleX: k, y: k)
+            var strokes: [PKStroke] = []
+            for line in 0..<lines {
+                let y0 = r.minY + 28 + CGFloat(line) * 34
+                guard y0 < r.maxY - 10 else { break }
+                let points = (0...50).map { i -> PKStrokePoint in
+                    let x = CGFloat(i) * 4
+                    let p = CGPoint(x: r.minX + 90 + x, y: y0 + 8 * sin(x / 10)).applying(toCanvas)
+                    return PKStrokePoint(location: p, timeOffset: Double(i) * 0.01, size: CGSize(width: 3 * k, height: 3 * k),
+                                         opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+                }
+                strokes.append(PKStroke(ink: PKInk(.pen, color: .black),
+                                        path: PKStrokePath(controlPoints: points, creationDate: Date())))
+            }
+            canvas.drawing.strokes.append(contentsOf: strokes)
+            return NSLog("Lücken-Debug: gapink: %ld Striche in %@ (y %.0f, h %.0f)", strokes.count, hit.gap.id,
+                         Double(r.minY), Double(r.height))
         case "/menu":
-            // Die Claude-Einträge im Menü einer Auswahl, mit an/aus (CL, CL+ nur in LaTeX-Dokumenten)
+            // Die Claude-Einträge im Menü einer Auswahl (Edit, Suggestion nur in LaTeX-Dokumenten)
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "
-                       + askEntries().map { "\($0.short) \($0.on ? "an" : "aus")" }.joined(separator: ", "))
+                       + askEntries().map { $0.short }.joined(separator: ", "))
         case "/pen":
             // Wie dick die fünf Stufen hier eingestellt werden: PencilKit begrenzt die Breite je Tinte
             let pen = PKInkingTool.InkType.pen.validWidthRange
@@ -3806,3 +4148,268 @@ extension CanvasController {
     }
 }
 #endif
+
+// MARK: Lücken in LaTeX-Dokumenten (Wunsch 6.12., Gaps.swift)
+
+extension CanvasController {
+    /// Stand der Lücken holen (nach dem Öffnen, einem Hinweis über den WebSocket, einer neuen Verbindung). Nur in
+    /// Dokumenten, die der Mac aus LaTeX setzt; ein älterer Server kennt keine Lücken (404): dann nichts
+    fileprivate func refreshGaps() {
+        guard doc.kind == .pdf, k > 0, sync.isConfigured, isLaTeXDocument else { return }
+        gapFetch?.cancel()
+        let engine = sync, id = doc.id
+        gapFetch = Task { [weak self] in
+            guard let state = try? await engine.gapState(id), !Task.isCancelled else { return }
+            self?.applyGapState(state)
+        }
+    }
+
+    fileprivate func applyGapState(_ state: GapState) {
+        // Eine ältere Antwort, die erst nach einer neueren ankam
+        if let old = gapState, old.v > state.v { return }
+        gapState = state
+        for op in state.ops where op.status == "fehler" && !gapFailuresShown.contains(op.id) {
+            gapFailuresShown.insert(op.id)
+            // Nur ein Auftrag dieses Geräts meldet sich hier (und wird danach weggeräumt)
+            guard gapLocal.removeValue(forKey: op.id) != nil else { continue }
+            onFlashTimed(op.note ?? "The Mac could not change this space", 3.5)
+            let engine = sync, id = doc.id, opId = op.id
+            Task { _ = try? await engine.gapOpDelete(id, id: opId) }
+        }
+        reloadGapMarks()
+    }
+
+    /// Streifen und Knöpfe neu (nach neuem Stand, neuen Seiten, Zoom, Werkzeug); `fetch`: vorher den Stand holen
+    fileprivate func reloadGapMarks(fetch: Bool = false) {
+        guard k > 0 else { return }
+        // Noch nie geholt (auch wenn das Öffnen vor dem ersten Maßstab kam)
+        if fetch || (gapState == nil && gapFetch == nil) { refreshGaps() }
+        gapOverlay.set(gapMarksNow(), editable: !viewOnly)
+        gapOverlay.layout(scale: k * canvas.zoomScale)
+        // Die Knöpfe über der Tinte, gleich unter den Sprechblasen
+        if gapOverlay.controls.superview === canvas, askOverlay.superview === canvas {
+            canvas.insertSubview(gapOverlay.controls, belowSubview: askOverlay)
+        }
+    }
+
+    /// Was jetzt an Lücken zu sehen ist: laufende Aufträge als Streifen mit Text, die gesetzten Lücken des PDFs, das hier
+    /// liegt (der Mac meldet ihre Lagen je PDF), mit „Typeset“ oder „×“. Räumt eigene Aufträge weg, deren Ergebnis da ist
+    private func gapMarksNow() -> [GapMark] {
+        let frames = layout.frames
+        guard doc.kind == .pdf, !frames.isEmpty, gapState != nil || !gapLocal.isEmpty else { return [] }
+        let state = gapState
+        let localDV = store.documents.first { $0.id == doc.id }?.pdfVersion ?? 0
+        // Laufende Aufträge: vom Server (auch die anderer Geräte) und eigene, die er noch nicht kennt oder deren
+        // Ergebnis hier noch fehlt (das neue PDF ist noch nicht da; höchstens 3 Minuten)
+        var running: [(id: String, op: LocalGapOp)] = []
+        let serverOps = state?.ops ?? []
+        for op in serverOps where op.status == "open" {
+            running.append((op.id, gapLocal[op.id] ?? LocalGapOp(op: op.op, page: op.page, y: op.y, h: op.h, gap: op.gap)))
+        }
+        let known = Set(serverOps.map(\.id))
+        for (id, op) in gapLocal where !known.contains(id) {
+            if op.acked, localDV >= (state?.dv ?? 0) || Date().timeIntervalSince(op.sent) > 180 {
+                gapLocal[id] = nil
+                continue
+            }
+            running.append((id, op))
+        }
+        var busy: [String: String] = [:]
+        var marks: [GapMark] = []
+        for (id, op) in running {
+            switch op.op {
+            case "open":
+                guard let page = op.page, frames.indices.contains(page), let y = op.y, let h = op.h else { continue }
+                let f = frames[page]
+                marks.append(GapMark(id: id, rect: CGRect(x: f.minX, y: f.minY + y, width: f.width, height: h),
+                                     kind: .busy("Making space …")))
+            case "close":
+                if let g = op.gap { busy[g] = "Closing …" }
+            default:
+                if let g = op.gap { busy[g] = "Resizing …" }
+            }
+        }
+        // Typeset an einer Lücke läuft noch
+        for ask in sync.asks.asks(doc.id) where ask.mode == "typeset" && ask.isWaiting && ask.isVisible {
+            if let g = ask.luecke { busy[g] = "Typesetting …" }
+        }
+        if let state, state.dv == localDV {
+            for g in state.gaps where frames.indices.contains(g.page) {
+                let f = frames[g.page]
+                let rect = CGRect(x: f.minX, y: f.minY + g.y, width: f.width, height: max(g.h, 4))
+                let kind: GapMark.Kind = busy[g.id].map { GapMark.Kind.busy($0) } ?? .ready(ink: inkInGap(rect).count > 0)
+                marks.append(GapMark(id: g.id, rect: rect, kind: kind))
+            }
+        }
+        return marks
+    }
+
+    /// Die gesetzten Lücken, die hier zu sehen sind, mit ihrem Rechteck (Seitenpunkte, alle Seiten untereinander)
+    private func shownGaps() -> [(gap: GapInfo, rect: CGRect)] {
+        let frames = layout.frames
+        let localDV = store.documents.first { $0.id == doc.id }?.pdfVersion ?? 0
+        guard let state = gapState, state.dv == localDV else { return [] }
+        return state.gaps.compactMap { g in
+            guard frames.indices.contains(g.page) else { return nil }
+            let f = frames[g.page]
+            return (g, CGRect(x: f.minX, y: f.minY + g.y, width: f.width, height: max(g.h, 4)))
+        }
+    }
+
+    /// Die Lücke, in der die Handschrift `rect` (Seitenpunkte) mit ihrer Mitte steht
+    fileprivate func gapID(containing rect: CGRect) -> String? {
+        let mid = CGPoint(x: rect.midX, y: rect.midY)
+        return shownGaps().first { $0.rect.contains(mid) }?.gap.id
+    }
+
+    /// Handschrift in einer Lücke: Striche, deren Mitte in ihr liegt, und wie weit die unterste unter die Oberkante reicht
+    private func inkInGap(_ rect: CGRect) -> (count: Int, bottom: CGFloat) {
+        guard k > 0 else { return (0, 0) }
+        let area = rect.applying(CGAffineTransform(scaleX: k, y: k))
+        var count = 0
+        var bottom: CGFloat = 0
+        for stroke in canvas.drawing.strokes {
+            let b = stroke.renderBounds
+            guard b.maxY >= area.minY, b.minY <= area.maxY, b.midY >= area.minY, b.midY <= area.maxY else { continue }
+            count += 1
+            bottom = max(bottom, b.maxY / k - rect.minY)
+        }
+        return (count, bottom)
+    }
+
+    /// Nach dem Schreiben: Steht jetzt Handschrift in einer Lücke (oder keine mehr), wechselt ihr Knopf. Gesammelt, nur
+    /// wenn es Lücken gibt
+    fileprivate func gapInkChanged() {
+        guard !gapOverlay.isEmpty else { return }
+        gapInkCheck?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.reloadGapMarks() }
+        gapInkCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// Gerade Linie des Lassos: PencilKit ist fertig. Hat der Weg Striche verschoben (er begann in einer Auswahl und zog
+    /// sie mit), war er keine Linie für eine Lücke. Wie beim ∞ höchstens 1,5 s warten, solange das Lasso noch arbeitet
+    fileprivate func gapLineSettled(_ line: (start: CGPoint, end: CGPoint), before: (drawing: PKDrawing, k: CGFloat),
+                                    ended: Date) {
+        let late = Date().timeIntervalSince(ended) >= 1.5
+        if !late, lassoTracker.isTracking || toolBusy {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                self?.gapLineSettled(line, before: before, ended: ended)
+            }
+            return
+        }
+        guard k > 0, !viewOnly,
+              !Self.strokesMoved(before: before.drawing, kBefore: before.k, now: canvas.drawing, k: k) else { return }
+        let down = line.end.y > line.start.y
+        let length = abs(line.end.y - line.start.y)
+        // In einer Lücke (oder knapp daneben): nach unten größer, nach oben kleiner
+        if let hit = shownGaps().first(where: { $0.rect.insetBy(dx: -40, dy: -16).contains(line.start) }) {
+            if down {
+                resizeGap(hit.gap, to: hit.gap.h + length)
+            } else {
+                shrinkGap(hit.gap, rect: hit.rect, by: length)
+            }
+            return
+        }
+        guard down else {
+            if length >= 60 { onFlashTimed("To make space, draw the line downwards", 2) }
+            return
+        }
+        openGap(at: line.start, height: length)
+    }
+
+    /// Platz an der Stelle `p` (Seitenpunkte): Der Mac öffnet ihn unter der Zeile, in der `p` liegt (sonst der letzten
+    /// darüber), `height` Seitenpunkte hoch
+    private func openGap(at p: CGPoint, height: CGFloat, button: Bool = false) {
+        guard !layout.frames.isEmpty else { return }
+        let page = layout.page(at: p.y)
+        let frame = layout.frames[page]
+        let y = min(max(p.y - frame.minY, 0), frame.height)
+        let h = min(max(height, 24), 3000)
+        var body: [String: Any] = ["op": "open", "page": page, "y": Double(y), "h": Double(h), "pv": currentPagesVersion]
+        if button { body["knopf"] = true }
+        sendGapOp(body, LocalGapOp(op: "open", page: page, y: y, h: h))
+    }
+
+    private func resizeGap(_ gap: GapInfo, to height: CGFloat) {
+        let h = min(max(height, 12), 3000)
+        sendGapOp(["op": "resize", "gap": gap.id, "h": Double(h)], LocalGapOp(op: "resize", h: h, gap: gap.id))
+    }
+
+    /// Nach oben in der Lücke: kleiner, nie unter die Handschrift darin; leer und fast ganz weg: zu
+    private func shrinkGap(_ gap: GapInfo, rect: CGRect, by length: CGFloat) {
+        let ink = inkInGap(rect)
+        let wanted = gap.h - length
+        if ink.count == 0, wanted < 16 {
+            sendGapOp(["op": "close", "gap": gap.id], LocalGapOp(op: "close", gap: gap.id))
+            return
+        }
+        let floor = ink.count > 0 ? ink.bottom + 6 : 12
+        if wanted < floor { onFlashTimed("The space can't get smaller than the writing in it", 2.5) }
+        let h = max(wanted, floor)
+        guard h < gap.h - 0.5 else { return }
+        resizeGap(gap, to: h)
+    }
+
+    /// „+ Space“ im Menü einer Auswahl: Platz unter der markierten Handschrift
+    fileprivate func spaceBelowSelection(from menu: SelectionMenuContext) {
+        guard k > 0, !viewOnly else { return }
+        guard let lasso = lassoPath, inkPrint(near: lasso.bounds) == lasso.inkPrint else {
+            onFlashTimed("Please circle the spot with the lasso again", 2.5)
+            return
+        }
+        // Die Striche im Lasso (wie bei einer Frage), sonst das Lasso selbst
+        let toCanvas = CGAffineTransform(scaleX: k, y: k)
+        let polygon = lasso.points.map { $0.applying(toCanvas) }
+        let area = lasso.bounds.applying(toCanvas)
+        let picked = canvas.drawing.strokes.filter { $0.renderBounds.intersects(area) && LassoGeometry.mostlyInside($0, polygon) }
+        var box = lasso.bounds
+        if !picked.isEmpty {
+            let ink = picked.reduce(CGRect.null) { $0.union($1.renderBounds) }
+            box = CGRect(x: ink.minX / k, y: ink.minY / k, width: ink.width / k, height: ink.height / k)
+        }
+        lassoPath = nil
+        movedLasso = nil
+        DispatchQueue.main.async { [weak self] in self?.endLassoSelection() }
+        openGap(at: CGPoint(x: box.midX, y: box.maxY), height: 200, button: true)
+        onFlashTimed("Making space below – the Mac typesets it in a moment", 2.5)
+    }
+
+    fileprivate func gapButtonTapped(_ id: String, _ kind: GapOverlay.Button) {
+        guard !viewOnly, let hit = shownGaps().first(where: { $0.gap.id == id }) else { return }
+        switch kind {
+        case .close:
+            sendGapOp(["op": "close", "gap": id], LocalGapOp(op: "close", gap: id))
+        case .typeset:
+            let r = hit.rect
+            let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                           CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+            sendAsk(LassoPath(points: corners, bounds: r, inkPrint: 0), effort: "quick", mode: "typeset", gap: id)
+            reloadGapMarks()
+        }
+    }
+
+    /// Schickt einen Auftrag an den Mac; der Streifen erscheint gleich, das Ergebnis mit dem neuen PDF
+    private func sendGapOp(_ body: [String: Any], _ local: LocalGapOp) {
+        guard sync.isConfigured else {
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
+            return
+        }
+        let opId = UUID().uuidString
+        gapLocal[opId] = local
+        reloadGapMarks()
+        let engine = sync, id = doc.id
+        Task { [weak self] in
+            do {
+                let state = try await engine.gapOp(id, id: opId, body: body)
+                self?.gapLocal[opId]?.acked = true
+                self?.applyGapState(state)
+            } catch {
+                guard let self else { return }
+                self.gapLocal[opId] = nil
+                self.reloadGapMarks()
+                self.onFlashTimed(SyncEngine.gapErrorText(error), 3)
+            }
+        }
+    }
+}

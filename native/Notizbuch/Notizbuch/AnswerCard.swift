@@ -111,7 +111,7 @@ struct AnswerCard: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.title3)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Color.paletteRed)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -131,7 +131,7 @@ struct AnswerCard: View {
                 AnswerWebView(markdown: ask.answer ?? "")
             case "failed":
                 message(ask.note ?? "That didn't work.",
-                        hint: "To try again, delete the mark and ask once more.", color: .orange)
+                        hint: "To try again, delete the mark and ask once more.", color: .paletteOrange)
             case "claimed":
                 waiting("Claude is thinking …", note: nil, spinning: true)
             case "local":
@@ -170,8 +170,8 @@ struct AnswerCard: View {
         let when = Calendar.current.isDateInToday(time)
             ? time.formatted(date: .omitted, time: .shortened)
             : time.formatted(date: .abbreviated, time: .shortened)
-        let effort = ask.isWrite
-            ? (ask.isThorough ? "written thoroughly" : "written")
+        let effort = ask.isWrite ? (ask.isThorough ? "written thoroughly" : "written")
+            : ask.mode == "suggest" ? (ask.isThorough ? "suggested thoroughly" : "suggested")
             : (ask.isThorough ? "asked thoroughly" : "asked")
         return "\(effort) \(when)" + (ask.from.map { $0.isEmpty ? "" : " on \($0)" } ?? "")
     }
@@ -187,9 +187,9 @@ struct AnswerCard: View {
 
     private func color(_ ask: Ask?) -> Color {
         switch ask?.status {
-        case "answered": return .blue
-        case "failed": return .orange
-        default: return .gray
+        case "answered": return .paletteBlue
+        case "failed": return .paletteOrange
+        default: return .paletteGray
         }
     }
 

@@ -1,8 +1,8 @@
 # „Claude fragen“: der Helfer am Mac
 
-In der Notizbuch-App eine handgeschriebene Frage mit dem Lasso markieren und im Menü **Claude fragen** (knapp, Kürzel **C?**) oder **Claude gründlich fragen** (**C?+**) wählen; die Liste neben der Auswahl zeigt alle Einträge in einer kurzen Reihe, Claudes als Kürzel, Ausschneiden, Kopieren, Löschen und Duplizieren als Symbole. Neben der Frage erscheint eine Sprechblase. Ist die Antwort da, wird sie blau; antippen zeigt die Antwort mit Formeln. Dort lässt sich die Markierung auch wieder löschen, auf allen Geräten. Die Markierungen gibt es nur in der App, nicht im PDF, nicht im Export und nicht im geteilten Link.
+In der Notizbuch-App eine handgeschriebene Frage mit dem Lasso markieren und im Menü **Ask** (knapp; voller Titel „Ask Claude“, bis 245 Kürzel C?) oder **Ask+** (gründlich, bis 245 C?+) wählen; die Liste neben der Auswahl zeigt alle Einträge in einer kurzen Reihe, Claudes als Kürzel, Ausschneiden, Kopieren, Löschen und Duplizieren als Symbole. Neben der Frage erscheint eine Sprechblase. Ist die Antwort da, wird sie blau; antippen zeigt die Antwort mit Formeln. Dort lässt sich die Markierung auch wieder löschen, auf allen Geräten. Die Markierungen gibt es nur in der App, nicht im PDF, nicht im Export und nicht im geteilten Link.
 
-**Claude schreiben lassen** (**CS**, und gründlich **CS+**) im selben Menü: Die markierte Schrift ist dann ein Auftrag („rechne das fertig“, „finde Fehler im Dokument und markiere sie am Rand“). Claude schreibt gedruckten Text mit Formeln, ohne Hintergrund, an selbst gewählte Stellen der Seiten, wahlweise mit einem Rahmen um eine Stelle (etwa einen Fehler); in der Sprechblase steht, was es wohin geschrieben hat. Die Notizen liegen über den Seiten und unter der Tinte, man schreibt auf sie wie auf die Seite. Mit dem Finger angetippt (am iPad) öffnet eine Notiz die Karte, dort lässt sie sich einzeln entfernen; „Markierung löschen“ nimmt alle Notizen des Auftrags mit. Sie rücken mit ihren Seiten; wird die Seite des Auftrags gelöscht, rückt die Sprechblase zur ersten verbliebenen Notiz (Rückgängig bringt beides zurück). Ändern sich die Seiten, während Claude schreibt, rücken Notizen auf der Seite des Auftrags gleich mit; stehen auch anderswo welche, schreibt Claude noch einmal mit den neuen Seitennummern, in einem neuen Chat (höchstens zweimal; danach bleiben nur die Notizen auf der Seite des Auftrags, die Sprechblase sagt, wie viele fehlen); ist die Seite des Auftrags bis dahin gelöscht, schreibt Claude nicht noch einmal: Die Antwort kommt ohne Notizen, die Sprechblase sagt, wie viele fehlen. Sie erscheinen in Export, Briefkasten, Übersicht und in den Seiten, die Claude zu späteren Fragen bekommt, aber nicht im geteilten Link. Der Helfer schickt dafür denselben Ablauf mit einem eigenen Auftrag (`WRITE_PROMPT` in `helfer.mjs`): Claude antwortet mit ein paar Sätzen und einem Block ```` ```notizen ```` (JSON mit Seite, Lage in Prozent der Seite, Text, Farbe, Größe, Rahmen), den `splitNotes` für den Server umrechnet. Unvollständige Notizen und solche über den Grenzen des Servers (100 Notizen, zusammen 200 000 Zeichen) lässt er weg und nennt ihre Zahl in der Sprechblase und im Protokoll; eine Notiz über 8000 Zeichen kürzt er und sagt das ebenso.
+**Claude schreiben lassen** (Kürzel **Annotate**, gründlich **Annotate+**, bis 245 CS und CS+) im selben Menü (in LaTeX-Dokumenten als mode `annotate`, siehe LaTeX-Modus): Die markierte Schrift ist dann ein Auftrag („rechne das fertig“, „finde Fehler im Dokument und markiere sie am Rand“). Claude schreibt gedruckten Text mit Formeln, ohne Hintergrund, an selbst gewählte Stellen der Seiten, wahlweise mit einem Rahmen um eine Stelle (etwa einen Fehler); in der Sprechblase steht, was es wohin geschrieben hat. Die Notizen liegen über den Seiten und unter der Tinte, man schreibt auf sie wie auf die Seite. Mit dem Finger angetippt (am iPad) öffnet eine Notiz die Karte, dort lässt sie sich einzeln entfernen; „Markierung löschen“ nimmt alle Notizen des Auftrags mit. Sie rücken mit ihren Seiten; wird die Seite des Auftrags gelöscht, rückt die Sprechblase zur ersten verbliebenen Notiz (Rückgängig bringt beides zurück). Ändern sich die Seiten, während Claude schreibt, rücken Notizen auf der Seite des Auftrags gleich mit; stehen auch anderswo welche, schreibt Claude noch einmal mit den neuen Seitennummern, in einem neuen Chat (höchstens zweimal; danach bleiben nur die Notizen auf der Seite des Auftrags, die Sprechblase sagt, wie viele fehlen); ist die Seite des Auftrags bis dahin gelöscht, schreibt Claude nicht noch einmal: Die Antwort kommt ohne Notizen, die Sprechblase sagt, wie viele fehlen. Sie erscheinen in Export, Briefkasten, Übersicht und in den Seiten, die Claude zu späteren Fragen bekommt, aber nicht im geteilten Link. Der Helfer schickt dafür denselben Ablauf mit einem eigenen Auftrag (`WRITE_PROMPT` in `helfer.mjs`): Claude antwortet mit ein paar Sätzen und einem Block ```` ```notizen ```` (JSON mit Seite, Lage in Prozent der Seite, Text, Farbe, Größe, Rahmen), den `splitNotes` für den Server umrechnet. Unvollständige Notizen und solche über den Grenzen des Servers (100 Notizen, zusammen 200 000 Zeichen) lässt er weg und nennt ihre Zahl in der Sprechblase und im Protokoll; eine Notiz über 8000 Zeichen kürzt er und sagt das ebenso.
 
 Beantwortet wird am Mac: Dieser Helfer läuft dort im Hintergrund und bekommt jede neue Frage sofort vom Notizbuch-Server gemeldet. Er fragt Claude Code (`claude -p`) mit dem Bild der Frage, der ganzen Seite, den beschriebenen Seiten davor und danach, wie sie in der App aussehen (bei „Claude fragen“ aus drei davor und einer danach, gründlich aus sieben davor und zwei danach; die App schickt sie als ein PDF mit, ohne die leeren), und, bei PDFs, dem Dokument. Dazu bietet er Claude die übrigen beschriebenen Seiten des Dokuments zum Nachlesen an, je Seite eine Datei; ob und welche es davon liest, entscheidet Claude selbst (siehe [Weitere Seiten zum Nachlesen](#weitere-seiten-zum-nachlesen)). Claude darf dabei im Internet nachschlagen; die Quellen stehen dann als Links unter der Antwort (antippen öffnet sie im Browser). Bei einem PDF mit mehr als 10 Seiten bekommt Claude zuerst die Seiten um die Frage als eigenes kleines PDF (bei „Claude fragen“ drei davor und eine danach, gründlich sieben davor und zwei danach); das ganze PDF liegt daneben. Je Dokument gibt es einen eigenen Chat, der mit jeder Frage weitergeht: Claude kennt die früheren Fragen zum selben Dokument. Weil Claude Code bei jeder Anfrage den ganzen bisherigen Chat samt allen Bildern und PDFs mitschickt, beginnt eine Frage einen neuen Chat, wenn die Fragen im Chat mit ihr zusammen mehr als 8 MB an Dateien mitbrächten (ein kleines PDF, das jeder Chat ganz liest, zählt nicht mit). Wird ein Chat vorher schon zu groß für Claude, fängt der Helfer gleich einen neuen an. In einem neuen Chat kennt Claude die früheren Fragen zum Dokument nicht mehr.
 
@@ -86,7 +86,7 @@ Schnittstelle am Server (alle mit `Authorization: Bearer <Schlüssel>`):
 | `PUT /api/doc/<doc>/asks/<id>` | App | neue Frage: multipart mit `meta` (JSON, mit `mode: "write"` für „Claude schreiben lassen“), `question` (PNG, beim ∞ JPEG) und `page` (JPEG/PNG), beide mit Dateinamen; dazu die Seiten um die Frage: `meta.span` [erste, letzte] (ab 0, höchstens 21 Seiten), `meta.pages` (die beschriebenen darin außer der Seite der Frage, höchstens 12) und, wenn `pages` nicht leer ist, der Teil `pages` (PDF mit Dateinamen, je Seite eine, höchstens 8 MB). Passt etwas davon nicht, gilt die Frage ohne die Seiten |
 | `GET /api/doc/<doc>/asks` | App | alle Fragen des Dokuments mit Version `v` |
 | `DELETE /api/doc/<doc>/asks/<id>` | App | Markierung löschen |
-| `PATCH /api/doc/<doc>/asks` | App | Stellen nach Seitenänderungen: `{pv, anchors: {id: anchor oder null}, notes?: {id: [Notiz]}, notesUnknown?: [id]}`; Seite −1 heißt: Seite gelöscht, Rückgängig noch möglich (nicht angezeigt). `notes` wird mit den Notizen am Server zusammengeführt: Es bleiben nur Notizen, die beide haben (eine App entfernt, fügt nie hinzu); steht die Frage danach auf dem Seitenstand `pv`, gelten die Seiten der App, sonst wirkt nur das Entfernen. `notesUnknown`: Fragen, deren Notizen die App beim Verschieben nicht kannte; ihre Notizen auf der alten Seite der Frage rücken mit, die übrigen fallen weg (Hinweis in der Antwort) |
+| `PATCH /api/doc/<doc>/asks` | App, Helfer | Stellen nach Seitenänderungen (der Helfer: nach dem Neusetzen eines LaTeX-Dokuments, nur `anchors`): `{pv, anchors: {id: anchor oder null}, notes?: {id: [Notiz]}, notesUnknown?: [id]}`; Seite −1 heißt: Seite gelöscht, Rückgängig noch möglich (nicht angezeigt). `notes` wird mit den Notizen am Server zusammengeführt: Es bleiben nur Notizen, die beide haben (eine App entfernt, fügt nie hinzu); steht die Frage danach auf dem Seitenstand `pv`, gelten die Seiten der App, sonst wirkt nur das Entfernen. `notesUnknown`: Fragen, deren Notizen die App beim Verschieben nicht kannte; ihre Notizen auf der alten Seite der Frage rücken mit, die übrigen fallen weg (Hinweis in der Antwort) |
 | `GET /api/asks/ws` | Helfer | WebSocket: `{"type":"ask"}` bei neuen Fragen, `{"type":"cancel","id"}` beim Löschen; `ping` → `pong` |
 | `GET /api/asks/open` | Helfer | offene Fragen, `next`: Sekunden bis zur nächsten zurückgestellten |
 | `POST /api/asks/<id>/claim` | Helfer | übernehmen (`{lease}`): gibt die Frage zurück, dazu `age` (Sekunden, seit sie am Server ist; nach `pages-changed` seit sie wieder offen ist), `span`, `pages` und `images.pages`, oder `span`/`pages` null, wenn die App sie nicht schickte oder die Seiten seither rückten (Seitenstand der Frage oder des Dokuments neuer, Frage auf einer anderen Seite); mit `{claim}` nur die Frist verlängern (gibt `id`, `claim`, `leaseUntil`). Zurückgestellte Fragen mit neuerem Seitenstand als das Dokument sind wieder dran, sobald der Seitenstand ankommt |
@@ -184,35 +184,51 @@ wahlweise): `{"ordner": "Exciting Games", "dateien": ["antrag.tex", "ideen.tex"]
 Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `\documentclass`.
 
 - Der Helfer sieht alle 3 s nach, ob sich Quellen geändert haben (gleich von wem), und setzt das Dokument nach 2 s Ruhe
-  neu: erst wie gewohnt auf A4 (`<Name>.pdf` neben der .tex, zum Einreichen), dann auf eine lange Seite für das
-  Notizbuch, mit gestrichelten Linien „p. n“ am Rand, wo im A4-PDF eine Seite beginnt. Die Präambel bleibt unverändert
-  (`.notizbuch/nb-lang.tex` wird mit `latexmk -usepretex` davorgesetzt). `% !TEX program = xelatex` bzw. `lualatex` in den
-  ersten Zeilen wählt die Engine.
-- Oben rechts auf der langen Seite steht klein und grau „Built 3 Dec 14:05 · source saved 14:04“: wann gesetzt wurde und
-  wann die Quellen zuletzt gespeichert wurden (Zeit des Macs; `.notizbuch/<Name>/stand.tex`). Neu nur, wenn sich die
-  Quellen geändert haben. Das A4-PDF bekommt die Zeile nicht.
+  neu: wie gewohnt auf A4 (`<Name>.pdf` neben der .tex, zum Einreichen), und ins Notizbuch kommt seit 6.12. für alle
+  Dokumente dieses A4-PDF ohne obere und untere Ränder, die Seiten nahtlos gestapelt (Ansicht „a4“, siehe
+  iCloud-Projekte unten), mit gestrichelten Linien „p. n“ am Rand, wo eine A4-Seite beginnt. Die Präambel bleibt
+  unverändert (`.notizbuch/nb-geo.tex` wird mit `latexmk -usepretex` davorgesetzt und meldet nur die Seitenmaße).
+  `% !TEX program = xelatex` bzw. `lualatex` in den ersten Zeilen wählt die Engine.
+- Mit `"ansicht": "lang"` in `notizbuch.json` gibt es statt dessen wie bis 5.12. eine lange Seite je Dokument (eigener
+  Satz mit `.notizbuch/nb-lang.tex` davor). Wechselt die Ansicht (bestehende Projekte beim ersten Start des Helfers nach
+  dem Update), wandern die Striche über SyncTeX mit; vorher sichert der Helfer sie in
+  `.notizbuch/<Name>/vor-ansicht/<Zeit>-<alte Ansicht>.json`.
+- Oben rechts im Notizbuch steht klein und grau „Built 3 Dec 14:05 · source saved 14:04“: wann gesetzt wurde und
+  wann die Quellen zuletzt gespeichert wurden (Zeit des Macs). Neu nur, wenn sich die Quellen geändert haben. Das
+  A4-PDF neben der .tex bekommt die Zeile nicht.
 - Gleitumgebungen (figure, table, algorithm) stehen auf der langen Seite an Ort und Stelle: mit float.sty als `[H]`,
-  sonst als minipage; ein `[t]` landete sonst meterweit oben. Das A4-PDF bleibt wie gewohnt, ein eigener Block in der
-  Präambel ist nicht mehr nötig.
+  sonst als minipage; ein `[t]` landete sonst meterweit oben. In der Ansicht „a4“ stehen sie wie im A4-PDF.
 - iCloud: `notizbuch.json` mit `"icloud": {"<Datei im Projekt>": "<Pfad in iCloud Drive>"}` (relativ zu iCloud Drive,
   oder absolut/`~`). Der Helfer gleicht alle 3 s ab: in iCloud geändert (Pro oder Air) → hierher, hier geändert (Auftrag,
   Connector) → nach iCloud; Änderungszeit wird mitkopiert. Beide geändert: iCloud gilt, die Fassung von hier liegt in
   iCloud daneben als „<Name> (notebook 3 Dec 14.05).tex“. Beim ersten Abgleich gilt iCloud, die alte Fassung von hier
   liegt in `.notizbuch/icloud-alt/`. git und `.notizbuch` bleiben am Mac des Helfers (nur einer, der Pro).
 - Die Striche im Notizbuch wandern mit: Jede Gruppe hängt über SyncTeX an einer Quellzeile; über den Zeilen-Diff alt → neu
-  rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Wurde ihre Zeile umgeschrieben, an den Anfang der
-  neuen Fassung. Keine Server- oder App-Änderung nötig.
+  rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Liegen gesetzte Zeilen ineinander (Zellen,
+  Tabellenzeile und ganze Tabelle, oder Bild und Abbildung), stimmen alle ab, die die Mitte der Gruppe enthalten: Es
+  gilt die Verschiebung, die die meisten haben (bis 1 Punkt Unterschied; Gleichstand: Grundlinie am nächsten an der
+  Mitte). Eine einzelne kann nämlich danebenliegen (in einer longtable gehören manche Zellzeilen zu `\end{longtable}`
+  und sind auf der langen Seite öfter da als auf A4). Gibt es keine davon im neuen Satz (etwa `\end{figure}`, auf A4
+  keine eigene Zeile), rückt die Gruppe mit der nächstgelegenen Zeile, die es dort gibt. Wurde ihre Zeile umgeschrieben, an den Anfang der
+  neuen Fassung. Keine Server- oder App-Änderung nötig. Seit 6.12. rücken Claudes Sprechblasen (die Stellen der Fragen)
+  ebenso mit, per `PATCH /api/doc/<doc>/asks` mit dem neuen Seitenstand; eine Frage mit Notizen alter Art bleibt bei
+  ihren Notizen (deren Lage kann nur die App ändern).
 - „Claude fragen“ (und „Claude schreiben lassen“) in einem solchen Dokument geht an einen Claude je Projekt (ein
   fortlaufender Chat), der im Projektordner arbeitet und die Quellen ändern darf (Read, Edit, Write, Glob, Grep,
   WebSearch; keine Shell). Er entscheidet selbst, ob die Nachricht ein Auftrag oder eine Frage ist, liest CLAUDE.md
   (gemeinsames Gedächtnis mit den Threads) und schreibt Aufträge in AUFTRAEGE.md. Danach setzt der Helfer sofort neu,
   gibt LaTeX-Fehler bis zu zweimal an Claude zurück und sichert den Stand mit git (legt das Archiv beim ersten Mal an).
-- Im Lasso-Menü eines solchen Dokuments (die App erkennt es an den Sprungmarken `nbTeX`/`nbS<n>` im PDF): **CLD**/**CLD+**
-  (mode `write`, schnell/gründlich) ändert die Quelle direkt, danach räumt der Helfer den Kommentar und Korrekturen an umgeschriebenen
-  Zeilen weg; **CLC**/**CLC+** (mode `suggest`, schnell/gründlich) lassen Text und Kommentar stehen, Claude schreibt
-  einen grünen Ersetzungsvorschlag `\nbSuggestion{…}` (Beschriftung „Suggestion:“, im Dokument nie Deutsch) unter den Absatz (Definition ergänzt Claude einmal in der
-  Präambel); **CLA** (mode `approve`) übernimmt den markierten Vorschlag: ersetzt den ursprünglichen Text, entfernt
-  den Block und räumt wie bei CLD den Kommentar weg; **CLX** (mode `discard`) entfernt nur den grünen Block, sein handschriftlicher Kommentar bleibt stehen. CS, CS+ sind dort ausgegraut.
+- Im Lasso-Menü eines solchen Dokuments (die App erkennt es an den Sprungmarken `nbTeX`/`nbS<n>` im PDF) stehen seit
+  6.12. **Edit**/**Edit+**, **Suggestion**/**Suggestion+**, **Annotate**/**Annotate+** und **Ask**/**Ask+** (bis 245
+  CLD, CLC, C?, dazu CLA und CLX; CS war hier ausgegraut). Annotate schickt dort mode `annotate` (`write` ist hier
+  Edit); solange Server und Helfer ihn nicht kennen, kommt er als Frage an. **Edit** (mode `write`, schnell/gründlich) ändert die Quelle direkt, danach räumt der Helfer den Kommentar
+  und Korrekturen an umgeschriebenen Zeilen weg. **Suggestion** (mode `suggest`) lässt Text und Kommentar stehen,
+  Claude schreibt einen grünen Ersetzungsvorschlag `\nbSuggestion{…}` (Beschriftung „Suggestion:“, im Dokument nie
+  Deutsch) unter den Absatz (Definition ergänzt Claude einmal in der Präambel). Einen Vorschlag erledigt er mit
+  **Edit** und einem Zeichen daneben: Hakerl (✓) = übernehmen (ursprünglichen Text ersetzen, Block weg, Kommentar am
+  alten Text weg), X = verwerfen (nur der grüne Block kommt weg, sein Kommentar am ursprünglichen Text bleibt; das X
+  liegt in der Markierung und geht mit). Ältere Apps schicken dafür noch mode `approve` (CLA) bzw. `discard` (CLX);
+  Server und Helfer verstehen beides weiter.
 - Zustand je Dokument in `<Projekt>/.notizbuch/<Name>/` (zustand.json, stand/, bau/, a4/, fehler.txt beim letzten Fehler).
 - Einstellungen in config.json des Helfers, alle wahlweise: `"latex": {"an": false}` schaltet ab, `"wurzeln"`, `"texbin"`
   (Vorgabe /Library/TeX/texbin), `"sekunden"`, `"ruhe"`.
@@ -220,7 +236,7 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
 Tests: `node test/latex-test.mjs` (braucht latexmk) und gegen den lokalen Server
 `BASE=http://127.0.0.1:8791 KEY=testkey node native/Notizbuch/claude-fragen/test/latex-server-test.mjs`.
 
-### iCloud-Projekte (Wunsch 5.12., Ansicht „a4“)
+### iCloud-Projekte (Wunsch 5.12.) und die Ansicht „a4“ (seit 6.12. für alle LaTeX-Dokumente)
 
 Eine eigene Ordnerart: Notizbuch-Ordner ↔ `iCloud Drive/Claude icloud/Notizbuch/<Name>`, mit eigenem Claude am Mac.
 
@@ -239,3 +255,7 @@ Eine eigene Ordnerart: Notizbuch-Ordner ↔ `iCloud Drive/Claude icloud/Notizbuc
   Geht das Stapeln schief, kommt das A4-PDF ins Notizbuch.
 
 Tests: `node test/latex-a4-test.mjs` (braucht latexmk), Server `server/test/projekte.mjs`.
+Probe der Umstellung lange Seite → A4 an einem echten Dokument (Kopie in einem Wegwerf-Ordner, kein Server, kein iCloud):
+`node test/ansicht-probe.mjs <Projektordner> <Datei.tex> <aus>` legt Probestriche neben Quellzeilen, stellt um und
+prüft, ob jeder danach neben seiner Zeile steht (bericht.json, lang.pdf, a4.pdf in `<aus>`). Dichter mit
+`ABSTAND=6 PROBEN=2000` davor (neben fast jeder Quellzeile ein Strich).

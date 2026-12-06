@@ -89,6 +89,36 @@ final class DocumentStore: ObservableObject {
         guard let folder else { return false }
         return icloudFolders.contains(Self.folderKey(folder))
     }
+
+    /// Geteilte Ordner (Wunsch 6.12.), klein geschrieben → von wem bzw. mit wem; gemerkt für den Start ohne Netz
+    @Published private(set) var shares: [String: FolderShare] = {
+        guard let data = UserDefaults.standard.data(forKey: "folderShares"),
+              let map = try? JSONDecoder().decode([String: FolderShare].self, from: data) else { return [:] }
+        return map
+    }()
+    /// Das Konto dieses Geräts, wie der Server es meldet (nil: älterer Server oder noch nie abgeglichen)
+    @Published private(set) var account: AccountInfo? = {
+        guard let data = UserDefaults.standard.data(forKey: "account") else { return nil }
+        return try? JSONDecoder().decode(AccountInfo.self, from: data)
+    }()
+
+    func setShares(_ list: [String: FolderShare], account: AccountInfo?) {
+        var map: [String: FolderShare] = [:]
+        for (folder, share) in list { map[Self.folderKey(folder)] = share }
+        if map != shares {
+            shares = map
+            UserDefaults.standard.set(try? JSONEncoder().encode(map), forKey: "folderShares")
+        }
+        if let account, account != self.account {
+            self.account = account
+            UserDefaults.standard.set(try? JSONEncoder().encode(account), forKey: "account")
+        }
+    }
+
+    func share(_ folder: String?) -> FolderShare? {
+        guard let folder else { return nil }
+        return shares[Self.folderKey(folder)]
+    }
     let root: URL
     private let fm = FileManager.default
     /// Schreibt Zeichnungen und den Sync-Stand im Hintergrund, der Reihe nach

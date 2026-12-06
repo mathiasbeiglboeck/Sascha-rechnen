@@ -1,4 +1,5 @@
 // Test für latex.mjs: setzt echte LaTeX-Dokumente (braucht latexmk und pdflatex) gegen einen Server im Speicher.
+// Die Projekte hier haben "ansicht": "lang": Getestet wird die lange Seite (seit 6.12. nicht mehr Standard, A4 ist es).
 // node test/latex-test.mjs [texbin]   (texbin: Ordner mit latexmk, Vorgabe /Library/TeX/texbin bzw. /usr/bin)
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -29,6 +30,53 @@ const ok = (cond, name, extra = "") => {
     { id: 3, box: { x0: 200, y0: 300, x1: 210, y1: 310 } },
   ]);
   ok(g.length === 2, "Gruppen", JSON.stringify(g.map((x) => x.map((y) => y.id))));
+  // Zeilen ineinander (Tabelle, die als Ganzes in einer Zeile steht, deren Quelle \end{table} ist): Auf A4 fehlt die
+  // äußere Zeile, die Tabelle rückt als Gleitumgebung 500 nach unten, der Text danach 120 nach oben
+  {
+    const R = (line, v, top, bottom) => ({ page: 1, tag: 1, line, v, top, bottom, n: 3 });
+    const oldRows = [R(10, 50, 41, 53), R(21, 110, 102, 113), R(22, 122, 114, 125), R(23, 134, 126, 137),
+      R(24, 146, 138, 149), R(30, 150, 100, 200), R(25, 158, 150, 161), R(28, 195, 186, 198), R(40, 230, 221, 233)];
+    const newRows = [R(10, 50, 41, 53), R(40, 110, 101, 113),
+      ...oldRows.filter((r) => r.line >= 21 && r.line <= 28 && r.line !== 30).map((r) => R(r.line, r.v + 500, r.top + 500, r.bottom + 500))];
+    const side = (rows) => ({ sync: { rows, inputs: new Map() }, frames: [{ top: 0, scale: 1 }], files: new Map([[1, "main.tex"]]) });
+    const text = Array.from({ length: 50 }, (_, i) => `Zeile ${i + 1}`).join("\n");
+    const maps = new Map([["main.tex", L.lineMap(text, text)]]);
+    const at = (y0, y1) => [{ id: `${y0}`, box: { x0: 700, y0, x1: 708, y1 } }];
+    const plan = L.planMoves([at(142, 146), at(100.5, 101.5), at(225, 229), at(45, 49)], side(oldRows), side(newRows), maps);
+    const dyOf = (id) => plan.find((m) => m.items[0].id === id)?.dy ?? 0;
+    ok(dyOf("142") === 500, "Tabellenzeile in der Zeile der ganzen Tabelle: rückt mit der Tabelle", JSON.stringify(plan));
+    ok(dyOf("100.5") === 500, "nur in der äußeren Zeile (fehlt auf A4): mit der nächsten Zeile, die es gibt", JSON.stringify(plan));
+    ok(dyOf("225") === -120, "Text danach rückt mit seiner Zeile", JSON.stringify(plan));
+    ok(dyOf("45") === 0 && plan.length === 3, "Text davor bleibt", JSON.stringify(plan));
+  }
+  // longtable wie in JUX: An der ersten Grundlinie jeder Tabellenzeile liegen vier Zeilen übereinander (erste Spalte,
+  // zweite, dritte, ganze Tabellenzeile). Die erste Spalte gehört zu \end{longtable} (Zeile 99), die gibt es auf der
+  // langen Seite dreimal, auf A4 nur zweimal: Die k-te führte auf eine andere Tabellenzeile. Die übrigen stimmen dagegen
+  {
+    const R = (line, v, top, bottom) => ({ page: 1, tag: 1, line, v, top, bottom, n: 5 });
+    const tableRow = (i, b, end = true) => [...(end ? [R(99, b, b - 10.4, b)] : []), R(10 + i, b, b - 10.4, b),
+      R(20 + i, b, b - 10.4, b + 2.2), R(10 + i, b, b - 10.4, b + 75)];
+    const oldRows = [...tableRow(1, 1000), ...tableRow(2, 1100), ...tableRow(3, 1200)];
+    const newRows = [...tableRow(1, 600), ...tableRow(2, 700, false), ...tableRow(3, 800)];
+    const side = (rows) => ({ sync: { rows, inputs: new Map() }, frames: [{ top: 0, scale: 1 }], files: new Map([[1, "main.tex"]]) });
+    const text = Array.from({ length: 120 }, (_, i) => `Zeile ${i + 1}`).join("\n");
+    const maps = new Map([["main.tex", L.lineMap(text, text)]]);
+    const plan = L.planMoves([[{ id: "z2", box: { x0: 700, y0: 1096, x1: 708, y1: 1100 } }]], side(oldRows), side(newRows), maps);
+    ok(plan.length === 1 && plan[0].dy === -400, "longtable: Strich bleibt bei seiner Tabellenzeile", JSON.stringify(plan));
+  }
+  // Gleichstand zweier Zeilen, die sich überdecken (auf der langen Seite von JUX lagen Fußnoten über dem Absatz): die mit
+  // der Grundlinie näher an der Mitte
+  {
+    const R = (line, v, top, bottom) => ({ page: 1, tag: 1, line, v, top, bottom, n: 30 });
+    const oldRows = [R(115, 926.9, 918.1, 929.4), R(82, 931.2, 922.6, 933.2), R(116, 942.4, 933.5, 944.9)];
+    const newRows = [R(82, 780, 771.4, 782), R(115, 902.1, 893.2, 904.6), R(116, 917.5, 908.7, 920)];
+    const side = (rows) => ({ sync: { rows, inputs: new Map() }, frames: [{ top: 0, scale: 1 }], files: new Map([[1, "main.tex"]]) });
+    const text = Array.from({ length: 120 }, (_, i) => `Zeile ${i + 1}`).join("\n");
+    const maps = new Map([["main.tex", L.lineMap(text, text)]]);
+    const plan = L.planMoves([[{ id: "p", box: { x0: 700, y0: 922.9, x1: 708, y1: 926.9 } }]], side(oldRows), side(newRows), maps);
+    ok(plan.length === 1 && Math.abs(plan[0].dy + 24.8) < 0.01, "überdeckte Zeilen: die mit der nächsten Grundlinie",
+      JSON.stringify(plan));
+  }
   const w = { ink: "pen", c: [0, 0, 0, 1], p: [[1, 2, 0, 3, 3, 1, 1, 0, 0]], pk: "x" };
   const s = L.shifted(w, 0, 10.004);
   ok(s.p[0][1] === 12 && s.dy === 10 && L.strokeID(s) !== L.strokeID(w), "verschieben mit dy und neuer ID");
@@ -47,9 +95,13 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   console.log(`latexmk fehlt in ${texbin}: nur die reinen Teile getestet`);
 } else {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-latex-")));
+  // Am Mac lägen sonst echte Ordner im Weg: das Schreib-Budget des Helfers (BETTERNOTES_HELFER_HOME), die iCloud-Projekte
+  // (~/Documents/ClaudeCode/Notizbuch) und iCloud Drive (RC-Runde 6.12.)
+  process.env.BETTERNOTES_HELFER_HOME = path.join(root, "helfer");
+  fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
   const proj = path.join(root, "Exciting Games");
   fs.mkdirSync(proj);
-  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "Exciting Games" }));
+  fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "Exciting Games", ansicht: "lang" }));
   const words = "Spiel Strategie Gleichgewicht Wahrscheinlichkeit Markov Kette optimal Transport Martingal Wert".split(" ");
   const par = (k, n = 50) => Array.from({ length: n }, (_, i) => words[(i * 7 + k) % words.length]).join(" ") + ".";
   const doc = (extra) => [
@@ -79,7 +131,8 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   };
   const upload = async (p, bytes) => { pdfs.set(p, bytes); };
   const logs = [];
-  const H = L.create({ api, upload, log: (...a) => logs.push(a.join(" ")), getConfig: () => ({ latex: { wurzeln: [root], texbin } }) });
+  const H = L.create({ api, upload, log: (...a) => logs.push(a.join(" ")), getConfig: () => ({ latex: { wurzeln: [root], texbin,
+    icloudProjekte: path.join(root, "icloud-lokal"), icloud: path.join(root, "icloud-drive") } }) });
 
   ok(L.findProjects([root]).length === 1, "Projekt gefunden");
   ok(JSON.stringify(L.mainFiles(L.findProjects([root])[0])) === '["antrag.tex"]', "Hauptdatei");

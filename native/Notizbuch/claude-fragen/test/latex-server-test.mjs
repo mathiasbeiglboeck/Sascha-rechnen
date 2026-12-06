@@ -28,15 +28,21 @@ const upload = async (p, bytes) => {
 };
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-latex-srv-")));
+// Am Mac lägen sonst echte Ordner im Weg: das Schreib-Budget des Helfers (BETTERNOTES_HELFER_HOME), die iCloud-Projekte
+// (~/Documents/ClaudeCode/Notizbuch) und iCloud Drive (RC-Runde 6.12.)
+process.env.BETTERNOTES_HELFER_HOME = path.join(root, "helfer");
+fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
 const proj = path.join(root, "Exciting Games");
 fs.mkdirSync(proj);
-fs.writeFileSync(path.join(proj, "notizbuch.json"), "{}");
+// Die lange Seite (seit 6.12. nicht mehr Standard, A4 ist es; das prüft latex-a4-test.mjs ohne Server)
+fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ansicht: "lang" }));
 const par = (k, n = 60) => Array.from({ length: n }, (_, i) => ["Spiel", "Wert", "Markov", "optimal", "Kette"][(i + k) % 5]).join(" ") + ".";
 const src = (extra) => ["\\documentclass{article}", "\\begin{document}", par(1), "", ...extra, "ANKER " + par(2), "", par(3),
   "\\end{document}", ""].join("\n");
 fs.writeFileSync(path.join(proj, "ideen.tex"), src([]));
 const logs = [];
-const H = L.create({ api, upload, log: (...a) => logs.push(a.join(" ")), getConfig: () => ({ latex: { wurzeln: [root], texbin } }) });
+const H = L.create({ api, upload, log: (...a) => logs.push(a.join(" ")), getConfig: () => ({ latex: { wurzeln: [root], texbin,
+  icloudProjekte: path.join(root, "icloud-lokal"), icloud: path.join(root, "icloud-drive") } }) });
 const project = L.findProjects([root])[0];
 
 const r1 = await H.build(project, "ideen.tex", "Test");

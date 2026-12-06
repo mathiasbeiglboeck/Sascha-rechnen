@@ -294,7 +294,7 @@ enum MarkdownTypesetter {
     html.doc table { display: table; overflow: visible; }
     html.doc th { background: #f3f3f3; text-align: left; }
     html.doc td, html.doc th { border-color: #c4c4c4; vertical-align: top; }
-    html.doc a { color: #1d4ed8; }
+    html.doc a { color: \(Palette.blueHex); }
     html.doc hr { border-top-color: #bbb; }
     html.doc section.eqno > eqn { min-width: 0; }
     html.doc.fitted eq, html.doc.fitted eqn { overflow: visible; max-width: none; }

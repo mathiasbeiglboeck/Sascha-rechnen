@@ -1,0 +1,80 @@
+# Walters Notizbuch einrichten
+
+Walter bekommt eine eigene Ausgabe der App („Notizbuch“ auf dem Home-Bildschirm, Bundle-ID
+`de.beiglboeck.notizbuch.walter`), ein eigenes Konto am selben Server und einen eigenen Ordner `Walter` in Mathias'
+iCloud (`Claude icloud/Notizbuch/Walter`), den Mathias mit ihm teilt. Seine Ordner sind Projekte am Mac wie Mathias'
+iCloud-Projekte. Die Anleitung für Walter selbst ist ein eigenes Dokument (Claude Doc „Notizbuch – Anleitung für
+Walter“).
+
+Jeder Schritt hier nur mit Mathias' OK. Nichts davon läuft von selbst.
+
+## 1. Server und Helfer (zugleich Mathias' eigenes Update)
+
+Am Pro, im Terminal:
+
+```sh
+~/Documents/ClaudeCode/Sascha/notizbuch-server-aktualisieren.sh claude/project-thread-o5pd5k
+cd ~/Documents/ClaudeCode/Sascha/notizbuch-build && zsh native/Notizbuch/claude-fragen/einrichten.sh
+```
+
+Der Server lief am 6.12. früh noch mit 56b1451 (Deploy 5.12. 23:44); das ist ein Vorfahre von o5pd5k, das Update
+nimmt also nichts weg.
+
+## 1b. Mathias' App 287 aufs iPad Pro (nach Schritt 1)
+
+Die App braucht den neuen Server. Am Air, iPad Pro per Kabel am Air, eine Zeile:
+
+```sh
+P=mathiasbeiglbock@mathiass-macbook-pro:Documents/ClaudeCode/Sascha/notizbuch-patches/luecken-teilen-287; scp $P/Notizbuch-287.zip $P/ipad-installieren.sh /tmp/ && zsh /tmp/ipad-installieren.sh
+```
+
+Das Skript prüft Bundle-ID und Nummer der App, sichert vorher die Daten der App auf den Schreibtisch des Air und
+installiert über die alte App (nichts wird gelöscht). App 287 = Commit 0ee6f97: Lücken und Typeset, Ordner teilen,
+Nutzung (Zahnrad › Sync), Annotate als Tinte, Suche im PDF, A4 gestapelt, neues Lasso-Menü.
+
+## 2. Walters Konto
+
+```sh
+cd ~/Documents/ClaudeCode/Sascha/notizbuch-build/native/Notizbuch && ./walter-konto.sh
+```
+
+Legt das Konto `walter` an (Name Walter Schachermayer, Wurzel `Walter`), gibt dem Hauptkonto den Namen „Mathias“ (so
+steht es bei geteilten Ordnern) und gibt Walters Einrichtungslink aus: `notizbuch://setup?url=…&key=walter.…`. Der Link
+ist sein persönlicher Schlüssel. `./walter-konto.sh link` zeigt ihn wieder, `sperren` macht einen neuen (der alte gilt dann
+nicht mehr), `aus` schaltet das Konto ab (seine Dokumente bleiben).
+
+Walters Name steht bei geteilten Ordnern und ist der Autor jeder neuen .tex, die er anlegt, auch in einem mit ihm
+geteilten Ordner (legt Mathias eine an, ist er es). Ein Konto, das noch „Walter“ heißt, bekommt beim erneuten Aufruf
+von `./walter-konto.sh` den vollen Namen.
+
+## 3. iCloud-Ordner teilen
+
+Der Helfer legt innerhalb einer Minute `iCloud Drive › Claude icloud › Notizbuch › Walter` an. Im Finder: Rechtsklick ›
+Share › Collaborate, Walters Apple-ID, „Can make changes“. Darin landen alle Ordner, die Walter im Notizbuch anlegt.
+
+## 4. TestFlight (einmal)
+
+1. App Store Connect › Apps › + › New App: iOS, Name im Store eindeutig (etwa „Notizbuch Walter“; auf dem iPad heißt
+   die App trotzdem „Notizbuch“), Sprache English, Bundle-ID `de.beiglboeck.notizbuch.walter`, SKU `notizbuch-walter`.
+   Fehlt die Bundle-ID in der Liste: erst das Archiv bauen (Punkt 2 hier, es registriert sie), oder unter
+   developer.apple.com › Identifiers anlegen.
+2. Archiv bauen (lädt nichts hoch): `cd ~/Documents/ClaudeCode/Sascha/notizbuch-build/native/Notizbuch && ./build-walter.sh archive`
+3. Hochladen: `./build-walter.sh upload`. Die Verschlüsselungsfrage ist beantwortet (keine eigene Verschlüsselung).
+4. TestFlight › External Testing › neue Gruppe „Walter“ › Tester: Walters E-Mail-Adresse. Der erste Build braucht Apples
+   Beta-Prüfung (meist unter einem Tag); dafür unter Test Information eine kurze Beschreibung und eine Feedback-Adresse.
+   Ohne Prüfung ginge nur Internal Testing, dafür müsste Walter Mitglied im App-Store-Connect-Team werden.
+
+TestFlight-Builds laufen nach 90 Tagen ab: rechtzeitig `archive` und `upload` wiederholen.
+
+## 5. Walter
+
+TestFlight-Einladung annehmen, „Notizbuch“ installieren, den Einrichtungslink auf dem iPad antippen, „Apply“. In den
+Einstellungen steht dann unter Account „Walter“.
+
+## Was Walters Ausgabe anders macht
+
+Gebaut mit `BN_EDITION=walter` (Edition.swift): Lasso-Menü Typeset, + Space, Edit, Edit+, Ask, Ask+ und Cut, Copy,
+Delete (keine Suggestions, kein Annotate, kein Duplicate); kein „Send to Claude/ChatGPT“, kein Live-Teilen, kein
+Zeigestift, keine Lernwörter; jeder neue Ordner ist ein Projekt am Mac in seinem iCloud-Ordner. Er sieht nur seine
+eigenen Ordner und die, die Mathias mit ihm teilt; der Nutzungszähler zeigt ihm nur seine eigene Woche, Mathias
+beide.

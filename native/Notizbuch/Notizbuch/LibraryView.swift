@@ -35,6 +35,8 @@ struct LibraryView: View {
     /// Name einer neuen LaTeX-Datei im geöffneten iCloud-Projekt
     @State private var askingTexName = false
     @State private var texName = ""
+    /// Ordner, dessen „Share with …“ offen ist
+    @State private var sharing: String?
     /// Kurzer Hinweis unten (verschwindet nach ein paar Sekunden), etwa nach einem Auftrag an den Mac
     @State private var notice: String?
     @State private var noticeTask: Task<Void, Never>?
@@ -47,7 +49,7 @@ struct LibraryView: View {
                         ForEach(folders, id: \.self) { name in
                             FolderCard(name: name, count: shownDocs.filter { $0.folder == name }.count,
                                        isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name),
-                                       isIcloud: store.isIcloudProject(name))
+                                       isIcloud: store.isIcloudProject(name), share: store.share(name))
                                 .onTapGesture { currentFolder = name }
                                 .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
                                 .contextMenu {
@@ -60,6 +62,13 @@ struct LibraryView: View {
                                     if !store.isProject(name) && sync.isConfigured {
                                         Button { requestIcloud(name) } label: {
                                             Label("Make iCloud Project", systemImage: "icloud.and.arrow.up")
+                                        }
+                                    }
+                                    // Mit einem anderen Konto teilen (Wunsch 6.12.), oder einen geteilten wieder abgeben
+                                    if sync.isConfigured {
+                                        Button { sharing = name } label: {
+                                            Label(store.share(name)?.von != nil ? "Shared with Me …" : "Share with …",
+                                                  systemImage: "person.2")
                                         }
                                     }
                                     Button(role: .destructive) { removeFolder(name) } label: {
@@ -128,7 +137,10 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $showSettings) {
-                SyncSettingsView().environmentObject(sync)
+                SyncSettingsView().environmentObject(sync).environmentObject(store)
+            }
+            .sheet(isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } })) {
+                ShareFolderView(folder: sharing ?? "").environmentObject(sync)
             }
             .background(Color(red: 0.95, green: 0.95, blue: 0.93))
             // Zurück zu den offenen Tabs, ohne ein weiteres Dokument zu öffnen
@@ -155,7 +167,7 @@ struct LibraryView: View {
                                            systemImage: "square.and.pencil", description: Text(emptyHint))
                 }
             }
-            .navigationTitle(currentFolder ?? "BetterNotes")
+            .navigationTitle(currentFolder ?? (Edition.isWalter ? "Notizbuch" : "BetterNotes"))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if currentFolder != nil {
@@ -165,8 +177,8 @@ struct LibraryView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    // Nur am iPad (dort schreibt Sascha mit dem Stift)
-                    if currentFolder == nil && UIDevice.current.userInterfaceIdiom == .pad {
+                    // Nur am iPad (dort schreibt Sascha mit dem Stift), nicht in Walters App
+                    if currentFolder == nil && UIDevice.current.userInterfaceIdiom == .pad && !Edition.isWalter {
                         Button { showLernen = true } label: { Label("Lernwörter üben", systemImage: "character.book.closed") }
                     }
                 }
@@ -238,6 +250,33 @@ struct LibraryView: View {
                     openFile(URL.documentsDirectory.appendingPathComponent(name))
                     return
                 }
+                // Nur für Tests im Simulator: debug/open?id=<UUID> öffnet ein Dokument wie Antippen seiner Karte,
+                // debug/folder?name=<Ordner> (ohne name: oberste Ebene), debug/share?folder=<Ordner> („Share with …“,
+                // &close schließt), debug/settings (&close schließt)
+                if url.scheme == "notizbuch", url.host == "debug",
+                   ["/open", "/folder", "/share", "/settings"].contains(url.path) {
+                    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
+                    let close = items.contains(where: { $0.name == "close" })
+                    switch url.path {
+                    case "/open":
+                        store.reload()
+                        if let id = value("id").flatMap(UUID.init(uuidString:)),
+                           let doc = store.documents.first(where: { $0.id == id }) {
+                            tabs.open(doc)
+                            NSLog("Bibliothek-Debug: open %@", doc.title)
+                        } else {
+                            NSLog("Bibliothek-Debug: open: kein Dokument %@", value("id") ?? "-")
+                        }
+                    case "/folder":
+                        currentFolder = value("name")
+                    case "/share":
+                        sharing = close ? nil : value("folder")
+                    default:
+                        showSettings = !close
+                    }
+                    return
+                }
                 #endif
                 // Nur Dateien (Info.plist bietet die App für PDF und Markdown an)
                 guard url.isFileURL else { return }
@@ -294,13 +333,20 @@ struct LibraryView: View {
             .alert("New Folder", isPresented: $askingFolderName) {
                 TextField("Name", text: $folderName)
                 Button("Cancel", role: .cancel) { moving = nil }
-                Button("Create") { createFolder(folderName) }
-                // Wunsch 5.12.: eine eigene Ordnerart mit Ordner in iCloud Drive und eigenem Claude am Mac
-                if sync.isConfigured {
-                    Button("Create iCloud Project") { createFolder(folderName, icloud: true) }
+                if Edition.isWalter {
+                    // Walters App: jeder Ordner ist ein Projekt am Mac (sein Claude, seine LaTeX-Dateien)
+                    Button("Create") { createFolder(folderName, icloud: sync.isConfigured) }
+                } else {
+                    Button("Create") { createFolder(folderName) }
+                    // Wunsch 5.12.: eine eigene Ordnerart mit Ordner in iCloud Drive und eigenem Claude am Mac
+                    if sync.isConfigured {
+                        Button("Create iCloud Project") { createFolder(folderName, icloud: true) }
+                    }
                 }
             } message: {
-                if sync.isConfigured {
+                if Edition.isWalter {
+                    Text("The folder is created on the Mac, with its own Claude. All LaTeX files in it show up here.")
+                } else if sync.isConfigured {
                     Text("An iCloud project also gets a folder in iCloud Drive › Claude icloud › Notizbuch and its own "
                          + "Claude on the Mac. All LaTeX files in it show up here.")
                 }
@@ -309,6 +355,13 @@ struct LibraryView: View {
                 TextField("Name", text: $folderName)
                 Button("Cancel", role: .cancel) {}
                 Button("OK") { if let old = renamingFolder { renameFolder(old, to: folderName) } }
+            } message: {
+                // Geteilt wird ein Ordner unter seinem Namen: Nach dem Umbenennen ist er nicht mehr geteilt
+                if let old = renamingFolder, let names = store.share(old)?.mit, !names.isEmpty {
+                    Text("This folder is shared with \(names.joined(separator: ", ")). After renaming, share it again.")
+                } else if let old = renamingFolder, store.share(old)?.von != nil {
+                    Text("Only the owner can rename a shared folder.")
+                }
             }
             .alert("New LaTeX Document", isPresented: $askingTexName) {
                 TextField("Name", text: $texName)
@@ -392,6 +445,8 @@ extension LibraryView {
         guard let folder = currentFolder else { return "Create a notebook or import a PDF or Markdown file." }
         if store.isIcloudProject(folder) {
             let mac = store.projectFolders[DocumentStore.folderKey(folder)] ?? folder
+            // Walters Ordner liegen in Mathias' iCloud unter „Walter“, das mit ihm geteilt ist
+            if Edition.isWalter { return "Tap “New LaTeX Document”, or put .tex files into the shared iCloud folder › \(folder)." }
             return "Tap “New LaTeX Document”, or put .tex files into iCloud Drive › Claude icloud › Notizbuch › \(mac)."
         }
         return "Create a notebook here, or move a document here (long press)."
@@ -578,6 +633,7 @@ extension LibraryView {
 /// Server-Adresse und Schlüssel, einmal je Gerät eintragen
 struct SyncSettingsView: View {
     @EnvironmentObject private var sync: SyncEngine
+    @EnvironmentObject private var store: DocumentStore
     @Environment(\.dismiss) private var dismiss
     @State private var result: String?
     @State private var testing = false
@@ -629,6 +685,13 @@ struct SyncSettingsView: View {
                     }
                     .disabled(!sync.isConfigured || testing)
                     if let result { Text(result).foregroundStyle(.secondary) }
+                    // Das Konto dieses Schlüssels (seit 6.12.: eigene Konten, etwa für Walter)
+                    if sync.isConfigured, let account = store.account {
+                        LabeledContent("Account", value: account.name)
+                    }
+                }
+                if sync.isConfigured {
+                    UsageSection()
                 }
                 Section {
                     LabeledContent("Version", value: Self.versionNumber)
@@ -653,19 +716,28 @@ struct FolderCard: View {
     var isProject = false
     /// Ein iCloud-Projekt (Ordner in „Claude icloud/Notizbuch“): Wolke statt Ordner
     var isIcloud = false
+    /// Geteilt (Wunsch 6.12.): mit anderen Konten oder von einem anderen Konto
+    var share: FolderShare? = nil
 
-    /// Projekt-Ordner: ein ruhiges Blau, passend zur Tinte; sonst das Papierbraun
-    private var paper: Color {
-        isProject ? Color(red: 0.84, green: 0.89, blue: 0.96) : Color(red: 0.89, green: 0.87, blue: 0.80)
+    /// „Shared with Walter“ bzw. „From Walter“, nil wenn nicht geteilt
+    private var shareText: String? {
+        if let from = share?.von { return "From \(from)" }
+        if let names = share?.mit, !names.isEmpty { return "Shared with " + names.joined(separator: ", ") }
+        return nil
     }
+
+    /// Die Farbe des Ordners, aus der Palette der Leiste (Wunsch 6.12.): iCloud-Projekte grün (eigene Farbe für die neue
+    /// Ordnerart), Projekt-Ordner am Mac blau, alle anderen (auch temp) grau
     private var ink: Color {
-        isProject ? Color(red: 0.13, green: 0.36, blue: 0.66) : Color(red: 0.55, green: 0.52, blue: 0.44)
+        isIcloud ? .paletteGreen : isProject ? .paletteBlue : .paletteGray
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6).fill(paper)
+                // Das Papier: die Farbe des Ordners, ganz hell auf Weiß
+                RoundedRectangle(cornerRadius: 6).fill(.white)
+                RoundedRectangle(cornerRadius: 6).fill(ink.opacity(isProject || isIcloud ? 0.16 : 0.28))
                 Image(systemName: isTemp ? "clock.arrow.circlepath" : isIcloud ? "icloud.fill" : "folder.fill")
                     .font(.system(size: 54))
                     .foregroundStyle(ink)
@@ -676,6 +748,16 @@ struct FolderCard: View {
                         .foregroundStyle(.white)
                         .offset(y: 4)
                 }
+                if shareText != nil {
+                    // Geteilt: zwei Personen oben rechts
+                    Image(systemName: "person.2.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ink)
+                        .padding(6)
+                        .background(.white, in: Circle())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(6)
+                }
             }
             .aspectRatio(210 / 297, contentMode: .fit)
             .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
@@ -684,7 +766,10 @@ struct FolderCard: View {
             Text((isIcloud ? "iCloud project · " : isProject ? "Project · " : "")
                  + (count == 1 ? "1 document" : "\(count) documents")
                  + (isTemp ? " · kept 2 weeks" : ""))
-                .font(.caption).foregroundStyle(isProject ? ink : .secondary).lineLimit(1)
+                .font(.caption).foregroundStyle(isProject || isIcloud ? ink : .secondary).lineLimit(1)
+            if let shareText {
+                Text(shareText).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
         .contentShape(Rectangle())
     }

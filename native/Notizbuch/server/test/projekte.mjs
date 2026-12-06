@@ -161,7 +161,7 @@ r = await api("POST", "/api/projekte/gibtsnicht/tex", { json: { name: "x" } });
 ok(r.status === 404, "unbekanntes Projekt", r.data);
 all = (await api("GET", "/api/projekte")).data;
 const tex = all.ops.find((o) => o.kind === "tex" && o.k === NEU.toLowerCase());
-ok(tex && tex.name === "Martingale notes" && tex.status === "offen", "Auftrag für den Helfer", tex);
+ok(tex && tex.name === "Martingale notes" && tex.status === "offen" && tex.konto === "haupt", "Auftrag für den Helfer (mit dem Konto, das anlegt)", tex);
 
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

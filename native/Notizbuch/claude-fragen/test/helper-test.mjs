@@ -105,7 +105,11 @@ async function startProxy(intercept = () => null) {
 let helper = null;
 const setHelp = (version) => fs.writeFileSync(path.join(FAKE, "help.json"), JSON.stringify({ version }));
 const setPages = (cfg) => fs.writeFileSync(path.join(FAKE, "pages.json"), JSON.stringify(cfg));
-const writeConfig = (extra = {}) => fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({ url: BASE, key: KEY, claude: FAKE_CLAUDE, retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2, pollSeconds: 300, ...extra }), { mode: 0o600 });
+// tinte: false: Notizen gedruckt wie bisher (die Abschnitte zu „Annotate als Tinte“ schalten sie ein)
+// latex: LaTeX-Modus aus, Projekt-Wurzeln und iCloud-Pfade im Test-Ordner. Ohne das nähme der Test-Helfer am Mac
+// ~/Documents/ClaudeCode als Projekt-Wurzel und meldete die echten Projekte an den Test-Server (RC-Runde 6.12.)
+const writeConfig = (extra = {}) => fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({ url: BASE, key: KEY, claude: FAKE_CLAUDE, retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2, pollSeconds: 300, tinte: false,
+  latex: { an: false, wurzeln: [path.join(TMP, "ClaudeCode")], icloudProjekte: path.join(TMP, "icloud-lokal"), icloud: path.join(TMP, "icloud-drive") }, ...extra }), { mode: 0o600 });
 const logText = () => fs.readFileSync(path.join(HOME, "helfer.log"), "utf8");
 const promptOf = (c) => c.args[c.args.indexOf("-p") + 1];
 const systemOf = (c) => c.args[c.args.indexOf("--append-system-prompt") + 1];
@@ -195,6 +199,39 @@ async function main() {
   ok(/seiten-1-3\.pdf: die Seiten 1 bis 3/.test(promptOf(c)) && calls().filter((x) => x.osascript).at(-1).osascript.from === "-7", "thorough window: up to 7 pages before, 2 after", promptOf(c));
   ok(fs.statSync(path.join(HOME, "chats", doc, "dokument.pdf")).mtimeMs === pdfMtime, "PDF cached");
 
+  console.log("== usage: tokens and cost per account and day, the weekly limit from unifiedWindows (as on the Pro, 6.12.)");
+  {
+    const nutzung = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, "nutzung.json"), "utf8")); } catch { return null; } };
+    setMode({ mode: "ok", usage: true, rateLimit: true });
+    a = await createAsk(doc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000), "answered");
+    let n = await waitFor(() => { const x = nutzung(); return x?.limit?.seven_day ? x : null; }, 5000);
+    const day = Object.entries(n?.tage || {}).find(([k]) => k.startsWith("haupt|"));
+    ok(day && day[1].eingabe === 1200 && day[1].ausgabe === 800 && day[1].cacheSchreiben === 3000 && day[1].cacheLesen === 45000 && day[1].kosten === 0.1234 && day[1].laeufe === 1, "tokens and cost of the run counted for the main account (earlier runs without usage not counted)", n?.tage);
+    const w = n?.limit?.seven_day;
+    ok(w && w.utilization === 0.35 && w.resetsAt === 1796853600 && w.status === "allowed" && w.overage === "rejected" && Object.keys(n.limit).length === 1, "weekly limit: share from unifiedWindows, reset, status, overage; no other entry", n?.limit);
+    const server = await waitFor(async () => { const r = await api("GET", "/api/nutzung"); return r.data?.limit?.arten?.seven_day ? r.data : null; }, 9000, 300);
+    const mine = server?.konten?.find((k) => k.id === "haupt");
+    ok(server?.limit?.arten?.seven_day?.utilization === 0.35 && mine?.woche?.laeufe >= 1 && mine.woche.kosten >= 0.1234, "the server got the sums and the limit", server);
+    // Ältere Fassung von Claude Code: nur das Limit der Meldung, utilization oben
+    setMode({ mode: "ok", rateLimit: "old" });
+    a = await createAsk(doc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000), "answered");
+    n = await waitFor(() => { const x = nutzung(); return x?.limit?.five_hour ? x : null; }, 5000);
+    ok(n?.limit?.five_hour?.utilization === 0.8 && n.limit.five_hour.status === "allowed_warning" && n.limit.seven_day?.utilization === 0.35 && Object.values(n.tage).reduce((s, t) => s + t.laeufe, 0) === 1, "older format: the limit of the report with its share, the weekly one kept, no run without usage counted", n);
+    // Ohne Meldung über die Limits (etwa nur Läufe mit json-Ausgabe seit einem frischen Start): der Server behält seine
+    await sleep(6000);
+    fs.rmSync(path.join(HOME, "nutzung.json"), { force: true });
+    setMode({ mode: "ok", usage: true });
+    a = await createAsk(doc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000), "answered");
+    n = await waitFor(() => { const x = nutzung(); return x && Object.keys(x.tage).length ? x : null; }, 5000);
+    await sleep(6500);
+    const kept = (await api("GET", "/api/nutzung")).data;
+    ok(n && Object.keys(n.limit).length === 0 && kept?.limit?.arten?.seven_day?.utilization === 0.35 && kept.limit.arten.five_hour?.utilization === 0.8, "a run without a limit report leaves the server's limits alone", { n, limit: kept?.limit });
+    setMode({ mode: "ok" });
+  }
+
   console.log("== Claude schreiben lassen: Auftrag in der Nachricht, Notizen an den Server");
   setMode({ mode: "write" });
   a = await createAsk(doc, "quick", 1, { mode: "write" });
@@ -266,6 +303,88 @@ async function main() {
     ok(w.done?.answer?.endsWith("\n\n*(Eine Notiz war zu lang und ist gekürzt.)*"), "speech bubble: says the note was cut", w.done?.answer);
     ok(/1 Notizen ins Dokument \(1 gekürzt\)/.test(logOf(w.id)), "logged: one note cut", logOf(w.id));
     for (const x of (await api("GET", `/api/doc/${edge}/asks`)).data.asks) await api("DELETE", `/api/doc/${edge}/asks/${x.id}`);
+  }
+
+  console.log("== Annotate: Notizen als Tinte (Striche wie aus dem Browser), gedruckt nur als Rückfall");
+  {
+    const { strokeID } = await import(new URL("../latex.mjs", import.meta.url));
+    const A4 = 768 * 297 / 210;
+    const pageTop = (i) => 6 + i * (A4 + 6);
+    const strokesOf = async (d) => {
+      const out = [];
+      for (let since = 0; ;) {
+        const r = (await api("GET", `/api/doc/${d}/strokes?since=${since}&limit=1000`)).data;
+        for (const ch of r.changes || []) if (ch.data) out.push({ id: ch.id, w: JSON.parse(ch.data) });
+        if (!r.more) break;
+        since = r.last;
+      }
+      return out;
+    };
+    const box = (ws) => ws.reduce((b, { w }) => { for (const q of w.p) { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]); } return b; }, [Infinity, Infinity, -Infinity, -Infinity]);
+    const isRed = (w) => Math.abs(w.c[0] - 0.46) < 0.01 && w.c[1] < 0.02;
+    const isBlue = (w) => Math.abs(w.c[2] - 0.56) < 0.01 && Math.abs(w.c[1] - 0.275) < 0.01;
+    await restartWith(() => writeConfig({ tinte: true }));
+    const logOf = (id) => logText().split("\n").filter((l) => l.includes(id)).join("\n");
+
+    const inb = uuid();
+    await api("PUT", `/api/library/${inb}`, { json: { id: inb, title: "Tinte", kind: "notebook", created: now, modified: now, pageCount: 2 } });
+    setMode({ mode: "write" });
+    let x = await createAsk(inb, "quick", 0, { mode: "write" });
+    let done = await waitFor(async () => { const y = await askOf(inb, x.id); return y.status === "answered" ? y : null; }, 20000);
+    let st = await waitFor(async () => { const z = await strokesOf(inb); return z.length ? z : null; }, 5000) || [];
+    ok(done && !done.notes && done.answer.startsWith("Zwei Fehler am Rand markiert, die Lösung unter den Auftrag geschrieben."), "ink: answered, the speech bubble as before, no typeset notes", done);
+    ok(st.length > 30 && st.every((s) => s.id === strokeID(s.w) && s.w.ink === "com.apple.ink.pen" && s.w.p.every((q) => q.length === 9)), "ink: strokes in the browser format, ids like the browser's", st.length);
+    const red = st.filter((s) => isRed(s.w)), blue = st.filter((s) => isBlue(s.w));
+    const redText = red.filter((s) => box([s])[0] > 0.84 * 768 - 1), redBox = red.filter((s) => box([s])[2] < 0.6 * 768 + 8);
+    let b = box(redText);
+    ok(redText.length > 5 && b[0] >= 0.84 * 768 - 1 && b[1] >= pageTop(1) + 0.3 * A4 - 1 && b[3] < pageTop(1) + 0.36 * A4, "ink: the red margin note on page 2 at x 84 %, y 30 %", b);
+    b = box(redBox);
+    ok(redBox.length === 1 && b[0] >= 0.1 * 768 - 2 && b[2] <= 0.6 * 768 + 2 && Math.abs(b[1] - (pageTop(1) + 0.29 * A4)) < 3 && Math.abs(b[3] - (pageTop(1) + 0.32 * A4)) < 3, "ink: the box around the spot as one stroke", b);
+    b = box(blue);
+    ok(blue.length > 10 && b[1] >= pageTop(0) + 0.55 * A4 - 1 && b[3] < pageTop(1) && b[0] >= 0.1 * 768 - 1, "ink: the formula in blue under the task on page 1", b);
+    ok(st.every((s) => !(isRed(s.w) || isBlue(s.w)) ? false : true), "ink: only the bar's colors", st.map((s) => s.w.c).slice(0, 3));
+    ok(new RegExp(`als Tinte \\(${st.length} Striche\\)`).test(logOf(x.id)), "ink: logged with the number of strokes", logOf(x.id));
+
+    console.log("== Annotate als Tinte: Notiz auf der Seite nach der letzten bekommt die Seite dazu");
+    const grow = uuid();
+    await api("PUT", `/api/library/${grow}`, { json: { id: grow, title: "Wachsen", kind: "notebook", created: now, modified: now, pageCount: 1 } });
+    setMode({ mode: "writePage" });
+    x = await createAsk(grow, "quick", 0, { mode: "write" });
+    done = await waitFor(async () => { const y = await askOf(grow, x.id); return y.status === "answered" ? y : null; }, 20000);
+    st = await waitFor(async () => { const z = await strokesOf(grow); return z.length ? z : null; }, 5000) || [];
+    const lib = (await api("GET", "/api/library")).data.docs.find((d) => d.id === grow);
+    ok(done && !done.notes && lib?.pageCount === 2, "ink: the notebook grew to 2 pages for the note on page 2", { notes: done?.notes, pageCount: lib?.pageCount });
+    ok(st.some((s) => box([s])[1] > pageTop(1)) && st.some((s) => box([s])[3] < pageTop(1)), "ink: strokes on both pages", st.length);
+
+    console.log("== Annotate als Tinte: Seiten ändern sich, während Claude schreibt: erst der neue Lauf zeichnet");
+    const wpc = uuid();
+    await api("PUT", `/api/library/${wpc}`, { json: { id: wpc, title: "Seitenwechsel Tinte", kind: "notebook", created: now, modified: now, pageCount: 6 } });
+    setMode({ mode: "writePage", delayMs: 2500 });
+    x = await createAsk(wpc, "quick", 1, { mode: "write" });
+    ok(await waitFor(async () => (await askOf(wpc, x.id)).status === "claimed", 15000, 50), "claimed");
+    const moved = await api("PATCH", `/api/doc/${wpc}/asks`, { json: { pv: 1, anchors: { [x.id]: { page: 2, x: 10, y: 20, w: 100, h: 30 } } } });
+    ok(moved.status === 200, "page change while Claude writes", moved.status);
+    setMode({ mode: "writePage" });
+    done = await waitFor(async () => { const y = await askOf(wpc, x.id); return y.status === "answered" ? y : null; }, 30000);
+    st = await waitFor(async () => { const z = await strokesOf(wpc); return z.length ? z : null; }, 5000) || [];
+    b = box(st);
+    ok(done && !done.notes && done.pv === 1 && st.length > 5 && b[1] >= pageTop(2) && b[3] < pageTop(4), "ink: only the second run drew, under the question on page 3 and on page 4", { notes: done?.notes, b });
+    ok(/Seiten haben sich geändert, während Claude schrieb/.test(logOf(x.id)) && /als Tinte/.test(logOf(x.id)), "ink: logged the refused run, then the ink", logOf(x.id));
+
+    console.log("== Annotate als Tinte: Formeln mit Zusatzschriften; ein PDF, dessen Seiten der Mac nicht lesen kann, bleibt gedruckt");
+    const fm = uuid();
+    await api("PUT", `/api/library/${fm}`, { json: { id: fm, title: "Formeln Tinte", kind: "notebook", created: now, modified: now, pageCount: 2 } });
+    setMode({ mode: "writeMath" });
+    x = await createAsk(fm, "quick", 0, { mode: "write" });
+    done = await waitFor(async () => { const y = await askOf(fm, x.id); return y.status === "answered" ? y : null; }, 20000);
+    st = await waitFor(async () => { const z = await strokesOf(fm); return z.length ? z : null; }, 5000) || [];
+    ok(done && !done.notes && st.length > 50 && !/Tinte:/.test(logOf(x.id)), "ink: ℝ, Σ, 𝔤, ℱ, ℒ and the integral drawn without missing glyphs", { n: st.length, log: logOf(x.id) });
+    setMode({ mode: "write" });
+    x = await createAsk(doc, "quick", 1, { mode: "write" });
+    done = await waitFor(async () => { const y = await askOf(doc, x.id); return y.status === "answered" ? y : null; }, 20000);
+    ok(done?.notes?.length === 3 && /Notizen nicht als Tinte \(gedruckt\)/.test(logOf(x.id)) && (await strokesOf(doc)).length === 0, "ink, unreadable PDF: typeset notes as before", { notes: done?.notes?.length, log: logOf(x.id) });
+    for (const d of [inb, grow, wpc, fm, doc]) for (const y of (await api("GET", `/api/doc/${d}/asks`)).data.asks) if (d !== doc || y.id === x.id) await api("DELETE", `/api/doc/${d}/asks/${y.id}`);
+    await restartWith(() => writeConfig());
   }
   setMode({ mode: "ok" });
 

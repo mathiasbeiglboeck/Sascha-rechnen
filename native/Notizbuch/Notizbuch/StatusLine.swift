@@ -105,7 +105,7 @@ struct StatusLine: View {
                 Text(level, format: .percent.precision(.fractionLength(0)))
                     .monospacedDigit()
                 Image(systemName: device.batterySymbol)
-                    .foregroundStyle(device.batteryLow ? Color.red : Color.primary)
+                    .foregroundStyle(device.batteryLow ? Color.paletteRed : Color.primary)
             }
         }
         .fontWeight(.semibold)

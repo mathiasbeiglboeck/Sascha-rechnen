@@ -26,6 +26,8 @@ import { LIST_ICONS } from "./listen-icons.js";
 import { SCHRIFT } from "./schrift.js";
 import { listenMethods, setupListen } from "./listen.js";
 import { projekteMethods, setupProjekte } from "./projekte.js";
+import { HAUPT, kontenMethods, setupKonten, isKontoToken } from "./konten.js";
+import { lueckenMethods, setupLuecken } from "./luecken.js";
 
 const CHUNK = 1024 * 1024;
 const RECIPIENTS = ["claude", "chatgpt"];
@@ -44,12 +46,15 @@ const MAX_ANSWER_CHARS = 200000;
 const MAX_MARKDOWN_BYTES = 512 * 1024;
 const EFFORTS = ["quick", "thorough"];
 // „Claude schreiben lassen“: Claude antwortet mit Notizen, die die App gedruckt auf die Seiten setzt (siehe cleanNotes)
-const MODES = ["write", "suggest", "approve", "discard"]; // LaTeX-Modus: suggest = Vorschlag (CLC, CLC+), approve = übernehmen (CLA), discard = verwerfen (CLX)
+const MODES = ["write", "suggest", "approve", "discard", "annotate", "typeset"]; // annotate: Annotate, Annotate+ in LaTeX-Dokumenten (Notizen wie write, ohne die Quelle zu ändern; sonst schickt die App dafür write). LaTeX-Modus: suggest = Vorschlag (Suggestion, Suggestion+), approve = übernehmen (CLA), discard = verwerfen (CLX); approve und discard schicken nur Apps bis 245
+// typeset: Typeset (Lasso-Menü oder Knopf an einer Lücke): die Handschrift als LaTeX genau an dieser Stelle in die Quelle
+/// Fragen, deren Antwort Notizen fürs Dokument hat (write, annotate): Seitenstand beim Übernehmen, Notizen verschieben
+const writesNotes = (info) => info?.mode === "write" || info?.mode === "annotate";
 const MAX_NOTES = 100;
 const MAX_NOTE_CHARS = 8000;
 /// So oft schreibt Claude eine Antwort noch einmal, weil sich die Seiten änderten, während es schrieb (answerAsk)
 const MAX_REWRITES = 2;
-const NOTE_COLORS = ["blue", "red", "green", "black", "orange", "purple"];
+const NOTE_COLORS = ["blue", "red", "green", "black", "gray", "orange", "purple"]; // purple nur noch aus alten Antworten (die App zeigt es blau)
 const NOTE_SIZES = ["small", "normal", "large"];
 // Lernwörter: Das geschriebene Wort geht als Frage an den Helfer, im Pseudo-Dokument LERN_DOC (kein echtes Dokument,
 // deren Kennungen sind UUIDs) und nur dort mit dieser Art
@@ -155,12 +160,24 @@ export default {
       for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
       return out;
     }
-    if (!env.SECRET || !sameSecret(auth, `Bearer ${env.SECRET}`)) {
-      return json({ error: "Falscher oder fehlender Schlüssel" }, 401);
-    }
-    return store.fetch(request);
+    // Hauptschlüssel (Mathias' Geräte, der Helfer am Mac): wie bisher. Ein Konto (etwa Walters App) schickt
+    // „<konto>.<Schlüssel>“; das Durable Object prüft ihn (konten.js) und zeigt nur, was das Konto sehen darf
+    if (env.SECRET && sameSecret(auth, `Bearer ${env.SECRET}`)) return store.fetch(withKonto(request, null));
+    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (env.SECRET && isKontoToken(token)) return store.fetch(withKonto(request, token));
+    return json({ error: "Falscher oder fehlender Schlüssel" }, 401);
   },
 };
+
+/// Die Anfrage ans Durable Object, mit dem Schlüssel eines Kontos in x-nb-schluessel (oder ohne: Hauptkonto). Was ein
+/// Gerät selbst in diesen Header schreibt, gilt nie
+function withKonto(request, token) {
+  if (!token && !request.headers.has("x-nb-schluessel")) return request;
+  const out = new Request(request);
+  if (token) out.headers.set("x-nb-schluessel", token);
+  else out.headers.delete("x-nb-schluessel");
+  return out;
+}
 
 /// Der Lernkarten-Schlüssel: HMAC-SHA256(SECRET, "lernkarten-foto"), base64url, 32 Zeichen. So muss niemand ein
 /// zweites Geheimnis eintragen; claude-fragen/karten-link.mjs rechnet am Mac dasselbe aus
@@ -202,6 +219,8 @@ export class Store extends DurableObject {
     `);
     setupListen(this.sql);
     setupProjekte(this.sql);
+    setupKonten(this.sql);
+    setupLuecken(this.sql);
     // Lebenszeichen des Helfers am Mac: beantwortet, ohne das Objekt zu wecken (kostet so gut wie nichts)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -220,14 +239,35 @@ export class Store extends DurableObject {
     try {
       if (parts[0] === "s") return this.guest(request, parts[1], parts[2]);
       const [, area, id, sub, extra] = parts;
+      // Wer fragt (konten.js): das Hauptkonto oder ein Konto mit eigenem Schlüssel, das nur seine und mit ihm geteilte
+      // Ordner sieht
+      const who = await this.whoFrom(request, url);
+      if (!who) return fail("Falscher oder fehlender Schlüssel", "auth", 401);
+      if (!who.admin) {
+        const denied = this.kontoDenied(who, area, id, sub, method);
+        if (denied) return denied;
+      }
+      // Konten, Teilen, Nutzung (konten.js)
+      if (area === "ich" && !id && method === "GET") return json(this.freigabenInfo(who));
+      if (area === "freigaben" && !id && method === "GET") return json(this.freigabenInfo(who));
+      if (area === "freigaben" && !id && method === "POST") return this.setFreigabe(who, await bodyJSON(request));
+      if (area === "nutzung" && !id && method === "GET") return json(this.nutzung(who));
+      if (area === "nutzung" && !id && method === "PUT") {
+        if (!who.admin) return fail("Nur mit dem Hauptschlüssel", "admin", 403);
+        return this.putNutzung(await bodyJSON(request));
+      }
+      if (area === "konten") return await this.kontenRoute(request, who, id, sub);
+      // Lücken in LaTeX-Dokumenten (luecken.js): die App schickt Aufträge, der Helfer meldet, wo die Lücken liegen
+      if (area === "doc" && id && sub === "luecken") return await this.lueckenRoute(request, who, id, extra);
+      if (area === "luecken") return await this.lueckenHelperRoute(request, id, sub);
 
-      if (area === "doc" && id && sub === "ws") return this.accept(request, id, "app");
+      if (area === "doc" && id && sub === "ws") return this.accept(request, id, "app", who);
 
       // Fragen an Claude. Die App: Liste je Dokument, neue Frage, Markierung löschen, Stellen nach Seitenänderungen
       if (area === "doc" && id && sub === "asks") {
         if (!extra && method === "GET") return json(this.docAsks(id));
         if (!extra && method === "PATCH") return json(this.moveAsks(id, await request.json()));
-        if (extra && method === "PUT") return await this.createAsk(request, id, extra);
+        if (extra && method === "PUT") return await this.createAsk(request, id, extra, who);
         if (extra && method === "DELETE") return json(this.deleteAsk(id, extra));
       }
       // Der Helfer am Mac: wartet über den WebSocket, holt offene Fragen, übernimmt eine, lädt ihre Bilder, antwortet
@@ -261,7 +301,8 @@ export class Store extends DurableObject {
       // Listen (Todo, Einkauf): Stand vom Helfer, Aufträge von überall (siehe listen.js)
       if (area === "listen") return await this.listenRoute(request, id, sub, extra);
       // Projekt-Ordner: Stand vom Helfer, Lieferungen vom Connector (siehe projekte.js)
-      if (area === "projekte") return await this.projekteRoute(request, url, id, sub, extra);
+      if (area === "projekte" && !who.admin) return await this.projekteAs(who, request, url, id, sub);
+      if (area === "projekte") return await this.projekteRoute(request, url, id, sub, extra, who);
       // Eine neue Fassung eines Dokuments (projekte.js): die App holt sie und legt das übernommene PDF ab
       if (area === "neu" && id && !sub && method === "GET") return this.blobResponse(`neu/${id}`);
       if (area === "neu" && id && !sub && method === "PUT") {
@@ -274,8 +315,17 @@ export class Store extends DurableObject {
         return json({ ok: true });
       }
 
-      if (area === "library" && !id && method === "GET") return json({ docs: this.library(), projekte: this.projectFolders() });
-      if (area === "library" && id && method === "PUT") return json(this.putMeta(id, await request.json()));
+      if (area === "library" && !id && method === "GET") {
+        // Der Helfer am Mac (?alle=1) sieht alles mit echten Ordnernamen; die Apps nur ihr Konto und geteilte Ordner,
+        // dazu, welche ihrer Ordner geteilt sind (freigaben: Ordner → {von} bzw. {mit})
+        if (who.alle) return json({ docs: this.library(), projekte: this.projectFolders() });
+        return json({ docs: this.libraryFor(who), projekte: this.projectFoldersFor(who), freigaben: this.freigabenFor(who),
+          konto: { id: who.id, name: who.name } });
+      }
+      if (area === "library" && id && method === "PUT") {
+        const body = await request.json();
+        return json(who.alle ? this.putMeta(id, body) : this.putMetaAs(who, id, body));
+      }
 
       if (area === "doc" && id && sub === "sync" && method === "POST") return json(this.syncDoc(id, await request.json()));
       // Der Helfer am Mac liest die Striche eines Dokuments in Stücken nach (nur lesen, siehe strokesPage)
@@ -352,7 +402,12 @@ export class Store extends DurableObject {
       result = { ...meta };
       delete result.strokeSeq;
       delete result.hasPDF;
+      delete result.freigabe;
       if (before && !result.deleted) takeStructure(result, before);
+      // Was nur der Server weiß, bleibt (die Apps kennen diese Felder nicht und schicken sie nie mit): wer das Dokument
+      // angelegt hat, und bei Grabsteinen der Ordner (an ihm sehen die Konten, mit denen er geteilt ist, das Löschen)
+      if (before?.ersteller && !result.ersteller) result.ersteller = before.ersteller;
+      if (result.deleted && before && before.folder != null && result.folder == null) result.folder = before.folder;
       this.sql.exec(
         "INSERT OR REPLACE INTO docs (id, meta, modified, seq) VALUES (?, ?, ?, ?)",
         id, JSON.stringify(result), modified, this.nextSeq(),
@@ -362,8 +417,11 @@ export class Store extends DurableObject {
         this.deleteBlob(`pdf/${id}`);
         this.deleteBlob(`md/${id}`);
         this.deleteDocAsks(id);
+        this.deleteLuecken(id);
       }
     }
+    // Ein anderer Ordner: Konten, die das Dokument nicht mehr sehen, bekommen einen Grabstein (konten.js)
+    if (before && result !== before) this.sichtbarkeitNachher(id, before, result);
     // Seiten gelöscht oder eingefügt: offene Ansichten bauen ihre Seiten neu auf. Ältere Apps schicken keine
     // Seitenversion; bei ihnen zeigt wie früher eine kleinere (gespeicherte) Seitenzahl das Löschen an
     const legacyDelete = !("pagesVersion" in meta) && (Number(result.pageCount) || 0) < (Number(before?.pageCount) || 0);
@@ -527,11 +585,12 @@ export class Store extends DurableObject {
   // ---------- Live: WebSockets (Hibernation-API) ----------
   // Tags: doc:<id> für alle, app:<id> bzw. guest:<id> je nach Rolle
 
-  accept(request, doc, role) {
+  accept(request, doc, role, who = null) {
     if (request.headers.get("upgrade") !== "websocket") return json({ error: "WebSocket erwartet" }, 426);
     const pair = new WebSocketPair();
     const color = role === "guest" ? this.guestColor(doc, new URL(request.url).searchParams.get("c")) : null;
-    this.ctx.acceptWebSocket(pair[1], [`doc:${doc}`, `${role}:${doc}`]);
+    // Apps eines Kontos tragen es mit: Hört das Teilen auf, trennt der Server genau diese (kontoTrennen)
+    this.ctx.acceptWebSocket(pair[1], [`doc:${doc}`, `${role}:${doc}`, ...(who && !who.admin ? [`konto:${who.id}`] : [])]);
     if (color) pair[1].serializeAttachment({ color });
     if (role === "guest") {
       // Eigene Zeigestift-Farbe (gilt, solange die Verbindung steht)
@@ -701,7 +760,7 @@ export class Store extends DurableObject {
   /// schickt, die Seiten um die Frage (siehe contextPart): meta.span, meta.pages und das PDF pages. Passt davon etwas
   /// nicht, bleiben sie weg, die Frage gilt trotzdem. Bilder und Zeile landen zusammen oder gar nicht. Lädt die App
   /// dieselbe Frage noch einmal hoch (Antwort verloren), ändert sich nichts
-  async createAsk(request, doc, askId) {
+  async createAsk(request, doc, askId, who = null) {
     if (!UUID_RE.test(askId)) return fail("Ungültige Kennung", "bad-id", 400);
     if (doc === KARTEN_DOC) return fail("Vokabelfotos über /api/karten/foto", "bad-doc", 400);
     if (this.askRow(askId) || this.askGone(askId)) return json(this.docAsks(doc));
@@ -739,6 +798,8 @@ export class Store extends DurableObject {
       if (context?.bytes) this.writeBlob(`ask/${askId}/pages`, context.bytes, "application/pdf");
       v = this.nextAsksV();
       const info = askInfo(doc, meta);
+      // Für wen Claude arbeitet (der Helfer zählt die Nutzung je Konto)
+      if (who && who.id !== HAUPT) info.konto = who.id;
       // Wann die Frage hier ankam (die Uhr des Geräts kann falsch gehen, und es kann sie lange zurückgehalten haben)
       info.arrived = now;
       // Mit Seitenstand und Seite der Frage: Rücken danach Seiten, passen die Nummern nicht mehr
@@ -907,7 +968,7 @@ export class Store extends DurableObject {
         let info = null, notes = null, answer = row.answer;
         if (sent || (move && row.pv < pv && unknown.has(askId))) {
           info = JSON.parse(row.info || "{}");
-          const stored = info.mode === "write" && Array.isArray(info.notes) ? info.notes : null;
+          const stored = writesNotes(info) && Array.isArray(info.notes) ? info.notes : null;
           if (sent && stored) {
             const incoming = cleanNotes(notesIn[askId], true);
             // Die Seiten des Geräts gelten, wenn die Frage danach auf seinem Seitenstand steht (sie zieht mit diesem
@@ -980,7 +1041,7 @@ export class Store extends DurableObject {
     const claim = crypto.randomUUID();
     const info = JSON.parse(row.info || "{}"), anchor = JSON.parse(row.anchor);
     // „Claude schreiben lassen“: Seitenstand und Seite der Frage, auf die sich Claudes Notizen beziehen (answerAsk)
-    const stored = info.mode === "write"
+    const stored = writesNotes(info)
       ? JSON.stringify({ ...info, claimPv: row.pv, claimPage: anchor?.page ?? -1 }) : row.info;
     let v;
     this.ctx.storage.transactionSync(() => {
@@ -998,7 +1059,9 @@ export class Store extends DurableObject {
       this.sql.exec("SELECT size, type FROM blobmeta WHERE key = ?", `ask/${askId}/${name}`).toArray()[0] || null;
     return json({
       id: askId, claim, leaseUntil: now + lease, anchor, pv: row.pv, effort: row.effort,
-      created: row.created, from: info.from || null, mode: info.mode || null,
+      created: row.created, from: info.from || null, mode: info.mode || null, konto: info.konto || HAUPT,
+      // Typeset an einer Lücke: deren Kennung (luecken.js), sonst null
+      luecke: info.luecke || null,
       // Seit wie vielen Sekunden die Frage am Server liegt (ältere Fragen: seit dem Fragen auf dem Gerät; nach
       // pages-changed seit dem Neustellen, rewriteAsk)
       age: Math.max(0, now - (Number(info.arrived) || Number(row.created) || now)),
@@ -1072,17 +1135,23 @@ export class Store extends DurableObject {
       if (body.markdown.length > MAX_ANSWER_CHARS) return fail("Antwort zu lang", "too-large", 413);
       // Notizen fürs Dokument („Claude schreiben lassen“): Nur bei Fragen dieser Art
       const info = JSON.parse(row.info || "{}");
-      let notes = info.mode === "write" ? cleanNotes(body.notes) : null, answer = body.markdown;
+      let notes = writesNotes(info) ? cleanNotes(body.notes) : null, answer = body.markdown;
+      // Annotate: Der Helfer will die Notizen als Tinte zeichnen (body.ink). Das geht nur, wenn die Seiten seit dem
+      // Übernehmen gleich sind; dann speichert der Server keine gedruckten Notizen und antwortet ink: true
+      let ink = body.ink === true && Boolean(notes?.length);
       // Die Seiten änderten sich, während Claude schrieb: Seine Seitennummern gelten nicht mehr
       if (notes?.length && Number.isInteger(info.claimPv) && info.claimPv !== row.pv) {
         const anchor = JSON.parse(row.anchor);
         const rewrites = Number(info.rewrites) || 0;
         const { kept, dropped } = notesOnAnchorPage(notes, info.claimPage, anchor.page);
-        if (dropped && anchor.page >= 0 && rewrites < MAX_REWRITES) return this.rewriteAsk(row, info, rewrites + 1);
+        // Tinte steht fest auf der Seite: bei jeder Seitenänderung lieber noch einmal schreiben, solange es geht
+        if ((dropped || ink) && anchor.page >= 0 && rewrites < MAX_REWRITES) return this.rewriteAsk(row, info, rewrites + 1);
         notes = kept;
+        ink = false;
         answer += pagesChangedHint(dropped);
       }
-      return json({ ok: true, v: this.finishAsk(row, "answered", { answer, notes }) });
+      const v = this.finishAsk(row, "answered", { answer, notes: ink ? null : notes });
+      return json(ink ? { ok: true, v, ink: true } : { ok: true, v });
     }
     if (typeof body.error === "string") {
       return json({ ok: true, v: this.finishAsk(row, "failed", { note: clip(body.error, 2000) || "Fehler" }) });
@@ -1472,6 +1541,9 @@ async function contextPart(part, list, span) {
 function askInfo(doc, meta) {
   const info = { from: String(meta.from || "").slice(0, 40) };
   if (doc !== LERN_DOC && MODES.includes(meta.mode)) info.mode = meta.mode;
+  if (info.mode === "typeset" && typeof meta.luecke === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(meta.luecke)) {
+    info.luecke = meta.luecke;
+  }
   if (doc === LERN_DOC) {
     const t = lernTarget(meta);
     info.wort = t.wort;
@@ -1520,6 +1592,8 @@ function publicAsk(r) {
     created: r.created, updated: r.updated, answer: r.answer, note: r.note,
     from: info.from || null, v: r.v,
     ...(info.mode ? { mode: info.mode } : {}),
+    // Typeset an einer Lücke: deren Kennung (die Apps zeigen dort „Typesetting …“)
+    ...(info.luecke ? { luecke: info.luecke } : {}),
     ...(Array.isArray(info.notes) ? { notes: info.notes } : {}),
   };
 }
@@ -1606,3 +1680,5 @@ function takeStructure(target, other) {
 
 Object.assign(Store.prototype, listenMethods);
 Object.assign(Store.prototype, projekteMethods);
+Object.assign(Store.prototype, kontenMethods);
+Object.assign(Store.prototype, lueckenMethods);

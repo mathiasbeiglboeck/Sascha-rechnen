@@ -1,6 +1,7 @@
 // Test für die Ansicht „a4“ (stapel.mjs) und iCloud-Projekte (latex.mjs): A4-PDF ohne Ränder gestapelt, Striche wandern
 // mit, Links bleiben; Ordnerabgleich mit iCloud, Anlegen von Projekten und neuen .tex. Braucht latexmk und pdflatex.
 // node test/latex-a4-test.mjs [texbin]
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,23 +34,69 @@ const ok = (cond, name, extra = "") => {
   ok(crops[0].top > 100 && crops[0].top < 116 && crops[0].bottom >= 804, "Streifen: ohne Kopfzeile, mit der Zeile darunter", JSON.stringify(crops));
 }
 
+// SyncTeX: Dateien, die erst nach der ersten Seite aufgehen (\input mitten im Dokument), stehen mitten im Inhalt
+{
+  const text = ["SyncTeX Version:1", "Input:1:/p/./main.tex", "Output:pdf", "Magnification:1000", "Unit:1", "X Offset:0",
+    "Y Offset:0", "Content:", "!100", "{1", "[1,10:0,0:100,200,0", "(1,11:10,20:50,10,2", "x1,11:10,20", ")", "]", "}1",
+    "Input:2:/p/./sections/two.tex", "{2", "[1,30:0,0:100,200,0", "(2,3:10,40:50,10,2", "x2,3:10,40", ")", "]", "}2",
+    "Postamble:", ""].join("\n");
+  const sync = L.parseSynctex(text);
+  ok(sync.inputs.get(2) === "/p/./sections/two.tex" && sync.rows.some((r) => r.page === 2 && r.tag === 2 && r.line === 3),
+    "SyncTeX: Datei, die mitten im Inhalt aufgeht", JSON.stringify([[...sync.inputs], sync.rows]));
+}
+// SyncTeX: linker Rand und Breite jeder Zeile (Annotate setzt Anmerkungen daneben in den Rand): 1 in = 4736286 sp = 72 bp
+{
+  const text = ["SyncTeX Version:1", "Input:1:/p/./main.tex", "Output:pdf", "Magnification:1000", "Unit:1", "X Offset:0",
+    "Y Offset:0", "Content:", "!100", "{1", "[1,10:0,0:100,200,0", "(1,11:4736286,6553600:22609920,655360,0",
+    "x1,11:4736286,6553600", ")", "]", "}1", "Postamble:", ""].join("\n");
+  const r = L.parseSynctex(text).rows[0];
+  ok(r && Math.abs(r.x - 72) < 0.01 && Math.abs(r.w - 343.71) < 0.01, "SyncTeX: linker Rand und Breite der Zeile", JSON.stringify(r));
+}
+
 // ---------- mit LaTeX ----------
 const texbin = process.argv[2] || (fs.existsSync("/Library/TeX/texbin/latexmk") ? "/Library/TeX/texbin" : "/usr/bin");
 if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   console.log(`latexmk fehlt in ${texbin}: nur die reinen Teile getestet`);
 } else {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-a4-")));
+  // Am Mac lägen sonst echte Ordner im Weg: das Schreib-Budget des Helfers (BETTERNOTES_HELFER_HOME), die iCloud-Projekte
+  // (~/Documents/ClaudeCode/Notizbuch) und iCloud Drive (RC-Runde 6.12.)
+  process.env.BETTERNOTES_HELFER_HOME = path.join(root, "helfer");
+  fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
   const icloud = path.join(root, "iCloud Drive");
   const local = path.join(root, "ClaudeCode", "Notizbuch");
   fs.mkdirSync(icloud, { recursive: true });
   fs.mkdirSync(path.join(root, "ClaudeCode"), { recursive: true });
 
   // Server im Speicher
-  const lib = new Map(), pdfs = new Map(), strokes = new Map();
+  const lib = new Map(), pdfs = new Map(), strokes = new Map(), asks = new Map();
+  // Lücken: offene Aufträge (wie /api/luecken/offen) und was der Helfer meldet (PUT /api/luecken/<doc>)
+  const gapOps = [], gapReports = [];
   let seq = 0;
+  // Konten (GET /api/konten): null wie ein älterer Server ohne Konten
+  let kontenList = null;
   const api = async (method, p, { json } = {}) => {
     let m;
     if (method === "GET" && p === "/api/library") return { data: { docs: [...lib.values()] } };
+    if (method === "GET" && p === "/api/konten" && kontenList) return { data: { konten: kontenList } };
+    if (method === "GET" && p === "/api/luecken/offen") return { data: { ops: gapOps.filter((o) => !o.fertig) } };
+    if (method === "PUT" && (m = /^\/api\/luecken\/(.+)$/.exec(p))) {
+      gapReports.push({ doc: m[1], ...json });
+      for (const id of json.erledigt || []) { const o = gapOps.find((x) => x.id === id); if (o) o.fertig = "erledigt"; }
+      for (const f of json.fehler || []) { const o = gapOps.find((x) => x.id === f.id); if (o) Object.assign(o, { fertig: "fehler", note: f.note }); }
+      return { data: {} };
+    }
+    if (method === "GET" && (m = /^\/api\/doc\/([^/]+)\/asks$/.exec(p))) {
+      return { data: { v: 1, asks: [...asks.values()].filter((a) => a.doc === m[1]) } };
+    }
+    if (method === "PATCH" && (m = /^\/api\/doc\/([^/]+)\/asks$/.exec(p))) {
+      // Wie der Server (moveAsks): nur Fragen dieses Dokuments, nie zurück zu einem älteren Seitenstand
+      for (const [id, anchor] of Object.entries(json.anchors || {})) {
+        const a = asks.get(id);
+        if (a && a.doc === m[1] && a.pv <= json.pv) Object.assign(a, { anchor, pv: json.pv });
+      }
+      return { data: {} };
+    }
     if (method === "PUT" && (m = /^\/api\/library\/(.+)$/.exec(p))) { lib.set(m[1], json); return { data: json }; }
     if (method === "GET" && (m = /^\/api\/doc\/([^/]+)\/strokes/.exec(p))) {
       const changes = [...strokes.entries()].filter(([, v]) => v.doc === m[1]).map(([id, v]) => ({ id, seq: v.seq, data: v.data }));
@@ -156,6 +203,111 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   const zline = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n").findIndex((l) => l.startsWith("ZIELZEILE")) + 1;
   ok(spot && spot.file === "paper.tex" && spot.from <= zline && spot.to >= zline, "Stelle → Quellzeile", JSON.stringify(spot) + " " + zline);
 
+  // ---------- Lücken (6.12.) ----------
+  {
+    const zf = () => JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "zustand.json"), "utf8"));
+    const frame0 = () => L.pageFrames(zf().pages)[0];
+    const lastPub = () => gapReports.filter((g) => Array.isArray(g.gaps)).pop();
+    const ys2 = () => [...strokes.entries()].filter(([, v]) => v.doc === r.doc).map(([id, v]) => ({ id, y: JSON.parse(v.data).p[0][1] }));
+    // Raum am Ende: unter der letzten Zeile mindestens END_SPACE (in Punkten der App)
+    {
+      const sync = S.syncFromJSON(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "stand", "sync.json"), "utf8"));
+      const zz = zf(), lastRow = sync.rows[sync.rows.length - 1], pg = zz.pages[lastRow.page - 1];
+      ok(pg.height - lastRow.bottom >= L.END_SPACE, "Raum am Ende", `${pg.height} - ${lastRow.bottom}`);
+    }
+    // Ein Strich zwei Absätze unter der Zielzeile: rückt mit der Lücke
+    const target = rowY("ZIELZEILE");
+    const below = rowY(par(11).slice(0, 30));
+    put(wire(700, below.y - 3));
+    const yBelow = below.y - 3;
+    // Linie nach unten knapp unter der ersten Zeile der Zielzeile, 150 lang
+    const z0 = zf();
+    gapOps.push({ id: "op1", doc: r.doc, op: "open", page: 0, y: target.y - frame0().top + 4, h: 150, pv: z0.version });
+    clock += 60000;
+    await H.lueckenTick();
+    const pub1 = lastPub();
+    const g1 = pub1?.gaps?.find((g) => g.id === "op1");
+    ok(gapOps[0].fertig === "erledigt" && g1 && Math.abs(g1.h - 150) < 0.6, "Lücke geöffnet und gemeldet", JSON.stringify({ op: gapOps[0], pub1 }) + logs.slice(-4).join("\n"));
+    ok(g1 && g1.y > target.y - frame0().top && g1.y < target.y - frame0().top + 30, "Lücke direkt unter der Zeile", JSON.stringify({ g1, t: target.y - frame0().top }));
+    ok(ys2().some((s) => Math.abs(s.y - (yBelow + 150)) < 0.8), "Strich darunter um die Lücke gerückt", JSON.stringify({ yBelow, ys: ys2() }));
+    ok(Math.abs(rowY(par(11).slice(0, 30)).y - (below.y + 150)) < 0.8, "Zeilen darunter um die Lücke gerückt");
+    ok(JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "luecken.json"), "utf8")).gaps[0]?.line === zline, "Lücke hängt an der Zielzeile");
+    // Verkleinern auf 80
+    gapOps.push({ id: "op2", doc: r.doc, op: "resize", gap: "op1", h: 80 });
+    clock += 60000;
+    await H.lueckenTick();
+    const g2 = lastPub()?.gaps?.find((g) => g.id === "op1");
+    ok(gapOps[1].fertig === "erledigt" && g2 && Math.abs(g2.h - 80) < 0.6, "Lücke verkleinert", JSON.stringify(g2));
+    ok(ys2().some((s) => Math.abs(s.y - (yBelow + 80)) < 0.8), "Strich rückt hinauf", JSON.stringify(ys2()));
+    // Tinte in der Lücke: schließen geht nicht, verkleinern nur bis unter die Tinte
+    const gTop = frame0().top + g2.y;
+    const inkId = put(wire(200, gTop + 40));
+    gapOps.push({ id: "op3", doc: r.doc, op: "close", gap: "op1" });
+    gapOps.push({ id: "op4", doc: r.doc, op: "resize", gap: "op1", h: 10 });
+    clock += 60000;
+    await H.lueckenTick();
+    const g4 = lastPub()?.gaps?.find((g) => g.id === "op1");
+    ok(gapOps[2].fertig === "fehler" && /writing/.test(gapOps[2].note || ""), "mit Tinte: nicht schließen", JSON.stringify(gapOps[2]));
+    ok(gapOps[3].fertig === "erledigt" && g4 && g4.h >= 40 && g4.h < 60, "verkleinern: nie unter die Tinte", JSON.stringify(g4));
+    // Neu setzen nach einer Änderung weiter oben: die Lücke bleibt an ihrer Zeile
+    clock += 60000;
+    const src = fs.readFileSync(path.join(proj, "paper.tex"), "utf8");
+    fs.writeFileSync(path.join(proj, "paper.tex"), src.replace("\\section{Goal}", "OBEN " + par(16, 60) + "\n\n\\section{Goal}"));
+    r = await H.build(project, "paper.tex", "Test");
+    const zl2 = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n").findIndex((l) => l.startsWith("ZIELZEILE")) + 1;
+    const g5 = lastPub()?.gaps?.find((g) => g.id === "op1");
+    const t2 = rowY("ZIELZEILE");
+    ok(r.ok && JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "luecken.json"), "utf8")).gaps[0]?.line === zl2,
+      "Lücke folgt ihrer Zeile in der Quelle", zl2);
+    ok(g5 && g5.y > t2.y - frame0().top && g5.y < t2.y - frame0().top + 30, "… und liegt wieder direkt darunter", JSON.stringify({ g5, t2 }));
+    // Typeset (wie latexClaudeHeld): Lücke weg, Text in die Quelle, Handschrift darin gelöscht
+    const lage = H.luecke(project, "paper.tex", "op1");
+    ok(lage && lage.rect && lage.gap.line === zl2, "Lage der Lücke für Typeset", JSON.stringify(lage));
+    ok(H.lueckeEntfernen(project, "paper.tex", "op1"), "Lücke entfernt");
+    clock += 60000;
+    const src2 = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n");
+    src2.splice(zl2, 0, "", "GESETZT aus der Handschrift.", "");
+    fs.writeFileSync(path.join(proj, "paper.tex"), src2.join("\n"));
+    r = await H.build(project, "paper.tex", "Typeset", { erase: lage.rect });
+    ok(r.ok && r.erased >= 1 && !strokes.has(inkId), "Handschrift der Lücke gelöscht", JSON.stringify(r));
+    ok((lastPub()?.gaps || []).length === 0, "keine Lücke mehr gemeldet", JSON.stringify(lastPub()));
+  }
+
+  // Gestapeltes PDF mit Lücken, wie es aussieht (RC-Runde 6.12.: das Stück unter einer Lücke lag um seinen Abstand zum
+  // Anfang des Streifens zu tief, die Seite darunter war überdeckt): gegen dasselbe PDF ohne Lücken, Zeile für Zeile
+  {
+    const a4bytes = fs.readFileSync(path.join(proj, "paper.pdf"));
+    const crops = (hs) => hs.map((h) => ({ top: 70, bottom: h - 80 }));
+    const plain = S.stack(a4bytes, { crops, marks: false });
+    const gaps = [{ id: "a", a4: 0, at: 300, h: 100 }, { id: "b", a4: 0, at: 520, h: 60 }, { id: "c", a4: 1, at: 200, h: 40 }];
+    const withGaps = S.stack(a4bytes, { crops, marks: false, gaps });
+    const A = renderRows(plain.pdf), B = renderRows(withGaps.pdf);
+    if (!A || !B) console.log("(Bild des gestapelten PDFs nicht geprüft: weder pdftoppm noch gs)");
+    else {
+      // 36 dpi: ein Bildpunkt = 2 bp
+      const g = withGaps.gaps.filter((x) => x.tall === 1).map((x) => ({ y: x.y / 2, h: x.h / 2 })).sort((p, q) => p.y - q.y);
+      ok(g.length === 3, "drei Lücken auf der hohen Seite", JSON.stringify(withGaps.gaps));
+      let blankBad = 0, shiftBad = 0, compared = 0;
+      for (let yb = 0; yb < B.length; yb++) {
+        let shift = 0, inGap = false, near = false;
+        for (const x of g) {
+          if (Math.abs(yb - x.y) <= 2 || Math.abs(yb - (x.y + x.h)) <= 2) near = true;
+          if (yb >= x.y + x.h) shift += x.h;
+          else if (yb >= x.y) inGap = true;
+        }
+        if (near) continue;
+        if (inGap) { if (B[yb] > 0) blankBad++; continue; }
+        const ya = Math.round(yb - shift);
+        if (ya < 0 || ya >= A.length) continue;
+        compared++;
+        if (Math.abs(A[ya] - B[yb]) > 1) shiftBad++;
+      }
+      ok(blankBad === 0, "Lücken im Bild leer", String(blankBad));
+      ok(compared > 300 && shiftBad <= compared * 0.01, "Inhalt um genau die Lücken verschoben, sonst gleich", `${shiftBad} von ${compared}`);
+      ok(Math.abs(B.length - A.length - 100) <= 1, "Seite um die Lücken länger", `${A.length} → ${B.length}`);
+    }
+  }
+
   // Das A4-PDF geht nach iCloud (nur in diese Richtung)
   H.folderSync(project);
   ok(fs.existsSync(path.join(remote, "paper.pdf")), "A4-PDF in iCloud");
@@ -191,6 +343,135 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   const air = L.findProjects(H.cfg().roots).find((p) => p.folder === "Air Ordner");
   ok(air && fs.existsSync(path.join(air.dir, "note.tex")), "Ordner aus iCloud übernommen", logs.slice(-6).join("\n"));
 
+  // Ein Konto (Walter): sein Ordner in iCloud und am Mac, ohne Meldung „nicht lesbar“; seine Unterordner werden Projekte
+  {
+    kontenList = [{ id: "haupt", name: "Mathias" }, { id: "walter", name: "Walter Schachermayer", wurzel: "Walter" }];
+    const wIcloud = path.join(icloud, "Claude icloud", "Notizbuch", "Walter");
+    clock += 61000;
+    await H.tick();
+    ok(fs.existsSync(wIcloud) && fs.existsSync(path.join(local, "Walter")) && !logs.some((l) => /Walter.*nicht lesbar/.test(l)),
+      "Konto: Ordner in iCloud und am Mac, keine Meldung", logs.slice(-6).join("\n"));
+    fs.mkdirSync(path.join(wIcloud, "Paper"));
+    fs.writeFileSync(path.join(wIcloud, "Paper", "paper.tex"), "\\documentclass{article}\\begin{document}Hi\\end{document}\n");
+    clock += 31000;
+    await H.tick();
+    const wp = L.findProjects(H.cfg().roots).filter((p) => p.folder.startsWith("Walter"));
+    ok(wp.length === 1 && wp[0].folder === "Walter/Paper" && wp[0].dir === fs.realpathSync(path.join(local, "Walter", "Paper")) &&
+      fs.existsSync(path.join(wp[0].dir, "paper.tex")), "Konto: Unterordner wird Projekt „Walter/Paper“, der Ordner selbst nicht",
+      JSON.stringify(wp.map((p) => [p.folder, p.dir])) + logs.slice(-6).join("\n"));
+    // Autor neuer .tex (Wunsch 6.12.): wer anlegt; ohne Angabe (älterer Server) wem der Ordner gehört
+    const authorOf = (p, f) => (/\\author\{([^}]*)\}/.exec(fs.readFileSync(path.join(p.dir, f), "utf8")) || [])[1];
+    const a1 = H.newTex(wp[0], "Draft", "walter"), a2 = H.newTex(wp[0], "Notes", "haupt"), a3 = H.newTex(wp[0], "Old");
+    const a4 = H.newTex(project, "Joint", "walter");
+    ok(a1.ok && a2.ok && a3.ok && a4.ok && authorOf(wp[0], "Draft.tex") === "Walter Schachermayer" &&
+      authorOf(wp[0], "Notes.tex") === 'Mathias Beiglb\\"ock' && authorOf(wp[0], "Old.tex") === "Walter Schachermayer" &&
+      authorOf(project, "Joint.tex") === "Walter Schachermayer",
+      "Autor: Walter in seinen Papers und in Mathias' Ordner, Mathias in Walters Ordner, ohne Angabe der Besitzer",
+      [a1, a2, a3, a4, authorOf(wp[0], "Draft.tex"), authorOf(wp[0], "Notes.tex"), authorOf(wp[0], "Old.tex"), authorOf(project, "Joint.tex")]);
+    for (const [p, f] of [[wp[0], "Draft.tex"], [wp[0], "Notes.tex"], [wp[0], "Old.tex"], [project, "Joint.tex"]]) fs.rmSync(path.join(p.dir, f));
+    kontenList = null;
+  }
+
+  // Ein bestehendes Projekt mit langer Seite wird A4 (Standard seit 6.12.): Striche wandern mit, vorher gesichert
+  {
+    const altDir = path.join(root, "ClaudeCode", "Alt");
+    fs.mkdirSync(altDir, { recursive: true });
+    const setView = (extra) => fs.writeFileSync(path.join(altDir, "notizbuch.json"), JSON.stringify({ ordner: "Alt", ...extra }));
+    ok(L.viewOf({}) === "a4" && L.viewOf({ ansicht: "lang" }) === "lang" && L.viewOf({ ansicht: "a4" }) === "a4", "A4 ist Standard");
+    setView({ ansicht: "lang" });
+    fs.writeFileSync(path.join(altDir, "alt.tex"), [
+      "\\documentclass[11pt]{amsart}", "\\usepackage[a4paper]{geometry}", "\\begin{document}",
+      "ZEILEA " + par(1, 120), "", par(2, 120), "", par(3, 120), "",
+      "\\begin{figure}[t]\\centering\\rule{5cm}{4cm}\\caption{A figure that floats on A4}\\end{figure}", "",
+      par(4, 120), "", par(5, 120), "", "ZEILEB " + par(6, 120), "", par(7, 120), "", par(8, 120), "", par(9, 120), "",
+      "ZEILEC " + par(10, 120), "", "\\end{document}", ""].join("\n"));
+    const altProject = () => L.findProjects(H.cfg().roots).find((p) => p.dir === altDir);
+    const zdir = path.join(altDir, ".notizbuch", "alt");
+    const zustandAlt = () => JSON.parse(fs.readFileSync(path.join(zdir, "zustand.json"), "utf8"));
+    // Wo eine Quellzeile gerade im Notizbuch steht (erste gesetzte Zeile, Koordinaten der App), aus dem Stand
+    const where = (needle) => {
+      const json = path.join(zdir, "stand", "sync.json");
+      const sync = fs.existsSync(json) ? S.syncFromJSON(fs.readFileSync(json, "utf8")) : L.readSynctex(path.join(zdir, "stand", "synctex.gz"));
+      const line = fs.readFileSync(path.join(altDir, "alt.tex"), "utf8").split("\n").findIndex((l) => l.includes(needle)) + 1;
+      const rows = sync.rows.filter((x) => x.line === line && x.n > 0);
+      const frames = L.pageFrames(zustandAlt().pages);
+      const ys = rows.map((x) => { const f = frames[x.page - 1]; return { y: f.top + x.v * f.scale, y0: f.top + x.top * f.scale, y1: f.top + x.bottom * f.scale }; });
+      return { y: ys[0].y, y0: Math.min(...ys.map((v) => v.y0)), y1: Math.max(...ys.map((v) => v.y1)) };
+    };
+    let ra = await H.build(altProject(), "alt.tex", "Test");
+    ok(ra.ok && zustandAlt().ansicht === "lang" && fs.existsSync(path.join(zdir, "stand", "synctex.gz")), "lange Seite wie bisher",
+      JSON.stringify(ra) + logs.slice(-3).join("\n"));
+    const marks = { ZEILEA: where("ZEILEA"), ZEILEB: where("ZEILEB"), ZEILEC: where("ZEILEC"), figure: where("A figure that floats") };
+    const wireAt = (x, y) => ({ ink: "pen", c: [0, 0, 0, 1], p: [[x, y, 0, 2, 2, 1, 1, 0, 0], [x + 20, y + 3, 0.1, 2, 2, 1, 1, 0, 0]], pk: "QQ==" });
+    const mine = new Map(); // x des Strichs → Stelle
+    let x = 700;
+    for (const [name, m] of Object.entries(marks)) {
+      const w = wireAt(x, name === "figure" ? (m.y0 + m.y1) / 2 : m.y - 3);
+      strokes.set(L.strokeID(w), { doc: ra.doc, data: JSON.stringify(w), seq: ++seq });
+      mine.set(x, name);
+      x += 10;
+    }
+    const docStrokes = () => [...strokes.values()].filter((v) => v.doc === ra.doc).map((v) => JSON.parse(v.data));
+    // Eine Sprechblase (Frage) an ZEILEC: Stelle auf ihrer Seite, 10 Punkte über der Grundlinie
+    const askAt = (m, pages) => {
+      const frames = L.pageFrames(pages);
+      let page = 0;
+      frames.forEach((f, i) => { if (f.top <= m.y - 10) page = i; });
+      return { page, x: 650, y: m.y - 10 - frames[page].top, w: 40, h: 12 };
+    };
+    asks.set("ASK-C", { id: "ASK-C", doc: ra.doc, status: "answered", anchor: askAt(marks.ZEILEC, zustandAlt().pages),
+      pv: zustandAlt().version });
+    // Eine Frage mit Notizen bleibt bei ihren Notizen (deren Lage kann der Helfer nicht ändern)
+    const notesAnchor = askAt(marks.ZEILEC, zustandAlt().pages);
+    asks.set("ASK-N", { id: "ASK-N", doc: ra.doc, status: "answered", mode: "write", anchor: { ...notesAnchor },
+      pv: zustandAlt().version, notes: [{ page: notesAnchor.page, x: 0.8, y: 0.5, w: 0.15, text: "Notiz" }] });
+    const askY = () => { const a = asks.get("ASK-C"); return L.pageFrames(zustandAlt().pages)[a.anchor.page].top + a.anchor.y; };
+
+    // Ohne „ansicht“: A4
+    clock += 60000;
+    setView({});
+    const rb = await H.build(altProject(), "alt.tex", "Start");
+    ok(rb.ok && !rb.unchanged && rb.doc === ra.doc && rb.moved === 4, "umgestellt, alle vier Striche gerückt",
+      JSON.stringify(rb) + logs.slice(-3).join("\n"));
+    const z2 = zustandAlt();
+    ok(z2.ansicht === "a4" && fs.existsSync(path.join(zdir, "stand", "sync.json")) && !fs.existsSync(path.join(zdir, "stand", "synctex.gz")),
+      "jetzt A4 gestapelt", JSON.stringify(z2.pages));
+    const saved = fs.existsSync(path.join(zdir, "vor-ansicht")) ? fs.readdirSync(path.join(zdir, "vor-ansicht")) : [];
+    const savedList = saved.length ? JSON.parse(fs.readFileSync(path.join(zdir, "vor-ansicht", saved[0]), "utf8")) : [];
+    ok(saved.length === 1 && saved[0].endsWith("-lang.json") && savedList.length === 4 && savedList.every((it) => it.id && JSON.parse(it.data).p),
+      "vorher alle Striche gesichert", saved.join(","));
+    ok(logs.some((l) => /alt\.tex: Ansicht lange Seite → A4, 4 Striche vorher gesichert/.test(l)), "im Protokoll", logs.slice(-4).join("\n"));
+    const check = (label) => {
+      const after = Object.fromEntries(Object.keys(marks).map((k) => [k, where(k === "figure" ? "A figure that floats" : k)]));
+      const bad = [];
+      for (const w of docStrokes()) {
+        const name = mine.get(w.p[0][0]);
+        const m = after[name], y = w.p[0][1];
+        const fine = name === "figure" ? y >= m.y0 - 2 && y <= m.y1 + 2 : Math.abs(y - (m.y - 3)) < 0.6;
+        if (!fine) bad.push({ name, y, want: m });
+      }
+      ok(docStrokes().length === 4 && !bad.length, `${label}: jeder Strich neben seiner Zeile`, JSON.stringify(bad));
+      return after;
+    };
+    const afterA4 = check("A4");
+    ok(afterA4.ZEILEC.y !== marks.ZEILEC.y, "auf A4 steht das Ende woanders", `${marks.ZEILEC.y} → ${afterA4.ZEILEC.y}`);
+    ok(Math.abs(askY() - (afterA4.ZEILEC.y - 10)) < 0.6 && rb.asksMoved === 1 && asks.get("ASK-C").pv === zustandAlt().version,
+      "Sprechblase rückt mit ihrer Zeile", JSON.stringify({ ask: asks.get("ASK-C"), want: afterA4.ZEILEC.y - 10, got: askY(), rb }));
+    ok(JSON.stringify(asks.get("ASK-N").anchor) === JSON.stringify(notesAnchor), "Frage mit Notizen bleibt stehen",
+      JSON.stringify(asks.get("ASK-N")));
+    ok((await H.build(altProject(), "alt.tex", "Start")).unchanged, "zweiter Start: nichts neu");
+
+    // Zurück zur langen Seite (notizbuch.json "ansicht": "lang"): ebenso
+    clock += 60000;
+    setView({ ansicht: "lang" });
+    const rc = await H.build(altProject(), "alt.tex", "Start");
+    ok(rc.ok && rc.moved === 4 && zustandAlt().ansicht === "lang", "zurück zur langen Seite", JSON.stringify(rc));
+    ok(fs.readdirSync(path.join(zdir, "vor-ansicht")).some((f) => f.endsWith("-a4.json")), "auch dann gesichert");
+    const backLang = check("wieder lang");
+    ok(Math.abs(askY() - (backLang.ZEILEC.y - 10)) < 0.6, "Sprechblase auch zurück an ihrer Zeile",
+      JSON.stringify({ want: backLang.ZEILEC.y - 10, got: askY() }));
+  }
+
   // Ein PDF, das sich nicht lesen lässt: das A4-PDF kommt so ins Notizbuch (Stapeln geht nicht)
   {
     let threw = false;
@@ -202,3 +483,44 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
 
 console.log(`${pass} bestanden, ${failed} fehlgeschlagen`);
 process.exit(failed ? 1 : 0);
+
+/// Erste Seite eines PDFs als Graubild (36 dpi): je Bildzeile die Zahl dunkler Punkte; null ohne pdftoppm und gs
+function renderRows(pdf) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nb-bild-"));
+  try {
+    const f = path.join(dir, "in.pdf");
+    fs.writeFileSync(f, pdf);
+    const has = (cmd) => { try { execFileSync("/bin/sh", ["-c", `command -v ${cmd}`], { stdio: "pipe" }); return true; } catch { return false; } };
+    if (has("pdftoppm")) execFileSync("pdftoppm", ["-r", "36", "-gray", "-f", "1", "-l", "1", f, path.join(dir, "out")], { stdio: "pipe" });
+    else if (has("gs")) {
+      execFileSync("gs", ["-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=pgmraw", "-r36", "-dFirstPage=1", "-dLastPage=1",
+        "-sOutputFile=" + path.join(dir, "out.pgm"), f], { stdio: "pipe" });
+    } else return null;
+    const name = fs.readdirSync(dir).find((n) => n.endsWith(".pgm"));
+    if (!name) return null;
+    const buf = fs.readFileSync(path.join(dir, name));
+    // P5: Kennung, Breite, Höhe, Maximum (dazwischen Leerraum, # bis Zeilenende), dann ein Byte je Bildpunkt
+    const space = (c) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09;
+    let pos = 0;
+    const fields = [];
+    while (fields.length < 4) {
+      while (space(buf[pos])) pos++;
+      if (buf[pos] === 0x23) { while (buf[pos] !== 0x0a) pos++; continue; }
+      let t = "";
+      while (!space(buf[pos])) t += String.fromCharCode(buf[pos++]);
+      fields.push(t);
+    }
+    pos++;
+    if (fields[0] !== "P5") return null;
+    const w = Number(fields[1]), h = Number(fields[2]);
+    const rows = [];
+    for (let y = 0; y < h; y++) {
+      let n = 0;
+      for (let x = 0; x < w; x++) if (buf[pos + y * w + x] < 160) n++;
+      rows.push(n);
+    }
+    return rows;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}

@@ -78,7 +78,7 @@ blockquote { border-left: 3px solid #d1d1d6; padding-left: .8em; color: #3a3a3c;
 table { border-collapse: collapse; display: block; overflow-x: auto; }
 td, th { border: 1px solid #d1d1d6; padding: .25em .5em; }
 hr { border: none; border-top: 1px solid #d1d1d6; }
-a { color: #007aff; text-decoration: none; overflow-wrap: anywhere; }
+a { color: #05468f; text-decoration: none; overflow-wrap: anywhere; }
 .host { color: #8e8e93; font-size: .85em; }
 .katex { font-size: 1.05em; }
 /* Lange Formeln im Text scrollen für sich, statt die ganze Seite zu verbreitern */
