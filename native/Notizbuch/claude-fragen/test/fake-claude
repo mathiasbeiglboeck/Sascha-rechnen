@@ -2,7 +2,7 @@
 // Ersatz für claude in Tests des Helfers: schreibt jeden Aufruf nach $FAKE_STATE/calls.jsonl und antwortet je nach
 // $FAKE_STATE/mode.json ({"mode": "ok" | "rich" | "denied" | "limit" | "limit-old" | "error" | "auth" | "authexpired" |
 // "refreshlock" | "maxturns" | "noresult" | "huge" | "toobig" | "write" | "writePage" | "writeMath" | "writeEdge" |
-// "writeMany" | "writeLong", "delayMs": …}; die write…-Arten siehe unten). "rich" antwortet mit Formeln, Liste, Code
+// "writeMany" | "writeLong" | "text", "delayMs": …}; die write…-Arten siehe unten, "text" antwortet mit mode.text). "rich" antwortet mit Formeln, Liste, Code
 // und Quellen (Links), zum Ansehen der Karte in der App; "denied" antwortet, meldet aber abgelehnte Werkzeuge; "toobig"
 // scheitert nur beim Fortsetzen eines Chats (--resume) mit mode.message (Standard „Prompt is too long“), ein neuer Chat
 // antwortet; "noresult" hört ohne Zeile result und ohne Meldung auf (wie abgestürzt).
@@ -259,7 +259,9 @@ const finish = () => {
   const writeMany = "Viele Fehler.\n\n```notizen\n" + JSON.stringify(Array.from({ length: 150 }, (_, i) => ({ seite: 1, x: 10, y: (i % 90) + 1, breite: 10, text: "Fehler " + i }))) + "\n```\n";
   const writeLong = "Eine lange Notiz.\n\n```notizen\n" + JSON.stringify([{ seite: 1, x: 10, y: 10, breite: 80, text: "a".repeat(7999) + "\u{1D465}" }]) + "\n```\n";
   const texts = { rich, write, writePage, writeMath, writeEdge, writeMany, writeLong, huge: "x".repeat(210000) };
-  const text = Object.hasOwn(texts, mode.mode) ? texts[mode.mode] : `Antwort (${get("--effort")}) auf ${files.join(", ")}: $x^2$`;
+  // "text": die Antwort aus mode.text (etwa Annotate in einem LaTeX-Dokument, Notizen mit Quellzeilen)
+  const text = mode.mode === "text" && typeof mode.text === "string" ? mode.text
+    : Object.hasOwn(texts, mode.mode) ? texts[mode.mode] : `Antwort (${get("--effort")}) auf ${files.join(", ")}: $x^2$`;
   if (streaming) {
     readLines();
     out({ type: "assistant", message: { id: "msg_fake2", type: "message", role: "assistant", model: "fake", content: [{ type: "text", text }] }, parent_tool_use_id: null, session_id: session });

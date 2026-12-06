@@ -43,6 +43,14 @@ const ok = (cond, name, extra = "") => {
   ok(sync.inputs.get(2) === "/p/./sections/two.tex" && sync.rows.some((r) => r.page === 2 && r.tag === 2 && r.line === 3),
     "SyncTeX: Datei, die mitten im Inhalt aufgeht", JSON.stringify([[...sync.inputs], sync.rows]));
 }
+// SyncTeX: linker Rand und Breite jeder Zeile (Annotate setzt Anmerkungen daneben in den Rand): 1 in = 4736286 sp = 72 bp
+{
+  const text = ["SyncTeX Version:1", "Input:1:/p/./main.tex", "Output:pdf", "Magnification:1000", "Unit:1", "X Offset:0",
+    "Y Offset:0", "Content:", "!100", "{1", "[1,10:0,0:100,200,0", "(1,11:4736286,6553600:22609920,655360,0",
+    "x1,11:4736286,6553600", ")", "]", "}1", "Postamble:", ""].join("\n");
+  const r = L.parseSynctex(text).rows[0];
+  ok(r && Math.abs(r.x - 72) < 0.01 && Math.abs(r.w - 343.71) < 0.01, "SyncTeX: linker Rand und Breite der Zeile", JSON.stringify(r));
+}
 
 // ---------- mit LaTeX ----------
 const texbin = process.argv[2] || (fs.existsSync("/Library/TeX/texbin/latexmk") ? "/Library/TeX/texbin" : "/usr/bin");

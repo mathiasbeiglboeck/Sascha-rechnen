@@ -88,7 +88,8 @@ export function notesToWires(notes, { heights, grow = false, font = loadTextFont
       return;
     }
     const color = inkColor(note.color || "blue");
-    const em = NOTE_EM[note.size] || NOTE_EM.normal;
+    // em: eigene Größe (Randnotizen in LaTeX-Dokumenten, latexNotes), sonst nach size wie die App
+    const em = Number(note.em) > 0 ? Number(note.em) : NOTE_EM[note.size] || NOTE_EM.normal;
     const p = penFor(em, pen);
     const polylines = [];
     let fr = frames(hs)[note.page];
@@ -142,6 +143,277 @@ function groupLines(strokes) {
     } else out.push({ y0: it.y0, y1: it.y1, strokes: [it.s] });
   }
   return out;
+}
+
+// ---------- LaTeX-Dokumente ----------
+//
+// Dort nennt Claude statt einer Lage auf der Seite die Quellzeile ({datei, zeile, bis}); die Notiz kommt in den Rand
+// daneben (rechts; bei der linken Spalte eines zweispaltigen Satzes links). Wo die Zeile steht, sagt SyncTeX (latex.mjs
+// standInfo): die Zeilen des Stands, der gerade im Notizbuch liegt, in bp ab der Oberkante ihrer (hohen) Seite, mit
+// linkem Rand x und Breite w. Vorhandener Tinte (seine Schrift im Rand, frühere Notizen) weicht die Notiz aus, lieber
+// nach unten als nach oben. Als Tinte hängt sie danach wie seine Striche an ihrer Zeile und rückt beim Neusetzen mit.
+
+/// Farben, wie Claude sie nennt (wie NOTE_COLORS im Helfer)
+const COLOR_NAMES = { blau: "blue", rot: "red", grün: "green", gruen: "green", schwarz: "black", grau: "gray",
+  orange: "orange", lila: "blue", blue: "blue", red: "red", green: "green", black: "black", gray: "gray", grey: "gray",
+  purple: "blue" };
+const SIZE_NAMES = { klein: "small", small: "small", normal: "normal", groß: "large", gross: "large", large: "large" };
+/// Abstand der Randnotizen vom Text und von der Papierkante (bp)
+const SIDE_GAP = 7;
+
+/// Der Satzspiegel in bp: L linke, R rechte Kante des Texts, aus den Zeilen (10 % bzw. 90 %, damit eingerückte Listen
+/// und überstehende Zeilen nicht zählen). Ohne waagrechte Lage (ältere Stände) geschätzt
+export function textBlock(rows, width) {
+  const xs = [], rs = [];
+  for (const r of rows || []) {
+    if (!(r.n > 0) || !Number.isFinite(r.x) || !Number.isFinite(r.w) || r.w < 30) continue;
+    xs.push(r.x);
+    rs.push(r.x + r.w);
+  }
+  if (xs.length < 3) return { L: width * 0.12, R: width * 0.88, guessed: true };
+  xs.sort((a, b) => a - b);
+  rs.sort((a, b) => a - b);
+  const q = (a, f) => a[Math.min(a.length - 1, Math.max(0, Math.round(f * (a.length - 1))))];
+  return { L: q(xs, 0.1), R: q(rs, 0.9), guessed: false };
+}
+
+/// Grobe Höhe einer Notiz ohne Schrift (Tests, oder wenn die Schrift fehlt): {height, width}
+export function estimateSize(text, width, em) {
+  const perLine = Math.max(4, Math.floor(width / (em * 0.5)));
+  const lines = String(text || "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0);
+  return { height: lines * em * 1.4, width: Math.min(width, String(text || "").length * em * 0.5) };
+}
+
+/// Rahmen vorhandener Striche (Seitenpunkte des Dokuments), etwa aus latex.mjs strokes: Map id → Daten (JSON)
+export function boxesOf(strokes) {
+  const out = [];
+  for (const data of strokes.values ? strokes.values() : strokes) {
+    let w;
+    try { w = typeof data === "string" ? JSON.parse(data) : data; } catch { continue; }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of w?.p || []) {
+      const r = Math.max(Number(p[3]) || 0, 0) / 2;
+      x0 = Math.min(x0, p[0] - r); x1 = Math.max(x1, p[0] + r);
+      y0 = Math.min(y0, p[1] - r); y1 = Math.max(y1, p[1] + r);
+    }
+    if (x0 <= x1) out.push({ x0, y0, x1, y1 });
+  }
+  return out;
+}
+
+/// Freie Höhe für eine Notiz (h hoch, waagrecht x0…x1) zwischen lo und hi, möglichst nah an want, lieber darunter:
+/// y oder null
+export function freeSpot(want, h, x0, x1, lo, hi, boxes, pad = 3, reach = 800) {
+  const near = boxes.filter((b) => b.x1 + pad > x0 && b.x0 - pad < x1 && b.y1 + pad > want - reach - h && b.y0 - pad < want + reach + h);
+  const fits = (y) => y >= lo - 0.01 && y + h <= hi + 0.01 && !near.some((b) => b.y1 + pad > y && b.y0 - pad < y + h);
+  const cands = [Math.min(Math.max(want, lo), hi - h)];
+  for (const b of near) cands.push(b.y1 + pad, b.y0 - pad - h);
+  let best = null, cost = Infinity;
+  for (const y of cands) {
+    const c = y >= want ? y - want : (want - y) * 1.5;
+    if (c < cost && c <= reach && fits(y)) { best = y; cost = c; }
+  }
+  return best;
+}
+
+/// Abgesetzte Formeln (equation, align, … und \[ … \], $$ … $$) stehen in SyncTeX bei der Zeile, in der sie enden
+/// (TeX setzt sie erst dort). Nennt Claude eine Zeile darin (die Formel selbst, \begin{equation}), gilt deshalb die ganze
+/// Umgebung. lines: die Quelle in Zeilen; Ergebnis [from, to], erweitert um jede Formel, die from…to berührt
+const MATH_ENVS = /^(equation|align|gather|multline|eqnarray|flalign|alignat|displaymath|math|dmath|dgroup|subequations)\*?$/;
+export function mathSpan(lines, from, to) {
+  const blocks = [];
+  let open = null, dollars = null;
+  lines.forEach((raw, i) => {
+    const l = raw.replace(/(^|[^\\])%.*$/, "$1"); // ohne Kommentar
+    const n = i + 1;
+    if (open) {
+      if (open.end.test(l)) { blocks.push([open.a, n]); open = null; }
+      return;
+    }
+    const m = /\\begin\s*\{([A-Za-z]+\*?)\}/.exec(l);
+    if (m && MATH_ENVS.test(m[1])) {
+      const end = new RegExp(`\\\\end\\s*\\{${m[1].replace("*", "\\*")}\\}`);
+      if (!end.test(l.slice(m.index + m[0].length))) open = { a: n, end };
+      return;
+    }
+    const b = l.lastIndexOf("\\["), e = l.lastIndexOf("\\]");
+    if (b >= 0 && e < b) { open = { a: n, end: /\\\]/ }; return; }
+    // $$ … $$ über mehrere Zeilen: je Zeile eine ungerade Zahl von $$ öffnet bzw. schließt
+    const dd = (l.match(/\$\$/g) || []).length;
+    if (dd % 2) {
+      if (dollars === null) dollars = n;
+      else { blocks.push([dollars, n]); dollars = null; }
+    }
+  });
+  for (const [a, b] of blocks) {
+    if (from <= b && to >= a) { from = Math.min(from, a); to = Math.max(to, b); }
+  }
+  return [from, to];
+}
+
+/// Claudes Notizen mit Quellzeilen → Notizen wie von splitNotes (Seite ab 0, Lage als Anteil der Seite, dazu em für die
+/// Tinte), im Rand neben ihren Zeilen. items: das JSON-Array ({datei, zeile, bis, text, farbe, größe, kasten, rand} oder
+/// {stelle: "markiert", …}); info: latex.mjs standInfo; file: die Haupt-.tex des Dokuments (wenn datei fehlt); anchor:
+/// die Stelle der Frage (Seite ab 0, Lage in Seitenpunkten der App); spot: die Quellzeilen darunter (sourceSpot);
+/// occupied: Rahmen vorhandener Striche (boxesOf); measure(text, width, em) → {height, width}.
+/// Ergebnis {notes, problems (fürs Protokoll), missing: [{item, why}] (Notizen ohne Platz: Die Sprechblase nennt sie)}
+export function latexNotes(items, { info, file = null, anchor = null, spot = null, occupied = [], measure = estimateSize,
+  maxNotes = 100, maxChars = 8000 } = {}) {
+  const fr = [];
+  let top = GAP;
+  for (const p of info.pages) {
+    const scale = PAGE_W / p.width;
+    fr.push({ top, h: p.height * scale, scale, W: p.width, H: p.height });
+    top += p.height * scale + GAP;
+  }
+  const files = info.files;
+  const docRows = info.rows.filter((r) => files.has(r.tag) && r.n > 0 && fr[r.page - 1]);
+  const block = textBlock(docRows.some((r) => Number.isFinite(r.x)) ? docRows : info.a4rows || [],
+    info.pages[0]?.width || 595.276);
+  const byFile = new Map();
+  for (const r of docRows) {
+    const f = files.get(r.tag);
+    if (!byFile.has(f)) byFile.set(f, []);
+    byFile.get(f).push(r);
+  }
+  for (const list of byFile.values()) list.sort((a, b) => a.page - b.page || a.v - b.v);
+  const names = [...new Set(files.values())];
+  const findFile = (name) => {
+    const n = String(name ?? "").trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "");
+    if (!n) return null;
+    if (names.includes(n)) return n;
+    if (!/\.\w+$/.test(n) && names.includes(n + ".tex")) return n + ".tex";
+    // Absoluter Pfad, oder ohne den Unterordner
+    const tail = names.filter((f) => n.endsWith("/" + f) || f.endsWith("/" + n) || f.endsWith("/" + n + ".tex"));
+    if (tail.length === 1) return tail[0];
+    const base = path.posix.basename(n);
+    const same = names.filter((f) => path.posix.basename(f) === base || path.posix.basename(f) === base + ".tex");
+    return same.length === 1 ? same[0] : null;
+  };
+  /// Die gesetzten Zeilen zu Quellzeilen from…to; keine eigene (Kommentar, Leerzeile, nur ein Teil einer Zeile): die
+  /// davor, sonst die danach. Nur der erste zusammenhängende Block (eine Fußnote derselben Zeile unten gehört nicht dazu)
+  const sources = new Map();
+  const sourceLines = (f) => {
+    if (!sources.has(f)) {
+      let t = null;
+      try { t = info.source ? info.source(f) : null; } catch {}
+      sources.set(f, typeof t === "string" ? t.split("\n") : null);
+    }
+    return sources.get(f);
+  };
+  const rowsFor = (f, from, to) => {
+    const list = byFile.get(f) || [];
+    const src = sourceLines(f);
+    if (src) [from, to] = mathSpan(src, from, to);
+    let hit = list.filter((r) => r.line >= from && r.line <= to), near = 0;
+    if (!hit.length) {
+      // Die nächste gesetzte Zeile; gleich weit: davor, außer die genannte Zeile beginnt eine Umgebung (\begin{lemma})
+      const before = list.filter((r) => r.line < from);
+      const after = list.filter((r) => r.line > to);
+      const b = before.length ? Math.max(...before.map((r) => r.line)) : null;
+      const a = after.length ? Math.min(...after.map((r) => r.line)) : null;
+      const db = b === null ? Infinity : from - b, da = a === null ? Infinity : a - to;
+      const opens = /^\s*\\begin\s*\{/.test(src?.[from - 1] || "");
+      if (b !== null && (db < da || (db === da && !opens))) {
+        hit = [before.filter((r) => r.line === b).at(-1)];
+        near = db;
+      } else if (a !== null) {
+        hit = [after.find((r) => r.line === a)];
+        near = da;
+      }
+    }
+    if (!hit.length) return null;
+    const out = [hit[0]];
+    for (const r of hit.slice(1)) {
+      const last = out.at(-1);
+      if (r.page !== last.page || r.top > last.bottom + 24) break;
+      out.push(r);
+    }
+    return { rows: out, near };
+  };
+  const marked = () => {
+    if (spot && byFile.has(spot.file)) return rowsFor(spot.file, spot.from, spot.to);
+    const f = anchor && anchor.page >= 0 ? fr[anchor.page] : null;
+    if (!f || ![anchor.x, anchor.y, anchor.w, anchor.h].every(Number.isFinite)) return null;
+    return { rows: [{ page: anchor.page + 1, top: anchor.y / f.scale, bottom: (anchor.y + anchor.h) / f.scale,
+      x: anchor.x / f.scale, w: anchor.w / f.scale }], near: 0 };
+  };
+  const num = (v) => (typeof v === "number" ? v : typeof v === "string" ? Number(v.trim()) : NaN);
+
+  const notes = [], problems = [], missing = [];
+  const taken = occupied.slice();
+  items.forEach((raw, i) => {
+    const label = `Notiz ${i + 1}`;
+    if (!raw || typeof raw !== "object") { missing.push({ item: raw, why: "unvollständig" }); return; }
+    const n = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k.toLowerCase(), v]));
+    const t0 = n.text ?? n.markdown;
+    const text = typeof t0 === "string" ? t0.trim().slice(0, maxChars) : "";
+    const k = n.kasten ?? n.box;
+    const boxed = k === true || /^(ja|yes|true)$/i.test(String(k ?? ""));
+    if (!text && !boxed) { missing.push({ item: raw, why: "ohne Text" }); return; }
+    if (notes.length >= maxNotes) { missing.push({ item: raw, why: "zu viele Notizen" }); return; }
+    const where = String(n.stelle ?? n.spot ?? "").trim().toLowerCase();
+    const src = n.datei ?? n.file ?? n.quelle ?? n.source;
+    const from = Math.round(num(n.zeile ?? n.line ?? n.von ?? n.from));
+    let target;
+    if (/^(markiert|marked|hier|here)$/.test(where) || (src == null && !Number.isFinite(from))) {
+      target = marked();
+      if (!target) { missing.push({ item: raw, why: "markierte Stelle nicht gefunden" }); return; }
+    } else {
+      const f = src == null ? file : findFile(src);
+      if (!f || !byFile.has(f)) { missing.push({ item: raw, why: `Datei ${src ?? file ?? "?"} nicht im Dokument` }); return; }
+      if (!(from >= 1)) { missing.push({ item: raw, why: "ohne Zeile" }); return; }
+      const to0 = Math.round(num(n.bis ?? n.to ?? n.until));
+      const to = to0 >= from ? Math.min(to0, from + 2000) : from;
+      target = rowsFor(f, from, to);
+      if (!target) { missing.push({ item: raw, why: `${f}, Zeile ${from}: nicht gesetzt` }); return; }
+      if (target.near > 30) problems.push(`${label}: ${f}, Zeile ${from} nicht gesetzt, ${target.near} Zeilen daneben`);
+    }
+    const rows = target.rows, pg = rows[0].page, f = fr[pg - 1];
+    const rTop = Math.min(...rows.map((r) => r.top)), rBottom = Math.max(...rows.map((r) => r.bottom));
+    const withX = rows.filter((r) => Number.isFinite(r.x) && Number.isFinite(r.w));
+    const rx0 = withX.length ? Math.min(...withX.map((r) => r.x)) : block.L;
+    const rx1 = withX.length ? Math.max(...withX.map((r) => r.x + r.w)) : block.R;
+    // Seite: wie gewünscht, sonst rechts; die linke Spalte eines zweispaltigen Satzes links
+    const side0 = String(n.rand ?? n.side ?? n.margin ?? "").trim().toLowerCase();
+    let side = /^(links|left|l)$/.test(side0) ? "left" : /^(rechts|right|r)$/.test(side0) ? "right"
+      : rx1 < f.W * 0.55 ? "left" : "right";
+    const span = (s) => (s === "right" ? [block.R + SIDE_GAP, f.W - SIDE_GAP] : [SIDE_GAP, block.L - SIDE_GAP]);
+    const avail = (s) => (span(s)[1] - span(s)[0]) * f.scale;
+    const other = side === "right" ? "left" : "right";
+    if (avail(side) < 40 && avail(other) > avail(side)) side = other;
+    const width = Math.max(24, avail(side));
+    const size = SIZE_NAMES[String(n.größe ?? n.groesse ?? n.size ?? "").trim().toLowerCase()] || "small";
+    let em = NOTE_EM[size];
+    if (width < 70) em = Math.min(em, 8);
+    const color = COLOR_NAMES[String(n.farbe ?? n.color ?? "").trim().toLowerCase()] || "blue";
+    let box = null;
+    if (boxed) {
+      box = [(rx0 - 3) / f.W, (rTop - 2) / f.H, (rx1 + 3) / f.W, (rBottom + 2) / f.H]
+        .map((v) => Math.min(Math.max(v, 0), 1));
+    }
+    let x = span(side)[0] * f.scale, y = f.top + rTop * f.scale - 1, w = width;
+    if (text) {
+      const m = measure(text, width, em);
+      const lo = f.top + 2, hi = f.top + f.h - 2;
+      const spotY = freeSpot(y, m.height, x, x + Math.max(m.width, em), lo, hi, taken);
+      if (spotY === null) {
+        problems.push(`${label}: kein freier Platz im Rand, liegt über anderer Schrift`);
+        y = Math.min(Math.max(y, lo), Math.max(lo, hi - m.height));
+      } else y = spotY;
+      taken.push({ x0: x, y0: y, x1: x + Math.max(m.width, em), y1: y + m.height });
+    } else {
+      // Nur ein Kasten: x, y an seine Ecke (die App braucht beide auch dann)
+      x = box[0] * PAGE_W;
+      y = f.top + box[1] * f.h;
+      w = Math.max(0.01 * PAGE_W, (box[2] - box[0]) * PAGE_W);
+    }
+    const note = { page: pg - 1, x: x / PAGE_W, y: (y - f.top) / f.h, w: Math.min(1.2, Math.max(0.01, w / PAGE_W)), text,
+      color, size, em };
+    if (box) note.box = box;
+    notes.push(note);
+  });
+  return { notes, problems, missing };
 }
 
 export function create({ api, log, getConfig }) {
@@ -208,5 +480,17 @@ export function create({ api, log, getConfig }) {
     return sent;
   }
 
-  return { wanted, prepare, draw };
+  /// LaTeX-Dokumente: Notizen mit Quellzeilen in den Rand (latexNotes); ihre Höhe mit der Schrift der Tinte gemessen
+  async function latexPlace(items, opts) {
+    const c = cfg();
+    const font = loadTextFont(TEXT_FONTS[c.schrift] ? c.schrift : DEFAULT_TEXT_FONT);
+    const math = await loadMath();
+    const measure = (text, width, em) => {
+      const lay = layoutNote(text, { width, em, font, math });
+      return { height: lay.height, width: lay.width };
+    };
+    return latexNotes(items, { ...opts, measure });
+  }
+
+  return { wanted, prepare, draw, latexPlace, boxesOf };
 }

@@ -156,5 +156,146 @@ console.log("== Seitenhöhen aus dem PDF (wie PageLayout.height)");
   ok(h.length === 3 && Math.abs(h[0] - 768 * 841.89 / 595.28) < 0.01 && Math.abs(h[1] - 768 * 595.28 / 841.89) < 0.01 && Math.abs(h[2] - 576) < 0.01, "A4, gedreht, CropBox", h);
 }
 
+console.log("== LaTeX-Dokumente: Anmerkungen im Rand neben ihrer Quellzeile (latexNotes)");
+{
+  const W = 595.276, H = 2000, L0 = 125.8, TW = 343.7, R0 = L0 + TW;
+  const sc = 768 / W, fh = H * sc, top0 = 6;
+  // Eine hohe Seite: main.tex Zeilen 10…70 je eine gesetzte Zeile (Zeile 30 fehlt: Kommentar), dazu eine Fußnote aus
+  // Zeile 15 unten auf der Seite; sections/two.tex Zeilen 1…20 weiter unten
+  const rows = [];
+  for (let i = 0; i <= 60; i++) {
+    if (10 + i === 30) continue;
+    rows.push({ page: 1, v: 38 + i * 12, top: 30 + i * 12, bottom: 39.5 + i * 12, x: L0, w: TW, tag: 1, line: 10 + i, n: 40 });
+  }
+  rows.push({ page: 1, v: 1908, top: 1900, bottom: 1910, x: L0, w: TW, tag: 1, line: 15, n: 20 });
+  for (let i = 0; i < 20; i++) rows.push({ page: 1, v: 1008 + i * 12, top: 1000 + i * 12, bottom: 1009.5 + i * 12, x: L0, w: TW, tag: 2, line: 1 + i, n: 40 });
+  rows.push({ page: 1, v: 20, top: 12, bottom: 22, x: 10, w: 35, tag: 3, line: 5, n: 3 }); // „p. 1“ aus nb-lang.tex: zählt nicht
+  rows.sort((a, b) => a.page - b.page || a.v - b.v);
+  const files = new Map([[1, "main.tex"], [2, "sections/two.tex"]]);
+  const info = { pages: [{ width: W, height: H }], rows, files, a4rows: null };
+  const rowTop = (line) => rows.find((r) => r.tag === 1 && r.line === line).top;
+  const yApp = (n) => top0 + n.y * fh;
+  const xRight = (R0 + 7) * sc;
+
+  const b = A.textBlock(rows.filter((r) => files.has(r.tag)), W);
+  ok(!b.guessed && Math.abs(b.L - L0) < 0.01 && Math.abs(b.R - R0) < 0.01, "Satzspiegel aus den Zeilen", b);
+
+  let r = A.latexNotes([{ datei: "main.tex", zeile: 20, text: "sign: $-\\tfrac12$", farbe: "rot" }], { info, file: "main.tex" });
+  let n = r.notes[0];
+  ok(r.notes.length === 1 && !r.missing.length, "eine Anmerkung", r);
+  ok(n.page === 0 && Math.abs(n.x * 768 - xRight) < 0.01, "rechts neben dem Text, mit Abstand", n);
+  ok(Math.abs(yApp(n) - (top0 + rowTop(20) * sc - 1)) < 0.01, "auf der Höhe ihrer Zeile", [yApp(n), rowTop(20)]);
+  ok(Math.abs(n.w * 768 - (W - 7 - (R0 + 7)) * sc) < 0.01 && n.em === 10 && n.size === "small" && n.color === "red", "Breite bis kurz vor die Kante, klein, rot", n);
+
+  // Seine Schrift im Rand genau dort: Die Anmerkung weicht aus, an den nächsten freien Platz (darüber zählt 1,5-fach)
+  const his = { x0: xRight + 10, y0: top0 + (rowTop(20) - 60) * sc, x1: xRight + 60, y1: top0 + (rowTop(20) + 20) * sc };
+  r = A.latexNotes([{ datei: "main.tex", zeile: 20, text: "gap" }], { info, file: "main.tex", occupied: [his] });
+  ok(Math.abs(yApp(r.notes[0]) - (his.y1 + 3)) < 0.01, "weicht vorhandener Tinte nach unten aus", [yApp(r.notes[0]), his.y1]);
+  const his2 = { ...his, y0: top0 + (rowTop(20) - 2) * sc, y1: top0 + (rowTop(20) + 40) * sc };
+  r = A.latexNotes([{ datei: "main.tex", zeile: 20, text: "gap" }], { info, file: "main.tex", occupied: [his2] });
+  const hGap = A.estimateSize("gap", r.notes[0].w * 768, 10).height;
+  ok(Math.abs(yApp(r.notes[0]) + hGap - (his2.y0 - 3)) < 0.01, "knapp darüber, wenn das viel näher ist", [yApp(r.notes[0]) + hGap, his2.y0]);
+  // Kein Platz im Rand weit und breit (seine Schrift füllt ihn): bleibt bei der Zeile, im Protokoll vermerkt
+  const full = { x0: xRight - 5, y0: top0, x1: 768, y1: top0 + fh };
+  r = A.latexNotes([{ datei: "main.tex", zeile: 20, text: "gap" }], { info, file: "main.tex", occupied: [full] });
+  ok(Math.abs(yApp(r.notes[0]) - (top0 + rowTop(20) * sc - 1)) < 0.01 && /kein freier Platz/.test(r.problems[0] || ""), "voller Rand: an der Zeile, vermerkt", r.problems);
+  // Zwei Anmerkungen zur selben Zeile: die zweite unter der ersten
+  r = A.latexNotes([{ datei: "main.tex", zeile: 25, text: "one" }, { datei: "main.tex", zeile: 25, text: "two" }], { info, file: "main.tex" });
+  const h1 = A.estimateSize("one", r.notes[0].w * 768, 10).height;
+  ok(Math.abs(yApp(r.notes[1]) - (yApp(r.notes[0]) + h1 + 3)) < 0.01, "zweite Anmerkung darunter, nicht darüber", r.notes.map(yApp));
+
+  // Fußnote derselben Zeile unten auf der Seite gehört nicht dazu; ein Kasten umrandet die gesetzten Zeilen
+  r = A.latexNotes([{ datei: "main.tex", zeile: 15, bis: 17, text: "x", kasten: true }], { info, file: "main.tex" });
+  n = r.notes[0];
+  ok(Math.abs(yApp(n) - (top0 + rowTop(15) * sc - 1)) < 0.01, "Fußnote derselben Zeile zählt nicht", yApp(n));
+  ok(n.box && Math.abs(n.box[0] - (L0 - 3) / W) < 1e-9 && Math.abs(n.box[1] - (rowTop(15) - 2) / H) < 1e-9 &&
+    Math.abs(n.box[2] - (R0 + 3) / W) < 1e-9 && Math.abs(n.box[3] - (rowTop(17) + 9.5 + 2) / H) < 1e-9, "Kasten um die Zeilen 15 bis 17", n.box);
+
+  // Zeile ohne eigene gesetzte Zeile: die davor; jenseits des Endes: die letzte
+  r = A.latexNotes([{ datei: "main.tex", zeile: 30, text: "c" }, { datei: "main.tex", zeile: 75, text: "d" }, { datei: "main.tex", zeile: 3, text: "e" }],
+    { info, file: "main.tex" });
+  ok(Math.abs(yApp(r.notes[0]) - (top0 + rowTop(29) * sc - 1)) < 0.01, "Kommentarzeile: an die Zeile davor", yApp(r.notes[0]));
+  ok(Math.abs(yApp(r.notes[1]) - (top0 + rowTop(70) * sc - 1)) < 0.01 && Math.abs(yApp(r.notes[2]) - (top0 + rowTop(10) * sc - 1)) < 0.01,
+    "nach dem Ende: an die letzte Zeile; vor dem Anfang: an die erste", r.notes.map(yApp));
+
+  // Dateinamen: ohne Unterordner, mit ./, absolut, ohne Endung; unbekannte fehlen und stehen in missing
+  r = A.latexNotes([{ datei: "two.tex", zeile: 3, text: "a" }, { datei: "./sections/two.tex", zeile: 4, text: "b" },
+    { datei: "/Users/m/Documents/ClaudeCode/X/sections/two.tex", zeile: 5, text: "c" }, { datei: "sections/two", zeile: 6, text: "d" },
+    { datei: "fehlt.tex", zeile: 1, text: "e" }, { zeile: 12, text: "f" }], { info, file: "main.tex" });
+  ok(r.notes.length === 5 && r.missing.length === 1 && /fehlt\.tex/.test(r.missing[0].why), "Dateinamen in allen Schreibweisen", r.missing);
+  ok(Math.abs(yApp(r.notes[0]) - (top0 + 1024 * sc - 1)) < 0.01, "sections/two.tex, Zeile 3", yApp(r.notes[0]));
+  ok(Math.abs(yApp(r.notes[4]) - (top0 + rowTop(12) * sc - 1)) < 0.01, "ohne datei: die Haupt-.tex des Dokuments", yApp(r.notes[4]));
+
+  // Die markierte Stelle: über die Quellzeilen darunter (sourceSpot), sonst die Lage der Frage
+  r = A.latexNotes([{ stelle: "markiert", text: "here" }, { text: "auch ohne Angabe" }], { info, spot: { file: "main.tex", from: 40, to: 42 } });
+  ok(r.notes.length === 2 && Math.abs(yApp(r.notes[0]) - (top0 + rowTop(40) * sc - 1)) < 0.01, "markierte Stelle über ihre Quellzeilen", r.notes.map(yApp));
+  r = A.latexNotes([{ stelle: "markiert", text: "here", kasten: true }], { info, anchor: { page: 0, x: 200, y: 700, w: 150, h: 40 } });
+  ok(Math.abs(yApp(r.notes[0]) - (top0 + 700 - 1)) < 0.01 && Math.abs(r.notes[0].box[1] - (700 / sc - 2) / H) < 1e-9, "ohne Quellzeile: an der Lage der Frage", r.notes[0]);
+
+  // Nur ein Kasten (ohne Text): x, y an seiner Ecke
+  r = A.latexNotes([{ datei: "main.tex", zeile: 50, kasten: true }], { info, file: "main.tex" });
+  ok(r.notes[0].text === "" && Math.abs(r.notes[0].x - r.notes[0].box[0]) < 1e-9 && Math.abs(yApp(r.notes[0]) - (top0 + r.notes[0].box[1] * fh)) < 1e-6,
+    "nur ein Kasten", r.notes[0]);
+  // Grenzen: höchstens maxNotes, der Rest steht in missing
+  r = A.latexNotes([1, 2, 3].map((k) => ({ datei: "main.tex", zeile: 40 + k, text: "n" + k })), { info, maxNotes: 2 });
+  ok(r.notes.length === 2 && r.missing.length === 1 && r.missing[0].why === "zu viele Notizen", "höchstens maxNotes", r.missing);
+  // Unten auf der Seite: bleibt auf der Seite (rückt nach oben)
+  r = A.latexNotes([{ datei: "sections/two.tex", zeile: 20, text: "Lang. ".repeat(400) }], { info, file: "main.tex" });
+  const m = A.estimateSize("Lang. ".repeat(400), r.notes[0].w * 768, 10);
+  ok(yApp(r.notes[0]) + m.height <= top0 + fh - 2 + 0.01, "bleibt auf der Seite", [yApp(r.notes[0]) + m.height, top0 + fh]);
+
+  // Zweispaltig: linke Spalte links, rechte rechts; schmaler Rand: kleinere Schrift
+  const rows2 = [];
+  for (let i = 0; i < 30; i++) {
+    rows2.push({ page: 1, v: 38 + i * 12, top: 30 + i * 12, bottom: 39.5 + i * 12, x: 50, w: 240, tag: 1, line: 10 + i, n: 30 });
+    rows2.push({ page: 1, v: 38 + i * 12, top: 30 + i * 12, bottom: 39.5 + i * 12, x: 305, w: 240, tag: 1, line: 100 + i, n: 30 });
+  }
+  const info2 = { pages: [{ width: W, height: H }], rows: rows2, files: new Map([[1, "main.tex"]]) };
+  r = A.latexNotes([{ datei: "main.tex", zeile: 12, text: "L" }, { datei: "main.tex", zeile: 105, text: "R" }], { info: info2 });
+  ok(Math.abs(r.notes[0].x * 768 - 7 * sc) < 0.01 && Math.abs(r.notes[1].x * 768 - (545 + 7) * sc) < 0.01, "zweispaltig: Rand der eigenen Spalte", r.notes.map((q) => q.x * 768));
+  ok(r.notes.every((q) => q.em === 8), "schmaler Rand: kleinere Schrift", r.notes.map((q) => q.em));
+  r = A.latexNotes([{ datei: "main.tex", zeile: 105, text: "R", rand: "links" }], { info: info2 });
+  ok(Math.abs(r.notes[0].x * 768 - 7 * sc) < 0.01, "rand: links wie gewünscht", r.notes[0].x * 768);
+
+  // Stand von vor 6.12. (Zeilen ohne waagrechte Lage): Satzspiegel aus dem A4-Lauf, sonst geschätzt
+  const bare = rows.map(({ x, w, ...rest }) => rest);
+  r = A.latexNotes([{ datei: "main.tex", zeile: 20, text: "a" }], { info: { ...info, rows: bare, a4rows: rows.map((q) => ({ ...q, page: 1 })) } });
+  ok(Math.abs(r.notes[0].x * 768 - xRight) < 0.01, "alter Stand: Ränder aus dem A4-Lauf", r.notes[0].x * 768);
+  r = A.latexNotes([{ datei: "main.tex", zeile: 20, text: "a" }], { info: { ...info, rows: bare, a4rows: null } });
+  ok(Math.abs(r.notes[0].x * 768 - (0.88 * W + 7) * sc) < 0.01, "ohne jede waagrechte Lage: geschätzt", r.notes[0].x * 768);
+
+  // Abgesetzte Formeln: SyncTeX nennt die Zeile ihres Endes; jede Zeile darin meint die ganze Formel
+  const srcLines = ["intro", "\\begin{equation}", "  a = b", "\\end{equation}", "x \\[ y", "z \\]", "$$", "q", "$$",
+    "% \\begin{align}", "\\begin{align*} a \\end{align*}", "\\begin{align}", "a &= b \\\\ % \\end{align}", "c &= d", "\\end{align}"];
+  const ms = (a, z) => JSON.stringify(A.mathSpan(srcLines, a, z));
+  ok(ms(3, 3) === "[2,4]" && ms(1, 1) === "[1,1]" && ms(6, 6) === "[5,6]" && ms(8, 8) === "[7,9]" && ms(10, 11) === "[10,11]" &&
+    ms(13, 13) === "[12,15]" && ms(1, 3) === "[1,4]", "Formel-Umgebungen: equation, \\[ \\], $$, Kommentare, align",
+    [ms(3, 3), ms(6, 6), ms(8, 8), ms(10, 11), ms(13, 13), ms(1, 3)]);
+  const src3 = ["x", "x", "x", "x", "x", "x", "x", "x", "x", "Para one", "Para two", "\\begin{equation}", "  a = b", "\\end{equation}",
+    "\\begin{lemma}", "Lemma text", "\\end{lemma}", "", "More text"].join("\n");
+  const r3 = [[10, 100, 125.8, 343.7], [11, 112, 125.8, 343.7], [14, 130, 205, 278], [16, 150, 125.8, 343.7], [19, 170, 125.8, 343.7]]
+    .map(([line, t, x, w]) => ({ page: 1, v: t + 8, top: t, bottom: t + 9.5, x, w, tag: 1, line, n: 30 }));
+  const info3 = { pages: [{ width: W, height: H }], rows: r3, files: new Map([[1, "main.tex"]]), source: (f) => (f === "main.tex" ? src3 : null) };
+  const at = (inf, line) => { const q = A.latexNotes([{ datei: "main.tex", zeile: line, text: "t" }], { info: inf }).notes[0]; return Math.round((yApp(q) + 1 - top0) / sc); };
+  ok(at(info3, 12) === 130 && at(info3, 13) === 130, "Zeile in einer Formel: neben die Formel", [at(info3, 12), at(info3, 13)]);
+  ok(at({ ...info3, source: undefined }, 12) === 112, "ohne Quelle: \\begin{equation} bei der Zeile davor", at({ ...info3, source: undefined }, 12));
+  ok(at(info3, 15) === 150, "\\begin{lemma}: die Zeile danach", at(info3, 15));
+  const k3 = A.latexNotes([{ datei: "main.tex", zeile: 13, text: "t", kasten: true }], { info: info3 }).notes[0].box;
+  ok(Math.abs(k3[0] - 202 / W) < 1e-9 && Math.abs(k3[2] - 486 / W) < 1e-9, "Kasten nur um die Formel", k3);
+
+  // Bis zur Tinte: die Striche liegen im Rand, auf der Höhe der Zeile, mit der kleineren Schrift
+  r = A.latexNotes([{ datei: "main.tex", zeile: 20, text: "sign: $-\\tfrac12$", farbe: "rot", kasten: true }],
+    { info, file: "main.tex", measure: (t, w, em) => { const l = T.layoutNote(t, { width: w, em, math }); return { height: l.height, width: l.width }; } });
+  const ink = A.notesToWires(r.notes, { heights: [fh], grow: false, math });
+  const xs = ink.wires.flatMap((w) => w.p.map((q) => q[0])), ys = ink.wires.flatMap((w) => w.p.map((q) => q[1]));
+  const textInk = ink.wires.filter((w) => Math.min(...w.p.map((q) => q[0])) >= xRight - 2);
+  ok(ink.wires.length > 5 && textInk.length > 3 && Math.max(...textInk.flatMap((w) => w.p.map((q) => q[0]))) <= (W - 7) * sc + 1,
+    "Text im rechten Rand", [Math.min(...xs), Math.max(...xs)]);
+  ok(Math.min(...ys) >= top0 + (rowTop(20) - 3) * sc && Math.max(...ys) <= top0 + (rowTop(20) + 40) * sc, "auf der Höhe der Zeile", [Math.min(...ys), Math.max(...ys)]);
+  ok(textInk.every((w) => w.p[0][3] === A.penFor(10)) && Math.min(...xs) < (L0 - 2) * sc, "Strichbreite der kleinen Schrift, Kasten links um den Text", [textInk[0].p[0][3], Math.min(...xs)]);
+  const em8 = A.notesToWires([{ page: 0, x: 0.8, y: 0.1, w: 0.06, text: "abc", em: 8 }], { heights: [fh], grow: false });
+  ok(em8.wires.every((w) => w.p[0][3] === A.penFor(8)), "em einer Notiz gilt (Randnotizen)", em8.wires[0]?.p[0][3]);
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
