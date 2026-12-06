@@ -10,6 +10,8 @@
 #
 # Der Link ist Walters persönlicher Schlüssel: nur ihm schicken. Siehe walter-einrichten.md.
 set -euo pipefail
+# Variablen vor „“ oder anderen Nicht-ASCII-Zeichen immer mit {}: /bin/bash 3.2 am Mac liest sonst im UTF-8-Locale das
+# erste Byte von “ als Teil des Namens („ID?: unbound variable“, 6.12.)
 
 ID=walter
 # Der Name steht bei geteilten Ordnern und ist der Autor seiner neuen Papers (\author in der Vorlage, Wunsch 6.12.)
@@ -59,9 +61,9 @@ case "${1:-anlegen}" in
     api GET /api/konten >/dev/null
     api PUT /api/konten/haupt '{"name":"Mathias"}' >/dev/null
     api PUT /api/konten/$ID "{\"name\":\"$NAME\",\"wurzel\":\"$WURZEL\"}" >/dev/null
-    echo "Konto „$ID“ angelegt (Name $NAME, alle seine Ordner unter „$WURZEL“)."
+    echo "Konto „${ID}“ angelegt (Name ${NAME}, alle seine Ordner unter „${WURZEL}“)."
     link "$(schluessel "$(api POST /api/konten/$ID/schluessel)")"
-    echo "Der Helfer legt innerhalb einer Minute in iCloud Drive › Claude icloud › Notizbuch den Ordner „$WURZEL“ an."
+    echo "Der Helfer legt innerhalb einer Minute in iCloud Drive › Claude icloud › Notizbuch den Ordner „${WURZEL}“ an."
     echo "Den im Finder mit Walter teilen: Rechtsklick › Share › Collaborate, seine Apple-ID, „Can make changes“."
     ;;
   link)
@@ -73,7 +75,7 @@ case "${1:-anlegen}" in
     ;;
   aus)
     api DELETE /api/konten/$ID >/dev/null
-    echo "Konto „$ID“ ist aus. Seine Dokumente bleiben; ./walter-konto.sh legt es wieder an (neuer Link)."
+    echo "Konto „${ID}“ ist aus. Seine Dokumente bleiben; ./walter-konto.sh legt es wieder an (neuer Link)."
     ;;
   *)
     sed -n '2,11p' "$0"
