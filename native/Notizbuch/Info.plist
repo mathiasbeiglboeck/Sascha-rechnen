@@ -17,7 +17,7 @@
 			<string>de.beiglboeck.notizbuch</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>notizbuch</string>
+				<string>$(BN_URL_SCHEME)</string>
 			</array>
 		</dict>
 	</array>

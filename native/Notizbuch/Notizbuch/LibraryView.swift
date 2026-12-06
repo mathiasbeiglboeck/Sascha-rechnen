@@ -185,6 +185,12 @@ struct LibraryView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if currentFolder == nil {
                         Button {
+                            // Walters App: jeder Ordner ist ein Projekt am Mac, und das geht nur verbunden. Ohne Verbindung
+                            // entstünde ein gewöhnlicher Ordner ohne „New LaTeX Document“ (Mathias' Test am 6.12.)
+                            if Edition.isWalter && !sync.isConfigured {
+                                show("Connect first: tap the setup link from Mathias, or paste it under Settings (gear, top left).")
+                                return
+                            }
                             folderName = ""
                             moving = nil
                             askingFolderName = true
@@ -224,11 +230,8 @@ struct LibraryView: View {
                 // Einrichtungslink: notizbuch://setup?url=https://…&key=…
                 // Gilt erst nach Bestätigung: Ein Link, etwa von einer Webseite, soll die Synchronisation nicht unbemerkt
                 // auf einen fremden Server umstellen können
-                if url.scheme == "notizbuch", url.host == "setup",
-                   let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
-                    let setup = SetupLink(server: items.first(where: { $0.name == "url" })?.value,
-                                          key: items.first(where: { $0.name == "key" })?.value)
-                    if setup.server != nil || setup.key != nil { pendingSetup = setup }
+                if SetupLink.isSetupURL(url) {
+                    if let setup = SetupLink(url: url) { pendingSetup = setup }
                     return
                 }
                 #if DEBUG
@@ -401,10 +404,53 @@ struct LibraryView: View {
     }
 }
 
-/// Server und Schlüssel aus einem Einrichtungslink (notizbuch://setup?url=…&key=…), bis sie bestätigt sind
+/// Server und Schlüssel aus einem Einrichtungslink (notizbuch://setup?url=…&key=…), bis sie bestätigt sind. Walters App
+/// hat seit 6.12. ein eigenes Schema (notizbuch-walter://, BN_URL_SCHEME in build-walter.sh), damit sein Link auf einem
+/// Gerät mit beiden Apps nie in Mathias' App landet; gelesen werden beide (auch beim Einsetzen in den Einstellungen)
 private struct SetupLink {
     let server: String?
     let key: String?
+
+    static let schemes: Set<String> = ["notizbuch", "notizbuch-walter"]
+
+    static func isSetupURL(_ url: URL) -> Bool {
+        schemes.contains(url.scheme?.lowercased() ?? "") && url.host?.lowercased() == "setup"
+    }
+
+    init(server: String?, key: String?) {
+        self.server = server
+        self.key = key
+    }
+
+    /// nil: kein Einrichtungslink, oder einer ohne Server und Schlüssel
+    init?(url: URL) {
+        guard Self.isSetupURL(url),
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        let value = { (name: String) -> String? in
+            items.first(where: { $0.name == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let server = value("url").flatMap { $0.isEmpty ? nil : $0 }
+        let key = value("key").flatMap { $0.isEmpty ? nil : $0 }
+        guard server != nil || key != nil else { return nil }
+        self.init(server: server, key: key)
+    }
+
+    /// Aus eingesetztem Text: der erste Einrichtungslink darin. Leerzeichen und Zeilenumbrüche zählen nicht (eine Mail
+    /// bricht lange Links manchmal um)
+    init?(text: String) {
+        let joined = text.components(separatedBy: .whitespacesAndNewlines).joined()
+        for scheme in Self.schemes.sorted(by: { $0.count > $1.count }) {
+            guard let start = joined.range(of: scheme + "://setup", options: .caseInsensitive) else { continue }
+            // Bis zum Ende oder bis zu einem Zeichen, das in so einem Link nicht vorkommt (etwa > oder ")
+            let rest = joined[start.lowerBound...]
+            let end = rest.firstIndex(where: { "<>\"'()[]{}".contains($0) }) ?? rest.endIndex
+            if let url = URL(string: String(rest[..<end])), let link = SetupLink(url: url) {
+                self = link
+                return
+            }
+        }
+        return nil
+    }
 
     var title: String {
         server != nil ? "Sync with This Server?" : "Change the Sync Key?"
@@ -637,13 +683,18 @@ struct SyncSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var result: String?
     @State private var testing = false
+    /// Ein eingesetzter Einrichtungslink, bis er bestätigt ist
+    @State private var pastedSetup: SetupLink?
 
     /// Versionsnummer dieser App-Datei. build-ipa.sh setzt sie (Zahl der Commits, „+“ bei ungespeicherten Änderungen)
-    /// und trägt Commit und Zeit ein; Bauten direkt aus Xcode heißen „1.0“ und haben keinen Commit
+    /// und trägt Commit und Zeit ein; Bauten direkt aus Xcode heißen „1.0“ und haben keinen Commit. Walters TestFlight-
+    /// Bauten behalten die Version und zählen nur die Build-Nummer hoch: dann steht sie in Klammern dahinter
     private static let versionNumber: String = {
         let info = Bundle.main.infoDictionary ?? [:]
         let number = info["CFBundleShortVersionString"] as? String ?? "?"
-        return (info["BNCommit"] as? String)?.hasSuffix("+") == true ? number + "+" : number
+        let build = info["CFBundleVersion"] as? String ?? ""
+        let shown = !build.isEmpty && build != number && !number.hasSuffix("." + build) ? "\(number) (\(build))" : number
+        return (info["BNCommit"] as? String)?.hasSuffix("+") == true ? shown + "+" : shown
     }()
 
     private static let versionNote: String = {
@@ -669,20 +720,19 @@ struct SyncSettingsView: View {
                 } footer: {
                     Text("Enter the same address and key on iPad and iPhone.")
                 }
+                // Einrichtungslink einsetzen (6.12.): Ein Link mit notizbuch:// ist in Mail oft nicht antippbar. PasteButton
+                // liest die Zwischenablage ohne die Rückfrage „Einsetzen erlauben?“
                 Section {
-                    Button(testing ? "Checking …" : "Check Connection") {
-                        testing = true
-                        Task {
-                            do {
-                                let n = try await sync.test()
-                                result = "Connected, \(n) documents on the server"
-                                await sync.syncLibrary()
-                            } catch {
-                                result = error.localizedDescription
-                            }
-                            testing = false
-                        }
+                    PasteButton(supportedContentTypes: [.url, .plainText]) { providers in
+                        Task { await pasteSetup(providers) }
                     }
+                } header: {
+                    Text("Setup Link")
+                } footer: {
+                    Text("Copy the setup link, for example from an email, then tap Paste.")
+                }
+                Section {
+                    Button(testing ? "Checking …" : "Check Connection") { checkConnection() }
                     .disabled(!sync.isConfigured || testing)
                     if let result { Text(result).foregroundStyle(.secondary) }
                     // Das Konto dieses Schlüssels (seit 6.12.: eigene Konten, etwa für Walter)
@@ -703,6 +753,59 @@ struct SyncSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .alert(pastedSetup?.title ?? "",
+                   isPresented: Binding(get: { pastedSetup != nil }, set: { if !$0 { pastedSetup = nil } }),
+                   presenting: pastedSetup) { setup in
+                Button("Cancel", role: .cancel) {}
+                Button("Apply") {
+                    if let server = setup.server { sync.serverURL = server }
+                    if let key = setup.key { sync.key = key }
+                    checkConnection()
+                }
+            } message: { setup in
+                Text(setup.message)
+            }
+        }
+    }
+
+    private func checkConnection() {
+        guard sync.isConfigured, !testing else { return }
+        testing = true
+        Task {
+            do {
+                let n = try await sync.test()
+                result = "Connected, \(n) documents on the server"
+                await sync.syncLibrary()
+            } catch {
+                result = error.localizedDescription
+            }
+            testing = false
+        }
+    }
+
+    /// Text oder Adresse aus der Zwischenablage: der erste Einrichtungslink darin, erst nach „Apply“ übernommen
+    private func pasteSetup(_ providers: [NSItemProvider]) async {
+        var texts: [String] = []
+        for provider in providers {
+            if let text = await Self.text(from: provider) { texts.append(text) }
+        }
+        if let setup = texts.lazy.compactMap({ SetupLink(text: $0) }).first {
+            result = nil
+            pastedSetup = setup
+        } else {
+            result = "No setup link on the clipboard. Copy the whole link, from “notizbuch” to the end."
+        }
+    }
+
+    private static func text(from provider: NSItemProvider) async -> String? {
+        await withCheckedContinuation { continuation in
+            if provider.canLoadObject(ofClass: URL.self) {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url?.absoluteString) }
+            } else if provider.canLoadObject(ofClass: String.self) {
+                _ = provider.loadObject(ofClass: String.self) { text, _ in continuation.resume(returning: text) }
+            } else {
+                continuation.resume(returning: nil)
             }
         }
     }

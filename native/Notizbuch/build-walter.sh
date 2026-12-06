@@ -2,7 +2,8 @@
 # Walters App (Wunsch 6.12.): dieselbe App, gebaut mit BN_EDITION=walter (Edition.swift: kürzeres Lasso-Menü, keine
 # Ausgänge an Claude/ChatGPT, keine Lernwörter, kein Zeigestift, kein Live-Teilen; jeder neue Ordner ist ein Projekt am
 # Mac), eigener Bundle-ID und dem Namen „Notizbuch“ auf dem Home-Bildschirm. Konto und Server stellt der
-# Einrichtungslink ein (notizbuch://setup?url=…&key=…, siehe walter-einrichten.md).
+# Einrichtungslink ein (notizbuch-walter://setup?url=…&key=…, siehe walter-einrichten.md). Eigenes Link-Schema
+# (BN_URL_SCHEME, seit 6.12.): Auf einem Gerät mit beiden Apps landet Walters Link so nie in Mathias' App.
 #
 #   ./build-walter.sh simulator [UDID]  baut für den Simulator und installiert dort (nur der angegebene Simulator)
 #   ./build-walter.sh archive           Archiv für TestFlight unter build-walter/, lädt NICHTS hoch
@@ -26,8 +27,13 @@ if [ -z "$NUMBER" ]; then
   fi
   NUMBER=1
 fi
-COMMON=(BN_EDITION=walter PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" INFOPLIST_KEY_CFBundleDisplayName=Notizbuch
-        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO MARKETING_VERSION="1.$NUMBER" CURRENT_PROJECT_VERSION="$NUMBER")
+# Version: bleibt 1.294 (der erste TestFlight-Build, 6.12.), nur die Build-Nummer steigt. Apple prüft den ersten Build
+# einer Version für externe Tester ganz, spätere derselben Version meist nicht mehr. Eine neue Version (WALTER_VERSION=…)
+# nur für einen großen Schritt
+VERSION="${WALTER_VERSION:-1.294}"
+COMMON=(BN_EDITION=walter BN_URL_SCHEME=notizbuch-walter PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID"
+        INFOPLIST_KEY_CFBundleDisplayName=Notizbuch INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO
+        MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$NUMBER")
 
 case "${1:-}" in
   simulator)
@@ -36,14 +42,14 @@ case "${1:-}" in
       -destination "id=$SIM" -derivedDataPath "$OUT/sim" "${COMMON[@]}" build
     APP=$(find "$OUT/sim/Build/Products" -maxdepth 2 -name 'Notizbuch.app' -path '*iphonesimulator*' | head -1)
     xcrun simctl install "$SIM" "$APP"
-    echo "Installiert im Simulator $SIM: $BUNDLE_ID (Version 1.$NUMBER)"
+    echo "Installiert im Simulator $SIM: $BUNDLE_ID (Version $VERSION, Build $NUMBER)"
     ;;
   archive)
     rm -rf "$OUT/Notizbuch-Walter.xcarchive"
     xcodebuild -project Notizbuch.xcodeproj -scheme Notizbuch -configuration Release \
       -destination 'generic/platform=iOS' -archivePath "$OUT/Notizbuch-Walter.xcarchive" \
       -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic "${COMMON[@]}" archive
-    echo "Archiv: $OUT/Notizbuch-Walter.xcarchive (Version 1.$NUMBER). Hochladen erst nach OK: ./build-walter.sh upload"
+    echo "Archiv: $OUT/Notizbuch-Walter.xcarchive (Version $VERSION, Build $NUMBER). Hochladen erst nach OK: ./build-walter.sh upload"
     ;;
   upload)
     test -d "$OUT/Notizbuch-Walter.xcarchive" || { echo "Erst ./build-walter.sh archive" >&2; exit 1; }

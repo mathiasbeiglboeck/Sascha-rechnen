@@ -2587,29 +2587,24 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// Die Einträge von askMenuItems, in ihrer Reihenfolge: Ask, Ask+ immer zuletzt, direkt vor der Schere. In
     /// LaTeX-Dokumenten vorn Typeset (die markierte Handschrift an dieser Stelle in die .tex setzen) und + Space (Platz
     /// unter der Auswahl schaffen; sonst zieht man dafür eine gerade Linie mit dem Lasso), Wunsch 6.12. Walters App
-    /// (Edition.isWalter): Typeset, + Space, Edit, Edit+, Ask, Ask+
+    /// (Edition.isWalter): Typeset, + Space, Edit, Edit+, Annotate, Annotate+, Ask, Ask+ (keine Suggestions; Annotate seit
+    /// Mathias' Wahl am 6.12. abends überall, wie in seiner App)
     private func askEntries() -> [AskMenuEntry] {
         let latex = isLaTeXDocument
         let typeset: [AskMenuEntry] = latex ? [
             ("quick", "typeset", "Typeset Handwriting into LaTeX", "Typeset", "text.badge.checkmark"),
             ("quick", "space", "Make Space Below", "+ Space", "arrow.up.and.down.text.horizontal"),
         ] : []
-        if Edition.isWalter {
-            let edit: [AskMenuEntry] = latex ? [
-                ("quick", "write", "Edit LaTeX", "Edit", "doc.text"),
-                ("thorough", "write", "Edit LaTeX Thoroughly", "Edit+", "doc.text.magnifyingglass"),
-            ] : []
-            return typeset + edit + [
-                ("quick", nil, "Ask Claude", "Ask", "questionmark.bubble"),
-                ("thorough", nil, "Ask Claude Thoroughly", "Ask+", "text.bubble"),
-            ]
-        }
-        let edit: [AskMenuEntry] = latex ? [
+        var edit: [AskMenuEntry] = latex ? [
             ("quick", "write", "Edit LaTeX", "Edit", "doc.text"),
             ("thorough", "write", "Edit LaTeX Thoroughly", "Edit+", "doc.text.magnifyingglass"),
-            ("quick", "suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus"),
-            ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "Suggestion+", "doc.richtext"),
         ] : []
+        if latex && !Edition.isWalter {
+            edit += [
+                ("quick", "suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus"),
+                ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "Suggestion+", "doc.richtext"),
+            ]
+        }
         let annotate: [AskMenuEntry] = [
             ("quick", latex ? "annotate" : "write", "Let Claude Annotate", "Annotate", "pencil.line"),
             ("thorough", latex ? "annotate" : "write", "Let Claude Annotate Thoroughly", "Annotate+", "square.and.pencil"),

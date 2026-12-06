@@ -52,7 +52,13 @@ link() {
   echo
   echo "Einrichtungslink für Walters iPad (sein persönlicher Schlüssel, nur ihm schicken):"
   echo
-  echo "  notizbuch://setup?url=$URL&key=$1"
+  echo "  notizbuch-walter://setup?url=${URL}&key=${1}"
+  echo
+  echo "Nur auf Walters iPad öffnen, nie in deiner eigenen App bestätigen. Ist der Link in der Mail nicht antippbar:"
+  echo "kopieren und in Walters App unter Sync (Zahnrad) bei „Setup Link“ auf Paste tippen. Oder dort von Hand:"
+  echo "  Server: ${URL}"
+  echo "  Key:    ${1}"
+  echo "Builds bis 1.294 (294) kennen den Link nur als notizbuch://setup?… (gleicher Rest)."
   echo
 }
 

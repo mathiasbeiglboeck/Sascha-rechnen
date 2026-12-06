@@ -71,7 +71,8 @@ echo "bash: $("$BASH_BIN" -c 'echo $BASH_VERSION'), Locale $LOC, Skript $SKRIPT"
 run
 check $CODE "anlegen endet mit $CODE: $OUT"
 has "$OUT" "Konto „walter“ angelegt (Name Walter Schachermayer, alle seine Ordner unter „Walter“)."; check $? "anlegen: Zeile Konto angelegt fehlt: $OUT"
-has "$OUT" "notizbuch://setup?url=http://127.0.0.1:9&key=walter.TEST1"; check $? "anlegen: Einrichtungslink fehlt"
+has "$OUT" "notizbuch-walter://setup?url=http://127.0.0.1:9&key=walter.TEST1"; check $? "anlegen: Einrichtungslink fehlt"
+has "$OUT" "Key:    walter.TEST1"; check $? "anlegen: Schlüssel für die Eingabe von Hand fehlt"
 has "$OUT" "den Ordner „Walter“ an."; check $? "anlegen: Hinweis zum iCloud-Ordner fehlt"
 has "$OUT" "HAUPT-TESTKEY"; [ $? = 1 ]; check $? "anlegen gibt den Hauptschlüssel aus"
 has "$LOG" "GET /api/konten | Authorization: Bearer HAUPT-TESTKEY"; check $? "anlegen: GET /api/konten fehlt"
@@ -100,7 +101,7 @@ has "$OUT" "Der Server kennt noch keine Konten"; check $? "404: Hinweis aufs Ser
 FAIL=500 run
 [ $CODE != 0 ]; check $? "500: Skript läuft weiter"
 has "$OUT" "Server antwortet 500"; check $? "500: Meldung fehlt: $OUT"
-has "$OUT" "notizbuch://"; [ $? = 1 ]; check $? "500: trotzdem ein Link ausgegeben"
+has "$OUT" "://setup"; [ $? = 1 ]; check $? "500: trotzdem ein Link ausgegeben"
 unset FAIL
 
 run quatsch
