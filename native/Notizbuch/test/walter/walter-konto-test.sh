@@ -12,7 +12,8 @@ HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 SKRIPT="${1:-$HERE/walter-konto.sh}"
 BASH_BIN="${BASH_BIN:-/bin/bash}"
 LOC=en_US.UTF-8
-locale -a 2>/dev/null | grep -qix 'en_US.UTF-8' || LOC=C.UTF-8
+# grep ohne -q: mit pipefail endete die Pipe sonst mit 141 (locale -a bekam SIGPIPE), am Mac fiel der Test auf C.UTF-8 zurück
+locale -a 2>/dev/null | grep -ix 'en_US.UTF-8' >/dev/null || LOC=C.UTF-8
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 CFGDIR="$T/home/Library/Application Support/BetterNotes-Helfer"

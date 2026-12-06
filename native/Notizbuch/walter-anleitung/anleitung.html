@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Notizbuch – Anleitung für Walter</title>
+<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 6.12.2026, rev 11).
+     PDF: node native/Notizbuch/walter-anleitung/pdf.mjs -->
+<style>
+  @page { size: A4; margin: 18mm 18mm 20mm 18mm; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font-family: "Inter", "Helvetica Neue", Arial, sans-serif; font-size: 11pt; line-height: 1.5; color: #1d1d1f; margin: 0; }
+  h1 { font-size: 22pt; line-height: 1.2; margin: 0 0 4pt; letter-spacing: -0.01em; }
+  .byline { color: #6e6e73; font-size: 10pt; margin: 0 0 16pt; }
+  h2 { font-size: 14pt; margin: 20pt 0 6pt; padding-top: 6pt; border-top: 1px solid #d2d2d7; break-after: avoid; }
+  p { margin: 0 0 7pt; }
+  ul, ol { margin: 0 0 8pt; padding-left: 18pt; }
+  li { margin: 0 0 4pt; }
+  li::marker { color: #6e6e73; }
+  ol li::marker { font-weight: 600; color: #1d1d1f; }
+  strong { font-weight: 600; }
+  .ui { font-weight: 600; background: #f2f2f5; border: 1px solid #e0e0e6; border-radius: 4px; padding: 0 3pt; white-space: nowrap; }
+  .wichtig { background: #fff6e5; border: 1px solid #f0d49a; border-radius: 6px; padding: 9pt 11pt 3pt; margin: 0 0 8pt; }
+  .wichtig p:first-child { font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; margin: 4pt 0 9pt; font-size: 10.5pt; break-inside: avoid; }
+  th, td { text-align: left; vertical-align: top; padding: 5pt 7pt; border: 1px solid #d2d2d7; }
+  th { background: #f2f2f5; font-weight: 600; }
+  td:first-child { width: 38%; }
+  section { break-inside: auto; }
+  .keep { break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<h1>Notizbuch – Anleitung für Walter</h1>
+<p class="byline">6. Dezember 2026 · Mathias Beiglböck</p>
+
+<h2>Was das Notizbuch für dich tut</h2>
+<p>Du schreibst mit dem Apple Pencil direkt in dein Paper, und Claude setzt deine Handschrift als LaTeX-Text an genau diese Stelle. Jedes Dokument ist eine LaTeX-Datei, die das Notizbuch als A4-Seiten untereinander zeigt. Die Arbeit im Hintergrund macht ein Mac von Mathias: Er setzt die Dateien, und dort arbeitet auch Claude.</p>
+<ul>
+  <li><strong>Platz schaffen:</strong> zwischen zwei Zeilen eine Lücke öffnen und hineinschreiben.</li>
+  <li><strong>Typeset:</strong> deine Handschrift wird an dieser Stelle zu LaTeX-Text.</li>
+  <li><strong>Edit:</strong> Claude ändert den Text nach deiner handschriftlichen Anweisung.</li>
+  <li><strong>Ask:</strong> Claude beantwortet eine Frage, die du an den Rand schreibst.</li>
+  <li><strong>Teilen:</strong> einen Ordner mit Mathias teilen, dann schreibt ihr beide darin.</li>
+</ul>
+<p>Die Menüs der App sind auf Englisch. In dieser Anleitung stehen die Knöpfe deshalb so, wie du sie auf dem iPad siehst.</p>
+
+<h2>Wichtig: Deine Dokumente liegen bei Mathias</h2>
+<div class="wichtig">
+<p>Alles, was du im Notizbuch schreibst, liegt auf Mathias' Computer und in seiner iCloud. Mathias kann jedes deiner Dokumente öffnen und lesen, auch deine Handschrift.</p>
+<p>Das ist technisch nötig: Sein Mac setzt deine Texte und lässt Claude daran arbeiten.</p>
+</div>
+<ul>
+  <li><strong>Deine LaTeX-Dateien</strong> liegen auf Mathias' Mac und in seiner iCloud, im Ordner „Walter“, den er mit dir teilt.</li>
+  <li><strong>Deine Handschrift</strong> liegt auf Mathias' Notizbuch-Server (bei Cloudflare) und auf seinem Mac. Sie wird verschlüsselt übertragen, ist dort aber für Mathias lesbar.</li>
+  <li><strong>Claude</strong> arbeitet mit Mathias' Claude-Konto. Was Claude für dich liest und schreibt, geht also wie Mathias' eigene Arbeit an Anthropic.</li>
+</ul>
+<p>Schreib deshalb nichts ins Notizbuch, was Mathias nicht sehen soll. Wie es ganz privat ginge, steht unten bei „Verschlüsselung“.</p>
+
+<div class="keep">
+<h2>Einrichten</h2>
+<p>Das Einrichten dauert etwa fünf Minuten und braucht zwei Dinge von Mathias: eine TestFlight-Einladung und einen persönlichen Einrichtungslink.</p>
+<ol>
+  <li>Lade aus dem App Store die App <span class="ui">TestFlight</span> (von Apple).</li>
+  <li>Öffne auf dem iPad Mathias' Einladung (E-Mail von Apple oder Link) und tippe <span class="ui">Accept</span> bzw. <span class="ui">Install</span>. Die App heißt <strong>Notizbuch</strong>.</li>
+  <li>Tippe auf dem iPad den Einrichtungslink an, den Mathias dir schickt. Das Notizbuch fragt <span class="ui">Sync with This Server?</span>, tippe <span class="ui">Apply</span>.</li>
+  <li>Die Einstellungen gehen auf. Unter <span class="ui">Account</span> steht dein Name; dann kannst du sie schließen.</li>
+</ol>
+<p>Der Einrichtungslink enthält deinen persönlichen Schlüssel: Gib ihn nicht weiter. Neue Versionen kommen über TestFlight. Eine TestFlight-Version läuft nach 90 Tagen ab, Mathias schickt vorher eine neue.</p>
+</div>
+
+<h2>Ordner und Dokumente</h2>
+<p>Jeder Ordner im Notizbuch ist ein Projekt auf Mathias' Mac, mit einem eigenen Claude, der alle Dateien dieses Ordners kennt.</p>
+<ul>
+  <li><span class="ui">New Folder</span> (oben rechts in der Übersicht) legt einen Ordner an. Der Mac legt ihn in deinem iCloud-Ordner an.</li>
+  <li><span class="ui">New LaTeX Document</span> (oben rechts in einem Ordner) legt eine neue .tex-Datei an, mit dir als Autor (Walter Schachermayer), auch in einem Ordner, den Mathias mit dir teilt. Nach ein paar Sekunden hat der Mac sie gesetzt, und sie erscheint als Dokument.</li>
+  <li>Du kannst .tex-Dateien auch direkt in den Ordner in iCloud legen (Dateien-App, iCloud Drive, Walter, dein Ordner). Sie erscheinen von selbst im Notizbuch.</li>
+  <li>Ändert sich eine .tex-Datei, setzt der Mac sie neu. Deine Handschrift wandert mit ihrer Zeile mit.</li>
+  <li>Lange auf ein Dokument oder einen Ordner drücken: umbenennen, verschieben, teilen.</li>
+  <li><span class="ui">All</span> (oben links) führt zurück zur Übersicht, das Zahnrad dort öffnet die Einstellungen.</li>
+</ul>
+
+<div class="keep">
+<h2>Platz schaffen und setzen lassen</h2>
+<p>Eine Lücke öffnest du mit einer geraden Linie, und <span class="ui">Typeset</span> macht aus deiner Handschrift darin LaTeX-Text.</p>
+<ol>
+  <li>Tippe in der Werkzeugleiste auf das <span class="ui">Lasso</span>.</li>
+  <li>Zieh zwischen zwei Zeilen eine gerade Linie nach unten. So lang die Linie ist, so hoch wird die Lücke.</li>
+  <li>Ein grauer Streifen <span class="ui">Making space …</span> zeigt, dass der Mac arbeitet. Nach einigen Sekunden ist die Lücke da, gestrichelt umrandet, und der Text darunter ist nach unten gerückt.</li>
+  <li>Wähle den Stift und schreib in die Lücke.</li>
+  <li>Tippe auf <span class="ui">Typeset</span> (blauer Knopf oben rechts in der Lücke). Claude setzt deine Handschrift an genau dieser Stelle in die .tex-Datei. Danach verschwindet die Handschrift, die Lücke schließt sich, und dein Text steht gesetzt im Dokument.</li>
+</ol>
+</div>
+<ul>
+  <li><strong>Größer:</strong> noch eine Linie nach unten in der Lücke. <strong>Kleiner:</strong> eine Linie nach oben in der Lücke; kleiner als deine Schrift darin wird sie nie.</li>
+  <li><strong>Leere Lücke schließen:</strong> auf <span class="ui">×</span> tippen.</li>
+  <li><strong>Ohne Linie:</strong> Handschrift mit dem Lasso einkreisen, dann im Menü <span class="ui">+ Space</span> (Platz darunter) oder <span class="ui">Typeset</span>.</li>
+  <li>Am Ende jedes Dokuments ist immer etwas Platz frei. Dort kannst du gleich weiterschreiben.</li>
+</ul>
+
+<div class="keep">
+<h2>Claude bearbeiten lassen und fragen</h2>
+<p>Kreis mit dem Lasso Handschrift ein, dann erscheint daneben ein Menü. Die Einträge mit Plus arbeiten gründlicher und brauchen länger.</p>
+<table>
+  <thead><tr><th>Im Menü</th><th>Was passiert</th></tr></thead>
+  <tbody>
+    <tr><td><span class="ui">Typeset</span></td><td>Die eingekreiste Handschrift wird an dieser Stelle zu LaTeX-Text.</td></tr>
+    <tr><td><span class="ui">+ Space</span></td><td>Unter der eingekreisten Handschrift entsteht Platz.</td></tr>
+    <tr><td><span class="ui">Edit</span>, <span class="ui">Edit+</span></td><td>Claude ändert die .tex-Datei nach deiner handschriftlichen Anweisung.</td></tr>
+    <tr><td><span class="ui">Ask</span>, <span class="ui">Ask+</span></td><td>Claude beantwortet deine Frage. Die Antwort erscheint als Sprechblase, Antippen öffnet sie.</td></tr>
+    <tr><td><span class="ui">Cut</span>, <span class="ui">Copy</span>, <span class="ui">Delete</span></td><td>Handschrift ausschneiden, kopieren oder löschen.</td></tr>
+  </tbody>
+</table>
+<p>Für <span class="ui">Edit</span> schreibst du die Anweisung neben die Stelle, etwa „diesen Absatz kürzen“, und kreist beides ein. Anweisungen und Fragen darfst du auf Deutsch schreiben. In die .tex-Datei schreibt Claude in der Sprache deines Dokuments.</p>
+</div>
+
+<h2>Ordner teilen und deine Dateien in iCloud</h2>
+<p>Ein geteilter Ordner erscheint auf beiden iPads, mit allen Dokumenten und der Handschrift darin, und ihr schreibt beide hinein.</p>
+<ul>
+  <li><strong>Teilen:</strong> lange auf den Ordner drücken, <span class="ui">Share with …</span>, dann den Schalter bei <strong>Mathias</strong> einschalten. Ausschalten beendet das Teilen.</li>
+  <li><strong>Geteilt mit dir:</strong> Ordner, die Mathias mit dir teilt, tragen ein Zwei-Personen-Zeichen und <span class="ui">From Mathias</span>. Mit <span class="ui">Remove from My Library</span> nimmst du so einen Ordner wieder aus deiner Übersicht; bei Mathias bleibt er.</li>
+  <li>Teilen, umbenennen und auflösen kann nur, wem der Ordner gehört.</li>
+</ul>
+<p>Alle deine LaTeX-Dateien liegen außerdem im iCloud-Ordner <strong>Walter</strong>, den Mathias mit dir teilt. Du findest ihn in der Dateien-App unter iCloud Drive, am Mac im Finder. So kommst du an deine Dateien, auch ohne Notizbuch.</p>
+
+<div class="keep">
+<h2>Verschlüsselung (zur Info)</h2>
+<p>Deine Dateien verschlüsselt in Mathias' iCloud abzulegen, ginge. Das schützt aber nur gegen Dritte, nicht gegen Mathias' Mac.</p>
+<ul>
+  <li><strong>Wogegen es schützt:</strong> gegen Fremde, die an Mathias' iCloud oder an den Notizbuch-Server kämen.</li>
+  <li><strong>Wogegen nicht:</strong> Zum Setzen und für Claude muss Mathias' Mac deine Dateien entschlüsseln. Wer den Mac verwaltet, also Mathias, kommt damit auch an den Schlüssel.</li>
+  <li><strong>Echte Privatsphäre</strong> gibt es nur mit einem eigenen Rechner, der deine Dokumente setzt, und einem eigenen Claude-Konto, dazu einem eigenen Notizbuch-Server. Dann liegt nichts mehr bei Mathias.</li>
+</ul>
+<p>Das lässt sich später nachrüsten. Deine Dokumente und deine Handschrift ziehen dann mit um, du fängst nicht neu an.</p>
+</div>
+
+<div class="keep">
+<h2>Wenn etwas nicht klappt</h2>
+<p>Die meisten Meldungen sagen schon, was zu tun ist; hier stehen sie mit dem nächsten Schritt.</p>
+<table>
+  <thead><tr><th>Was du siehst</th><th>Was du tust</th></tr></thead>
+  <tbody>
+    <tr><td><span class="ui">Making space …</span> oder <span class="ui">Typesetting …</span> bleibt lange stehen</td><td>Mathias' Mac ist wohl aus oder schläft. Der Auftrag wartet und läuft, sobald der Mac wieder an ist.</td></tr>
+    <tr><td>The document changed in the meantime. Please draw the line again.</td><td>Die Linie noch einmal ziehen.</td></tr>
+    <tr><td>There is writing in this space. Erase it first, or use Typeset.</td><td>Erst radieren oder <span class="ui">Typeset</span> antippen.</td></tr>
+    <tr><td>The space can't get smaller than the writing in it</td><td>Kleiner geht es nur, wenn du vorher etwas radierst.</td></tr>
+    <tr><td>LaTeX error: the space appears once the document typesets again.</td><td>Die .tex-Datei hat einen Fehler. <span class="ui">Edit</span> kann ihn beheben, sonst Mathias fragen.</td></tr>
+    <tr><td>Etwas anderes</td><td>Mathias schreiben, am besten mit einem Bildschirmfoto.</td></tr>
+  </tbody>
+</table>
+</div>
+
+</body>
+</html>
