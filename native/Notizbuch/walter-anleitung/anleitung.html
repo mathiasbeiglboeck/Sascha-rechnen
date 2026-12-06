@@ -40,8 +40,10 @@
   <li><strong>Platz schaffen:</strong> zwischen zwei Zeilen eine Lücke öffnen und hineinschreiben.</li>
   <li><strong>Typeset:</strong> deine Handschrift wird an dieser Stelle zu LaTeX-Text.</li>
   <li><strong>Edit:</strong> Claude ändert den Text nach deiner handschriftlichen Anweisung.</li>
+  <li><strong>Annotate:</strong> Claude schreibt Anmerkungen in Handschrift auf die Seite, im Paper an den Rand.</li>
   <li><strong>Ask:</strong> Claude beantwortet eine Frage, die du an den Rand schreibst.</li>
   <li><strong>Teilen:</strong> einen Ordner mit Mathias teilen, dann schreibt ihr beide darin.</li>
+  <li><strong>Live zeigen:</strong> ein Dokument per Link teilen. Wer den Link hat, sieht im Browser live mit und kann mitschreiben.</li>
 </ul>
 <p>Die Menüs der App sind auf Englisch. In dieser Anleitung stehen die Knöpfe deshalb so, wie du sie auf dem iPad siehst.</p>
 
@@ -63,7 +65,7 @@
 <ol>
   <li>Lade aus dem App Store die App <span class="ui">TestFlight</span> (von Apple).</li>
   <li>Öffne auf dem iPad Mathias' Einladung (E-Mail von Apple oder Link) und tippe <span class="ui">Accept</span> bzw. <span class="ui">Install</span>. Die App heißt <strong>Notizbuch</strong>.</li>
-  <li>Tippe auf dem iPad den Einrichtungslink an, den Mathias dir schickt, etwa in seiner E-Mail in der Mail-App. Das Notizbuch fragt <span class="ui">Sync with This Server?</span>, tippe <span class="ui">Apply</span>.</li>
+  <li>Tippe auf dem iPad den Einrichtungslink an, den Mathias dir schickt, etwa in seiner E-Mail in der Mail-App. Das Notizbuch fragt <span class="ui">Sync with This Server?</span>, tippe <span class="ui">Apply</span>. Lässt sich der Link nicht antippen: ihn kopieren, im Notizbuch links oben auf das Zahnrad tippen, unter <span class="ui">Setup Link</span> auf <span class="ui">Paste</span> und dann auf <span class="ui">Apply</span>.</li>
   <li>Die Einstellungen gehen auf. Unter <span class="ui">Account</span> steht dein Name; dann kannst du sie schließen.</li>
 </ol>
 <p>Der Einrichtungslink enthält deinen persönlichen Schlüssel: Gib ihn nicht weiter. Neue Versionen kommen über TestFlight. Eine TestFlight-Version läuft nach 90 Tagen ab, Mathias schickt vorher eine neue.</p>
@@ -72,7 +74,7 @@
 <h2>Ordner und Dokumente</h2>
 <p>Jeder Ordner im Notizbuch ist ein Projekt auf Mathias' Mac, mit einem eigenen Claude, der alle Dateien dieses Ordners kennt.</p>
 <ul>
-  <li><span class="ui">New Folder</span> (oben rechts in der Übersicht) legt einen Ordner an. Der Mac legt ihn in deinem iCloud-Ordner an.</li>
+  <li><span class="ui">New Folder</span> (oben rechts in der Übersicht) legt einen Ordner an. Der Mac legt ihn in deinem iCloud-Ordner an. Das geht erst, wenn das Notizbuch eingerichtet ist.</li>
   <li><span class="ui">New LaTeX Document</span> (oben rechts in einem Ordner) legt eine neue .tex-Datei an, mit dir als Autor (Walter Schachermayer), auch in einem Ordner, den Mathias mit dir teilt. Nach ein paar Sekunden hat der Mac sie gesetzt, und sie erscheint als Dokument.</li>
   <li>Du kannst .tex-Dateien auch direkt in den Ordner in iCloud legen (Dateien-App, iCloud Drive, Walter, dein Ordner). Sie erscheinen von selbst im Notizbuch.</li>
   <li>Ändert sich eine .tex-Datei, setzt der Mac sie neu. Deine Handschrift wandert mit ihrer Zeile mit.</li>
@@ -107,6 +109,7 @@
     <tr><td><span class="ui">Typeset</span></td><td>Die eingekreiste Handschrift wird an dieser Stelle zu LaTeX-Text.</td></tr>
     <tr><td><span class="ui">+ Space</span></td><td>Unter der eingekreisten Handschrift entsteht Platz.</td></tr>
     <tr><td><span class="ui">Edit</span>, <span class="ui">Edit+</span></td><td>Claude ändert die .tex-Datei nach deiner handschriftlichen Anweisung.</td></tr>
+    <tr><td><span class="ui">Annotate</span>, <span class="ui">Annotate+</span></td><td>Claude schreibt Anmerkungen zur eingekreisten Stelle in Handschrift auf die Seite, im Paper an den Rand. Die .tex-Datei bleibt, wie sie ist. Die Anmerkungen kannst du radieren oder mit dem Lasso verschieben.</td></tr>
     <tr><td><span class="ui">Ask</span>, <span class="ui">Ask+</span></td><td>Claude beantwortet deine Frage. Die Antwort erscheint als Sprechblase, Antippen öffnet sie.</td></tr>
     <tr><td><span class="ui">Cut</span>, <span class="ui">Copy</span>, <span class="ui">Delete</span></td><td>Handschrift ausschneiden, kopieren oder löschen.</td></tr>
   </tbody>
@@ -122,6 +125,17 @@
   <li>Teilen, umbenennen und auflösen kann nur, wem der Ordner gehört.</li>
 </ul>
 <p>Alle deine LaTeX-Dateien liegen außerdem im iCloud-Ordner <strong>Walter</strong>, den Mathias mit dir teilt. Du findest ihn in der Dateien-App unter iCloud Drive, am Mac im Finder. So kommst du an deine Dateien, auch ohne Notizbuch.</p>
+
+<div class="keep">
+<h2>Live zeigen</h2>
+<p>Ein Dokument kannst du per Link live zeigen. Wer den Link hat, sieht im Browser, was du schreibst, und kann selbst mitschreiben, auch ohne Notizbuch.</p>
+<ol>
+  <li>Tippe im Dokument in der Werkzeugleiste auf das Teilen-Symbol (Quadrat mit Pfeil), dann auf <span class="ui">Share Live (Link)</span>.</li>
+  <li>Der Link ist kopiert, und das Teilen-Fenster geht auf. Schick ihn per Mail oder Nachricht.</li>
+  <li><span class="ui">Stop Live Sharing</span> im selben Menü beendet das Teilen. Danach gilt der Link nicht mehr.</li>
+</ol>
+<p>Schick den Link nur an Leute, die das Dokument sehen dürfen. Im selben Menü exportierst du auch: <span class="ui">This Page as PDF</span>, <span class="ui">This Page as Image</span> und <span class="ui">Everything as PDF</span>.</p>
+</div>
 
 <div class="keep">
 <h2>Verschlüsselung (zur Info)</h2>
@@ -145,7 +159,7 @@
     <tr><td>There is writing in this space. Erase it first, or use Typeset.</td><td>Erst radieren oder <span class="ui">Typeset</span> antippen.</td></tr>
     <tr><td>The space can't get smaller than the writing in it</td><td>Kleiner geht es nur, wenn du vorher etwas radierst.</td></tr>
     <tr><td>LaTeX error: the space appears once the document typesets again.</td><td>Die .tex-Datei hat einen Fehler. <span class="ui">Edit</span> kann ihn beheben, sonst Mathias fragen.</td></tr>
-    <tr><td>Der Einrichtungslink lässt sich nicht antippen</td><td>Den Link kopieren, in Safari in die Adresszeile einfügen und bei der Rückfrage auf <span class="ui">Öffnen</span> tippen. Die Notizbuch-App muss dafür schon installiert sein.</td></tr>
+    <tr><td>Der Einrichtungslink lässt sich nicht antippen</td><td>Den Link kopieren, im Notizbuch links oben auf das Zahnrad tippen, unter <span class="ui">Setup Link</span> auf <span class="ui">Paste</span> und dann auf <span class="ui">Apply</span>. Oder den Link in Safari in die Adresszeile einfügen und bei der Rückfrage auf <span class="ui">Öffnen</span> tippen.</td></tr>
     <tr><td>Etwas anderes</td><td>Mathias schreiben, am besten mit einem Bildschirmfoto.</td></tr>
   </tbody>
 </table>
