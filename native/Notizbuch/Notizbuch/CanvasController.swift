@@ -3474,6 +3474,7 @@ extension CanvasController {
     /// - `debug/gapline?y0=&y1=[&x=]`: wie eine gerade Linie des Lassos von y0 nach y1 (Seitenpunkte, alle Seiten
     ///   untereinander), nachdem PencilKit fertig ist
     /// - `debug/gaptap?id=&kind=close|typeset`: wie Antippen eines Knopfs an einer Lücke
+    /// - `debug/gapink?id=&lines=N`: Probeschrift in eine Lücke (eigene Striche)
     func debugCommand(_ url: URL) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
@@ -3707,7 +3708,8 @@ extension CanvasController {
             }
             let buttons = shown.isEmpty ? "" : "; Knöpfe " + gapMarksNow().compactMap { m -> String? in
                 guard let v = gapOverlay.view(for: m.id, .typeset) ?? gapOverlay.view(for: m.id, .close) else { return nil }
-                let f = canvas.convert(v.frame, to: view)
+                // Im Fenster (Punkte), zum Antippen im Simulator
+                let f = canvas.convert(v.frame, to: nil)
                 return "\(m.id.prefix(8)) bei \(Int(f.midX)),\(Int(f.midY))"
             }.joined(separator: ", ")
             return NSLog("Lücken-Debug: %@", "LaTeX \(isLaTeXDocument), PDF hier \(local); \(st); eigene: [\(mine)]; zu sehen: "
@@ -3724,6 +3726,32 @@ extension CanvasController {
         case "/gaptap":
             guard let id = value("id") else { return NSLog("Lücken-Debug: gaptap braucht id") }
             return gapButtonTapped(id, value("kind") == "typeset" ? .typeset : .close)
+        case "/gapink":
+            // Probeschrift in eine Lücke, als eigene Striche (wie mit dem Pencil geschrieben, sie gehen also auch zum
+            // Server): id= (sonst die erste zu sehende Lücke), &lines=N Wellenlinien (Vorgabe 2, höchstens 6)
+            let wanted = value("id")
+            guard k > 0, let hit = shownGaps().first(where: { wanted == nil || $0.gap.id == wanted }) else {
+                return NSLog("Lücken-Debug: gapink: keine Lücke zu sehen")
+            }
+            let r = hit.rect
+            let lines = max(1, min(value("lines").flatMap { Int($0) } ?? 2, 6))
+            let toCanvas = CGAffineTransform(scaleX: k, y: k)
+            var strokes: [PKStroke] = []
+            for line in 0..<lines {
+                let y0 = r.minY + 28 + CGFloat(line) * 34
+                guard y0 < r.maxY - 10 else { break }
+                let points = (0...50).map { i -> PKStrokePoint in
+                    let x = CGFloat(i) * 4
+                    let p = CGPoint(x: r.minX + 90 + x, y: y0 + 8 * sin(x / 10)).applying(toCanvas)
+                    return PKStrokePoint(location: p, timeOffset: Double(i) * 0.01, size: CGSize(width: 3 * k, height: 3 * k),
+                                         opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+                }
+                strokes.append(PKStroke(ink: PKInk(.pen, color: .black),
+                                        path: PKStrokePath(controlPoints: points, creationDate: Date())))
+            }
+            canvas.drawing.strokes.append(contentsOf: strokes)
+            return NSLog("Lücken-Debug: gapink: %ld Striche in %@ (y %.0f, h %.0f)", strokes.count, hit.gap.id,
+                         Double(r.minY), Double(r.height))
         case "/menu":
             // Die Claude-Einträge im Menü einer Auswahl (Edit, Suggestion nur in LaTeX-Dokumenten)
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "

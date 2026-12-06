@@ -6,6 +6,14 @@ import Foundation
 /// + Space, Edit, Edit+, Ask, Ask+ (keine Suggestions, kein Annotate) und von PencilKit Cut, Copy, Delete
 enum Edition {
     static let isWalter: Bool = {
+        #if DEBUG
+        // Nur für Tests im Simulator: Mathias' Debug-App als Walters Ausgabe starten, ohne zweite App mit demselben
+        // Link-Schema (notizbuch://debug/… ginge sonst an eine der beiden):
+        // xcrun simctl launch <UDID> de.beiglboeck.notizbuch -BNEditionOverride walter (gilt nur für diesen Start)
+        if let override = UserDefaults.standard.string(forKey: "BNEditionOverride") {
+            return override.lowercased() == "walter"
+        }
+        #endif
         let value = (Bundle.main.object(forInfoDictionaryKey: "BNEdition") as? String) ?? ""
         return value.lowercased() == "walter"
     }()
