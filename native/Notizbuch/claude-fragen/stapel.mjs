@@ -540,8 +540,13 @@ const num = (v, fallback = 0) => (typeof v === "number" && Number.isFinite(v) ? 
 ///   crops: je A4-Seite {top, bottom} in bp ab der Oberkante der Seite (fehlt: ganze Seite), oder eine Funktion, die
 ///          sie aus den Höhen der Seiten (bp) berechnet
 ///   stand: Text der grauen Zeile oben rechts (oder null), maxHeight (14 400), marks (Linien „p. n“, an)
+///   gaps: Lücken (Mathias' Wunsch 6.12.): [{id, a4 (Index der A4-Seite), at (bp ab Oberkante der A4-Seite), h (bp)}]. Der
+///          Streifen der Seite wird bei `at` geteilt und dort h leerer Raum eingefügt (gedrehte Seiten: am Ende der Seite)
+///   endSpace: leerer Raum (bp) nach dem letzten Streifen, zum Weiterschreiben am Ende des Dokuments
 /// Ergebnis: {pdf (Buffer), pages: [{width, height}] je hoher Seite, place: je A4-Seite {tall (ab 1), y (bp ab Oberkante
-/// der hohen Seite, wo der Streifen beginnt), top, bottom (der Streifen auf der A4-Seite)}, a4: Zahl der A4-Seiten}
+/// der hohen Seite, wo der Streifen beginnt), top, bottom (der Streifen auf der A4-Seite)}, segments: die Stücke der
+/// Streifen [{i (A4-Seite), tall, y, top, bottom}], gaps: [{id, tall, y, h}] wo die Lücken liegen, end: {tall, y, h} der
+/// Raum am Ende (oder null), a4: Zahl der A4-Seiten}
 export function stack(a4bytes, opts = {}) {
   const r = new PDFReader(a4bytes);
   const pages = r.pages();
@@ -570,21 +575,64 @@ export function stack(a4bytes, opts = {}) {
   });
   const width = Math.max(...info.map((p) => p.dw));
 
+  // Stücke der Streifen: je A4-Seite eines, an Lücken geteilt (nach jedem Stück die Lücken an seinem unteren Ende)
+  const gapList = (Array.isArray(opts.gaps) ? opts.gaps : [])
+    .filter((g) => g && info[g.a4] && num(g.h) > 0)
+    .map((g) => ({ id: String(g.id), a4: g.a4, at: num(g.at), h: Math.min(num(g.h), maxHeight / 2) }));
+  const segs = [];
+  info.forEach((p, i) => {
+    const here = gapList.filter((g) => g.a4 === i)
+      .map((g) => ({ ...g, at: p.rot === 0 ? Math.max(p.top, Math.min(g.at, p.bottom)) : p.bottom }))
+      .sort((a, b) => a.at - b.at);
+    let seg = { i, top: p.top, bottom: p.bottom, gaps: [] };
+    for (const g of here) {
+      if (g.at > seg.top + 0.01) {
+        // Schnitt: das Stück bis hierher, die Lücke danach
+        seg.bottom = g.at;
+        seg.gaps.push(g);
+        segs.push(seg);
+        seg = { i, top: g.at, bottom: p.bottom, gaps: [] };
+      } else if (segs.length) {
+        // Gleiche Stelle wie die Lücke davor (oder ganz oben auf der Seite): nach dem Stück davor
+        segs[segs.length - 1].gaps.push(g);
+      } else {
+        (seg.lead = seg.lead || []).push(g);
+      }
+    }
+    // Ein leeres Reststück (Schnitt ganz unten) nur, wenn die Seite sonst keines hätte
+    if (seg.bottom - seg.top > 0.01 || seg.lead || !segs.some((x) => x.i === i)) segs.push(seg);
+  });
+
   // Verteilen auf hohe Seiten
   const talls = [];
   let cur = { items: [], y: topFirst };
   const place = [];
-  info.forEach((p, i) => {
-    const h = p.bottom - p.top;
-    if (cur.items.length && cur.y + h + bottomBand > maxHeight) {
-      cur.height = cur.y + bottomBand;
-      talls.push(cur);
-      cur = { items: [], y: topNext };
-    }
-    cur.items.push({ i, y: cur.y });
-    place[i] = { tall: talls.length + 1, y: cur.y, top: p.top, bottom: p.bottom };
+  const gapsOut = [];
+  const newTall = () => {
+    cur.height = cur.y + bottomBand;
+    talls.push(cur);
+    cur = { items: [], y: topNext };
+  };
+  for (const s of segs) {
+    const h = s.bottom - s.top;
+    const lead = (s.lead || []).reduce((a, g) => a + g.h, 0);
+    const after = s.gaps.reduce((a, g) => a + g.h, 0);
+    if (cur.items.length && cur.y + lead + h + after + bottomBand > maxHeight) newTall();
+    for (const g of s.lead || []) { gapsOut.push({ id: g.id, tall: talls.length + 1, y: cur.y, h: g.h }); cur.y += g.h; }
+    s.tall = talls.length + 1;
+    s.y = cur.y;
+    cur.items.push({ i: s.i, y: cur.y, seg: s });
+    if (!place[s.i]) place[s.i] = { tall: s.tall, y: cur.y, top: s.top, bottom: info[s.i].bottom };
     cur.y += h;
-  });
+    for (const g of s.gaps) { gapsOut.push({ id: g.id, tall: s.tall, y: cur.y, h: g.h }); cur.y += g.h; }
+  }
+  let end = null;
+  const endSpace = Math.max(0, Math.min(num(opts.endSpace), maxHeight / 4));
+  if (endSpace > 0) {
+    if (cur.y + endSpace + bottomBand > maxHeight) newTall();
+    end = { tall: talls.length + 1, y: cur.y, h: endSpace };
+    cur.y += endSpace;
+  }
   cur.height = cur.y + bottomBand;
   talls.push(cur);
   talls.forEach((t) => { t.height = Math.min(Math.max(t.height, 50), maxHeight); });
@@ -596,9 +644,12 @@ export function stack(a4bytes, opts = {}) {
   const pageNum = new Map(); // alte Seitennummer → A4-Index
   info.forEach((p, i) => { if (p.pg.ref) pageNum.set(p.pg.ref.num, i); });
 
-  /// Ein Punkt der A4-Seite i (PDF-Koordinaten) auf seiner hohen Seite: [x, y]
-  const matrixFor = (i) => {
-    const p = info[i], pl = place[i], th = talls[pl.tall - 1].height;
+  /// Ein Punkt der A4-Seite (PDF-Koordinaten) auf seiner hohen Seite, für ein Stück ihres Streifens (oder die Seite i:
+  /// ihr erstes Stück)
+  const firstSeg = (i) => segs.find((s) => s.i === i);
+  const matrixFor = (sg) => {
+    const pl = typeof sg === "number" ? firstSeg(sg) : sg;
+    const p = info[pl.i], th = talls[pl.tall - 1].height;
     // Seite → angezeigte Seite (Ursprung unten links, Breite dw, Höhe dh)
     const pw = p.x1 - p.x0, ph = p.y1 - p.y0;
     let m;
@@ -650,10 +701,17 @@ export function stack(a4bytes, opts = {}) {
   const boldRef = font("Helvetica-Bold"), regularRef = font("Helvetica");
 
   // Ziele umrechnen: [Seite /XYZ links oben Zoom] usw. → hohe Seite
+  /// Das Stück der Seite i, in dem y (PDF-Koordinaten der A4-Seite) liegt (darüber: das erste, darunter: das letzte)
+  const segAt = (i, y) => {
+    const p = info[i], list = segs.filter((s) => s.i === i);
+    if (p.rot !== 0 || list.length === 1) return list[0];
+    const fromTop = p.y1 - y;
+    return list.find((s) => fromTop < s.bottom) || list[list.length - 1];
+  };
   const yOn = (i, y) => {
-    const m = matrixFor(i), p = info[i], pl = place[i], th = talls[pl.tall - 1].height;
+    const pl = segAt(i, y), m = matrixFor(pl), p = info[i], th = talls[pl.tall - 1].height;
     const out = apply(m, p.x0, y)[1];
-    const hi = th - pl.y, lo = th - pl.y - (p.bottom - p.top);
+    const hi = th - pl.y, lo = th - pl.y - (pl.bottom - pl.top);
     return p.rot === 0 ? Math.min(hi, Math.max(lo, out)) : out;
   };
   const remapDest = (dest) => {
@@ -663,10 +721,13 @@ export function stack(a4bytes, opts = {}) {
     const pref = d[0];
     const i = pref instanceof Ref ? pageNum.get(pref.num) : typeof pref === "number" ? pref : undefined;
     if (i === undefined || !info[i]) return null;
-    const tall = tallRefs[place[i].tall - 1];
-    const kind = r.resolve(d[1])?.name || "Fit";
     const n = (k) => r.resolve(d[k]);
-    const topOfStrip = talls[place[i].tall - 1].height - place[i].y;
+    const kind = r.resolve(d[1])?.name || "Fit";
+    // Das Stück, in dem das Ziel liegt (XYZ, FitH: ihre Oberkante; sonst der Anfang der Seite)
+    const at = kind === "XYZ" && typeof n(3) === "number" ? segAt(i, n(3))
+      : (kind === "FitH" || kind === "FitBH") && typeof n(2) === "number" ? segAt(i, n(2)) : firstSeg(i);
+    const tall = tallRefs[at.tall - 1];
+    const topOfStrip = talls[at.tall - 1].height - at.y;
     if (kind === "XYZ") {
       const top = n(3);
       return [tall, new Name("XYZ"), typeof n(2) === "number" ? n(2) : null,
@@ -690,15 +751,17 @@ export function stack(a4bytes, opts = {}) {
     if (p.rot !== 0) return;
     const list = r.resolve(p.pg.dict.get("Annots"));
     if (!Array.isArray(list)) return;
-    const m = matrixFor(i);
-    const pl = place[i], th = talls[pl.tall - 1].height;
-    const hi = th - pl.y, lo = th - pl.y - (p.bottom - p.top);
     for (const a0 of list) {
       const a = r.resolve(a0);
       if (!(a instanceof Dict) || r.resolve(a.get("Subtype"))?.name !== "Link") continue;
       const rect = r.resolve(a.get("Rect"));
       if (!Array.isArray(rect) || rect.length < 4) continue;
       const rr = rect.map((x) => num(r.resolve(x)));
+      // Das Stück, in dem die Oberkante des Links liegt
+      const pl = segAt(i, Math.max(rr[1], rr[3]));
+      const m = matrixFor(pl);
+      const th = talls[pl.tall - 1].height;
+      const hi = th - pl.y, lo = th - pl.y - (pl.bottom - pl.top);
       const [ax, ay] = apply(m, rr[0], rr[1]), [bx, by] = apply(m, rr[2], rr[3]);
       let ylo = Math.min(ay, by), yhi = Math.max(ay, by);
       if (yhi <= lo || ylo >= hi) continue; // im weggeschnittenen Rand
@@ -742,13 +805,19 @@ export function stack(a4bytes, opts = {}) {
     const lines = [];
     const xobj = new Dict();
     for (const it of t.items) {
-      const m = matrixFor(it.i).map(fmtNum).join(" ");
+      const sg = it.seg, p = info[it.i];
+      if (sg.bottom - sg.top <= 0.01) continue;
+      const m = matrixFor(sg).map(fmtNum).join(" ");
       xobj.set(`Fp${it.i}`, formRefs[it.i]);
-      lines.push(`q ${m} cm /Fp${it.i} Do Q`);
+      // Ein Stück eines geteilten Streifens: nur dieser Teil der Seite (Rechteck in Seitenkoordinaten)
+      const whole = sg.top <= p.top + 0.01 && sg.bottom >= p.bottom - 0.01;
+      const clip = whole || p.rot !== 0 ? "" : `${fmtNum(p.x0)} ${fmtNum(p.y1 - sg.bottom)} ${fmtNum(p.x1 - p.x0)} ${fmtNum(sg.bottom - sg.top)} re W n `;
+      lines.push(`q ${m} cm ${clip}/Fp${it.i} Do Q`);
     }
     if (marks) {
       for (const it of t.items) {
-        if (it.i === 0) continue;
+        // Linie „p. n“ am Anfang jeder A4-Seite (an ihrem ersten Stück)
+        if (it.i === 0 || it.seg !== firstSeg(it.i)) continue;
         const y = t.height - it.y;
         const label = winAnsi(`p. ${it.i + 1}`).toString("hex");
         for (const x of [10, width - 50]) {
@@ -814,6 +883,9 @@ export function stack(a4bytes, opts = {}) {
     pdf: w.toBuffer(catalogRef),
     pages: talls.map((t) => ({ width, height: t.height })),
     place,
+    segments: segs.map((s) => ({ i: s.i, tall: s.tall, y: s.y, top: s.top, bottom: s.bottom })),
+    gaps: gapsOut,
+    end,
     a4: info.length,
   };
 }
@@ -867,15 +939,21 @@ export function cropsFrom(geo, rows, heights) {
   });
 }
 
-/// SyncTeX-Zeilen des A4-Laufs auf die hohen Seiten umrechnen (Zeilen im weggeschnittenen Rand fallen weg)
-export function stackRows(sync, place) {
+/// SyncTeX-Zeilen des A4-Laufs auf die hohen Seiten umrechnen (Zeilen im weggeschnittenen Rand fallen weg). Mit
+/// segments (stack, Lücken): je Zeile das Stück ihres Streifens, in dem ihre Grundlinie liegt
+export function stackRows(sync, place, segments = null) {
   const rows = [];
   for (const r of sync.rows) {
     const pl = place[r.page - 1];
     if (!pl) continue;
     if (r.v < pl.top - 2 || r.v > pl.bottom + 2) continue;
-    const d = pl.y - pl.top;
-    rows.push({ ...r, page: pl.tall, v: r.v + d, top: r.top + d, bottom: r.bottom + d, a4: r.page });
+    let sg = pl;
+    if (segments) {
+      const list = segments.filter((s) => s.i === r.page - 1);
+      sg = list.find((s) => r.v < s.bottom) || list[list.length - 1] || pl;
+    }
+    const d = sg.y - sg.top;
+    rows.push({ ...r, page: sg.tall, v: r.v + d, top: r.top + d, bottom: r.bottom + d, a4: r.page });
   }
   rows.sort((a, b) => a.page - b.page || a.v - b.v);
   return { inputs: sync.inputs, rows };

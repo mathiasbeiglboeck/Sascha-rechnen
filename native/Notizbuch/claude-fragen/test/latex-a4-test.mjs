@@ -57,10 +57,19 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
 
   // Server im Speicher
   const lib = new Map(), pdfs = new Map(), strokes = new Map(), asks = new Map();
+  // Lücken: offene Aufträge (wie /api/luecken/offen) und was der Helfer meldet (PUT /api/luecken/<doc>)
+  const gapOps = [], gapReports = [];
   let seq = 0;
   const api = async (method, p, { json } = {}) => {
     let m;
     if (method === "GET" && p === "/api/library") return { data: { docs: [...lib.values()] } };
+    if (method === "GET" && p === "/api/luecken/offen") return { data: { ops: gapOps.filter((o) => !o.fertig) } };
+    if (method === "PUT" && (m = /^\/api\/luecken\/(.+)$/.exec(p))) {
+      gapReports.push({ doc: m[1], ...json });
+      for (const id of json.erledigt || []) { const o = gapOps.find((x) => x.id === id); if (o) o.fertig = "erledigt"; }
+      for (const f of json.fehler || []) { const o = gapOps.find((x) => x.id === f.id); if (o) Object.assign(o, { fertig: "fehler", note: f.note }); }
+      return { data: {} };
+    }
     if (method === "GET" && (m = /^\/api\/doc\/([^/]+)\/asks$/.exec(p))) {
       return { data: { v: 1, asks: [...asks.values()].filter((a) => a.doc === m[1]) } };
     }
@@ -177,6 +186,76 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   const spot = H.sourceSpot(project, "paper.tex", { page: 0, x: 690, y: after.y - L.PAGE_GAP - 6, w: 40, h: 10 });
   const zline = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n").findIndex((l) => l.startsWith("ZIELZEILE")) + 1;
   ok(spot && spot.file === "paper.tex" && spot.from <= zline && spot.to >= zline, "Stelle → Quellzeile", JSON.stringify(spot) + " " + zline);
+
+  // ---------- Lücken (6.12.) ----------
+  {
+    const zf = () => JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "zustand.json"), "utf8"));
+    const frame0 = () => L.pageFrames(zf().pages)[0];
+    const lastPub = () => gapReports.filter((g) => Array.isArray(g.gaps)).pop();
+    const ys2 = () => [...strokes.entries()].filter(([, v]) => v.doc === r.doc).map(([id, v]) => ({ id, y: JSON.parse(v.data).p[0][1] }));
+    // Raum am Ende: unter der letzten Zeile mindestens END_SPACE (in Punkten der App)
+    {
+      const sync = S.syncFromJSON(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "stand", "sync.json"), "utf8"));
+      const zz = zf(), lastRow = sync.rows[sync.rows.length - 1], pg = zz.pages[lastRow.page - 1];
+      ok(pg.height - lastRow.bottom >= L.END_SPACE, "Raum am Ende", `${pg.height} - ${lastRow.bottom}`);
+    }
+    // Ein Strich zwei Absätze unter der Zielzeile: rückt mit der Lücke
+    const target = rowY("ZIELZEILE");
+    const below = rowY(par(11).slice(0, 30));
+    put(wire(700, below.y - 3));
+    const yBelow = below.y - 3;
+    // Linie nach unten knapp unter der ersten Zeile der Zielzeile, 150 lang
+    const z0 = zf();
+    gapOps.push({ id: "op1", doc: r.doc, op: "open", page: 0, y: target.y - frame0().top + 4, h: 150, pv: z0.version });
+    clock += 60000;
+    await H.lueckenTick();
+    const pub1 = lastPub();
+    const g1 = pub1?.gaps?.find((g) => g.id === "op1");
+    ok(gapOps[0].fertig === "erledigt" && g1 && Math.abs(g1.h - 150) < 0.6, "Lücke geöffnet und gemeldet", JSON.stringify({ op: gapOps[0], pub1 }) + logs.slice(-4).join("\n"));
+    ok(g1 && g1.y > target.y - frame0().top && g1.y < target.y - frame0().top + 30, "Lücke direkt unter der Zeile", JSON.stringify({ g1, t: target.y - frame0().top }));
+    ok(ys2().some((s) => Math.abs(s.y - (yBelow + 150)) < 0.8), "Strich darunter um die Lücke gerückt", JSON.stringify({ yBelow, ys: ys2() }));
+    ok(Math.abs(rowY(par(11).slice(0, 30)).y - (below.y + 150)) < 0.8, "Zeilen darunter um die Lücke gerückt");
+    ok(JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "luecken.json"), "utf8")).gaps[0]?.line === zline, "Lücke hängt an der Zielzeile");
+    // Verkleinern auf 80
+    gapOps.push({ id: "op2", doc: r.doc, op: "resize", gap: "op1", h: 80 });
+    clock += 60000;
+    await H.lueckenTick();
+    const g2 = lastPub()?.gaps?.find((g) => g.id === "op1");
+    ok(gapOps[1].fertig === "erledigt" && g2 && Math.abs(g2.h - 80) < 0.6, "Lücke verkleinert", JSON.stringify(g2));
+    ok(ys2().some((s) => Math.abs(s.y - (yBelow + 80)) < 0.8), "Strich rückt hinauf", JSON.stringify(ys2()));
+    // Tinte in der Lücke: schließen geht nicht, verkleinern nur bis unter die Tinte
+    const gTop = frame0().top + g2.y;
+    const inkId = put(wire(200, gTop + 40));
+    gapOps.push({ id: "op3", doc: r.doc, op: "close", gap: "op1" });
+    gapOps.push({ id: "op4", doc: r.doc, op: "resize", gap: "op1", h: 10 });
+    clock += 60000;
+    await H.lueckenTick();
+    const g4 = lastPub()?.gaps?.find((g) => g.id === "op1");
+    ok(gapOps[2].fertig === "fehler" && /writing/.test(gapOps[2].note || ""), "mit Tinte: nicht schließen", JSON.stringify(gapOps[2]));
+    ok(gapOps[3].fertig === "erledigt" && g4 && g4.h >= 40 && g4.h < 60, "verkleinern: nie unter die Tinte", JSON.stringify(g4));
+    // Neu setzen nach einer Änderung weiter oben: die Lücke bleibt an ihrer Zeile
+    clock += 60000;
+    const src = fs.readFileSync(path.join(proj, "paper.tex"), "utf8");
+    fs.writeFileSync(path.join(proj, "paper.tex"), src.replace("\\section{Goal}", "OBEN " + par(16, 60) + "\n\n\\section{Goal}"));
+    r = await H.build(project, "paper.tex", "Test");
+    const zl2 = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n").findIndex((l) => l.startsWith("ZIELZEILE")) + 1;
+    const g5 = lastPub()?.gaps?.find((g) => g.id === "op1");
+    const t2 = rowY("ZIELZEILE");
+    ok(r.ok && JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "luecken.json"), "utf8")).gaps[0]?.line === zl2,
+      "Lücke folgt ihrer Zeile in der Quelle", zl2);
+    ok(g5 && g5.y > t2.y - frame0().top && g5.y < t2.y - frame0().top + 30, "… und liegt wieder direkt darunter", JSON.stringify({ g5, t2 }));
+    // Typeset (wie latexClaudeHeld): Lücke weg, Text in die Quelle, Handschrift darin gelöscht
+    const lage = H.luecke(project, "paper.tex", "op1");
+    ok(lage && lage.rect && lage.gap.line === zl2, "Lage der Lücke für Typeset", JSON.stringify(lage));
+    ok(H.lueckeEntfernen(project, "paper.tex", "op1"), "Lücke entfernt");
+    clock += 60000;
+    const src2 = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n");
+    src2.splice(zl2, 0, "", "GESETZT aus der Handschrift.", "");
+    fs.writeFileSync(path.join(proj, "paper.tex"), src2.join("\n"));
+    r = await H.build(project, "paper.tex", "Typeset", { erase: lage.rect });
+    ok(r.ok && r.erased >= 1 && !strokes.has(inkId), "Handschrift der Lücke gelöscht", JSON.stringify(r));
+    ok((lastPub()?.gaps || []).length === 0, "keine Lücke mehr gemeldet", JSON.stringify(lastPub()));
+  }
 
   // Das A4-PDF geht nach iCloud (nur in diese Richtung)
   H.folderSync(project);
