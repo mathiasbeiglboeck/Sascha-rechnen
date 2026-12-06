@@ -49,6 +49,34 @@ const ok = (cond, name, extra = "") => {
     ok(dyOf("225") === -120, "Text danach rückt mit seiner Zeile", JSON.stringify(plan));
     ok(dyOf("45") === 0 && plan.length === 3, "Text davor bleibt", JSON.stringify(plan));
   }
+  // longtable wie in JUX: An der ersten Grundlinie jeder Tabellenzeile liegen vier Zeilen übereinander (erste Spalte,
+  // zweite, dritte, ganze Tabellenzeile). Die erste Spalte gehört zu \end{longtable} (Zeile 99), die gibt es auf der
+  // langen Seite dreimal, auf A4 nur zweimal: Die k-te führte auf eine andere Tabellenzeile. Die übrigen stimmen dagegen
+  {
+    const R = (line, v, top, bottom) => ({ page: 1, tag: 1, line, v, top, bottom, n: 5 });
+    const tableRow = (i, b, end = true) => [...(end ? [R(99, b, b - 10.4, b)] : []), R(10 + i, b, b - 10.4, b),
+      R(20 + i, b, b - 10.4, b + 2.2), R(10 + i, b, b - 10.4, b + 75)];
+    const oldRows = [...tableRow(1, 1000), ...tableRow(2, 1100), ...tableRow(3, 1200)];
+    const newRows = [...tableRow(1, 600), ...tableRow(2, 700, false), ...tableRow(3, 800)];
+    const side = (rows) => ({ sync: { rows, inputs: new Map() }, frames: [{ top: 0, scale: 1 }], files: new Map([[1, "main.tex"]]) });
+    const text = Array.from({ length: 120 }, (_, i) => `Zeile ${i + 1}`).join("\n");
+    const maps = new Map([["main.tex", L.lineMap(text, text)]]);
+    const plan = L.planMoves([[{ id: "z2", box: { x0: 700, y0: 1096, x1: 708, y1: 1100 } }]], side(oldRows), side(newRows), maps);
+    ok(plan.length === 1 && plan[0].dy === -400, "longtable: Strich bleibt bei seiner Tabellenzeile", JSON.stringify(plan));
+  }
+  // Gleichstand zweier Zeilen, die sich überdecken (auf der langen Seite von JUX lagen Fußnoten über dem Absatz): die mit
+  // der Grundlinie näher an der Mitte
+  {
+    const R = (line, v, top, bottom) => ({ page: 1, tag: 1, line, v, top, bottom, n: 30 });
+    const oldRows = [R(115, 926.9, 918.1, 929.4), R(82, 931.2, 922.6, 933.2), R(116, 942.4, 933.5, 944.9)];
+    const newRows = [R(82, 780, 771.4, 782), R(115, 902.1, 893.2, 904.6), R(116, 917.5, 908.7, 920)];
+    const side = (rows) => ({ sync: { rows, inputs: new Map() }, frames: [{ top: 0, scale: 1 }], files: new Map([[1, "main.tex"]]) });
+    const text = Array.from({ length: 120 }, (_, i) => `Zeile ${i + 1}`).join("\n");
+    const maps = new Map([["main.tex", L.lineMap(text, text)]]);
+    const plan = L.planMoves([[{ id: "p", box: { x0: 700, y0: 922.9, x1: 708, y1: 926.9 } }]], side(oldRows), side(newRows), maps);
+    ok(plan.length === 1 && Math.abs(plan[0].dy + 24.8) < 0.01, "überdeckte Zeilen: die mit der nächsten Grundlinie",
+      JSON.stringify(plan));
+  }
   const w = { ink: "pen", c: [0, 0, 0, 1], p: [[1, 2, 0, 3, 3, 1, 1, 0, 0]], pk: "x" };
   const s = L.shifted(w, 0, 10.004);
   ok(s.p[0][1] === 12 && s.dy === 10 && L.strokeID(s) !== L.strokeID(w), "verschieben mit dy und neuer ID");
