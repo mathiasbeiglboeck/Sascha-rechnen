@@ -1,6 +1,7 @@
 // Test für die Ansicht „a4“ (stapel.mjs) und iCloud-Projekte (latex.mjs): A4-PDF ohne Ränder gestapelt, Striche wandern
 // mit, Links bleiben; Ordnerabgleich mit iCloud, Anlegen von Projekten und neuen .tex. Braucht latexmk und pdflatex.
 // node test/latex-a4-test.mjs [texbin]
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -269,6 +270,41 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     ok((lastPub()?.gaps || []).length === 0, "keine Lücke mehr gemeldet", JSON.stringify(lastPub()));
   }
 
+  // Gestapeltes PDF mit Lücken, wie es aussieht (RC-Runde 6.12.: das Stück unter einer Lücke lag um seinen Abstand zum
+  // Anfang des Streifens zu tief, die Seite darunter war überdeckt): gegen dasselbe PDF ohne Lücken, Zeile für Zeile
+  {
+    const a4bytes = fs.readFileSync(path.join(proj, "paper.pdf"));
+    const crops = (hs) => hs.map((h) => ({ top: 70, bottom: h - 80 }));
+    const plain = S.stack(a4bytes, { crops, marks: false });
+    const gaps = [{ id: "a", a4: 0, at: 300, h: 100 }, { id: "b", a4: 0, at: 520, h: 60 }, { id: "c", a4: 1, at: 200, h: 40 }];
+    const withGaps = S.stack(a4bytes, { crops, marks: false, gaps });
+    const A = renderRows(plain.pdf), B = renderRows(withGaps.pdf);
+    if (!A || !B) console.log("(Bild des gestapelten PDFs nicht geprüft: weder pdftoppm noch gs)");
+    else {
+      // 36 dpi: ein Bildpunkt = 2 bp
+      const g = withGaps.gaps.filter((x) => x.tall === 1).map((x) => ({ y: x.y / 2, h: x.h / 2 })).sort((p, q) => p.y - q.y);
+      ok(g.length === 3, "drei Lücken auf der hohen Seite", JSON.stringify(withGaps.gaps));
+      let blankBad = 0, shiftBad = 0, compared = 0;
+      for (let yb = 0; yb < B.length; yb++) {
+        let shift = 0, inGap = false, near = false;
+        for (const x of g) {
+          if (Math.abs(yb - x.y) <= 2 || Math.abs(yb - (x.y + x.h)) <= 2) near = true;
+          if (yb >= x.y + x.h) shift += x.h;
+          else if (yb >= x.y) inGap = true;
+        }
+        if (near) continue;
+        if (inGap) { if (B[yb] > 0) blankBad++; continue; }
+        const ya = Math.round(yb - shift);
+        if (ya < 0 || ya >= A.length) continue;
+        compared++;
+        if (Math.abs(A[ya] - B[yb]) > 1) shiftBad++;
+      }
+      ok(blankBad === 0, "Lücken im Bild leer", String(blankBad));
+      ok(compared > 300 && shiftBad <= compared * 0.01, "Inhalt um genau die Lücken verschoben, sonst gleich", `${shiftBad} von ${compared}`);
+      ok(Math.abs(B.length - A.length - 100) <= 1, "Seite um die Lücken länger", `${A.length} → ${B.length}`);
+    }
+  }
+
   // Das A4-PDF geht nach iCloud (nur in diese Richtung)
   H.folderSync(project);
   ok(fs.existsSync(path.join(remote, "paper.pdf")), "A4-PDF in iCloud");
@@ -415,3 +451,44 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
 
 console.log(`${pass} bestanden, ${failed} fehlgeschlagen`);
 process.exit(failed ? 1 : 0);
+
+/// Erste Seite eines PDFs als Graubild (36 dpi): je Bildzeile die Zahl dunkler Punkte; null ohne pdftoppm und gs
+function renderRows(pdf) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nb-bild-"));
+  try {
+    const f = path.join(dir, "in.pdf");
+    fs.writeFileSync(f, pdf);
+    const has = (cmd) => { try { execFileSync("/bin/sh", ["-c", `command -v ${cmd}`], { stdio: "pipe" }); return true; } catch { return false; } };
+    if (has("pdftoppm")) execFileSync("pdftoppm", ["-r", "36", "-gray", "-f", "1", "-l", "1", f, path.join(dir, "out")], { stdio: "pipe" });
+    else if (has("gs")) {
+      execFileSync("gs", ["-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=pgmraw", "-r36", "-dFirstPage=1", "-dLastPage=1",
+        "-sOutputFile=" + path.join(dir, "out.pgm"), f], { stdio: "pipe" });
+    } else return null;
+    const name = fs.readdirSync(dir).find((n) => n.endsWith(".pgm"));
+    if (!name) return null;
+    const buf = fs.readFileSync(path.join(dir, name));
+    // P5: Kennung, Breite, Höhe, Maximum (dazwischen Leerraum, # bis Zeilenende), dann ein Byte je Bildpunkt
+    const space = (c) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09;
+    let pos = 0;
+    const fields = [];
+    while (fields.length < 4) {
+      while (space(buf[pos])) pos++;
+      if (buf[pos] === 0x23) { while (buf[pos] !== 0x0a) pos++; continue; }
+      let t = "";
+      while (!space(buf[pos])) t += String.fromCharCode(buf[pos++]);
+      fields.push(t);
+    }
+    pos++;
+    if (fields[0] !== "P5") return null;
+    const w = Number(fields[1]), h = Number(fields[2]);
+    const rows = [];
+    for (let y = 0; y < h; y++) {
+      let n = 0;
+      for (let x = 0; x < w; x++) if (buf[pos + y * w + x] < 160) n++;
+      rows.push(n);
+    }
+    return rows;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}

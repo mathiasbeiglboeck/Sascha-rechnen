@@ -657,11 +657,13 @@ export function stack(a4bytes, opts = {}) {
     else if (p.rot === 180) m = [-1, 0, 0, -1, pw, ph];
     else if (p.rot === 270) m = [0, 1, -1, 0, ph, 0];
     else m = [1, 0, 0, 1, 0, 0];
-    // zuerst (x0, y0) in den Ursprung, dann drehen, dann auf die hohe Seite: dort liegt die Oberkante des Streifens
-    // (top ab Oberkante der angezeigten Seite) bei th - pl.y
+    // zuerst (x0, y0) in den Ursprung, dann drehen, dann auf die hohe Seite: dort liegt die Oberkante des Stücks
+    // (pl.top ab Oberkante der angezeigten Seite) bei th - pl.y. Nicht die des ganzen Streifens (p.top): Ein Stück unter
+    // einer Lücke begann sonst um pl.top - p.top zu tief (RC-Runde 6.12.: rund 213 bp zu viel Raum, die Seite darunter
+    // überdeckt, eine zweite Lücke ohne Raum)
     const tx = m[0] * -p.x0 + m[2] * -p.y0 + m[4];
     const ty = m[1] * -p.x0 + m[3] * -p.y0 + m[5];
-    const shiftY = th - pl.y - (p.dh - p.top);
+    const shiftY = th - pl.y - (p.dh - pl.top);
     return [m[0], m[1], m[2], m[3], tx, ty + shiftY];
   };
   const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
