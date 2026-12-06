@@ -199,6 +199,29 @@ async function main() {
   ok(/seiten-1-3\.pdf: die Seiten 1 bis 3/.test(promptOf(c)) && calls().filter((x) => x.osascript).at(-1).osascript.from === "-7", "thorough window: up to 7 pages before, 2 after", promptOf(c));
   ok(fs.statSync(path.join(HOME, "chats", doc, "dokument.pdf")).mtimeMs === pdfMtime, "PDF cached");
 
+  console.log("== usage: tokens and cost per account and day, the weekly limit from unifiedWindows (as on the Pro, 6.12.)");
+  {
+    const nutzung = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, "nutzung.json"), "utf8")); } catch { return null; } };
+    setMode({ mode: "ok", usage: true, rateLimit: true });
+    a = await createAsk(doc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000), "answered");
+    let n = await waitFor(() => { const x = nutzung(); return x?.limit?.seven_day ? x : null; }, 5000);
+    const day = Object.entries(n?.tage || {}).find(([k]) => k.startsWith("haupt|"));
+    ok(day && day[1].eingabe === 1200 && day[1].ausgabe === 800 && day[1].cacheSchreiben === 3000 && day[1].cacheLesen === 45000 && day[1].kosten === 0.1234 && day[1].laeufe === 1, "tokens and cost of the run counted for the main account (earlier runs without usage not counted)", n?.tage);
+    const w = n?.limit?.seven_day;
+    ok(w && w.utilization === 0.35 && w.resetsAt === 1796853600 && w.status === "allowed" && w.overage === "rejected" && Object.keys(n.limit).length === 1, "weekly limit: share from unifiedWindows, reset, status, overage; no other entry", n?.limit);
+    const server = await waitFor(async () => { const r = await api("GET", "/api/nutzung"); return r.data?.limit?.arten?.seven_day ? r.data : null; }, 9000, 300);
+    const mine = server?.konten?.find((k) => k.id === "haupt");
+    ok(server?.limit?.arten?.seven_day?.utilization === 0.35 && mine?.woche?.laeufe >= 1 && mine.woche.kosten >= 0.1234, "the server got the sums and the limit", server);
+    // Ältere Fassung von Claude Code: nur das Limit der Meldung, utilization oben
+    setMode({ mode: "ok", rateLimit: "old" });
+    a = await createAsk(doc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000), "answered");
+    n = await waitFor(() => { const x = nutzung(); return x?.limit?.five_hour ? x : null; }, 5000);
+    ok(n?.limit?.five_hour?.utilization === 0.8 && n.limit.five_hour.status === "allowed_warning" && n.limit.seven_day?.utilization === 0.35 && Object.values(n.tage).reduce((s, t) => s + t.laeufe, 0) === 1, "older format: the limit of the report with its share, the weekly one kept, no run without usage counted", n);
+    setMode({ mode: "ok" });
+  }
+
   console.log("== Claude schreiben lassen: Auftrag in der Nachricht, Notizen an den Server");
   setMode({ mode: "write" });
   a = await createAsk(doc, "quick", 1, { mode: "write" });

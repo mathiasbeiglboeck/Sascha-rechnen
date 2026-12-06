@@ -2439,16 +2439,31 @@ function noteUsage(konto, r) {
   nutzungMelden();
 }
 
-/// Was Claude Code über ein Limit meldet: rate_limit_info {status, resetsAt, rateLimitType, utilization?, …}
+/// Was Claude Code über die Limits meldet. Gemessen 6.12. am Pro: rate_limit_info {status, resetsAt, rateLimitType
+/// ("seven_day"), overageStatus, …, unifiedWindows: {seven_day: {utilization: 0.35, resetsAt, status}}}, der Anteil
+/// also je Fenster in unifiedWindows (0–1). Ältere Fassungen: nur das Limit der Meldung, utilization (falls da) oben
 function noteLimit(info) {
   if (!info || typeof info !== "object") return;
-  const type = String(info.rateLimitType || info.type || "unbekannt").replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unbekannt";
+  const clean = (s) => String(s || "").replace(/[^a-z0-9_]/gi, "").slice(0, 40);
+  const t = Date.now() / 1000;
+  const entryOf = (w) => {
+    const e = { status: typeof w.status === "string" ? w.status.slice(0, 40) : null, t };
+    if (Number.isFinite(Number(w.resetsAt)) && Number(w.resetsAt) > 0) e.resetsAt = Number(w.resetsAt);
+    if (typeof w.utilization === "number" && Number.isFinite(w.utilization)) e.utilization = w.utilization;
+    return e;
+  };
   const d = nutzungLaden();
-  const entry = { status: typeof info.status === "string" ? info.status.slice(0, 40) : null, t: Date.now() / 1000 };
-  if (Number.isFinite(Number(info.resetsAt))) entry.resetsAt = Number(info.resetsAt);
-  if (Number.isFinite(Number(info.utilization))) entry.utilization = Number(info.utilization);
-  if (typeof info.overageStatus === "string") entry.overage = info.overageStatus.slice(0, 40);
-  d.limit[type] = entry;
+  const named = new Set();
+  const windows = info.unifiedWindows && typeof info.unifiedWindows === "object" ? info.unifiedWindows : {};
+  for (const [k, w] of Object.entries(windows)) {
+    if (!clean(k) || !w || typeof w !== "object") continue;
+    d.limit[clean(k)] = entryOf(w);
+    named.add(clean(k));
+  }
+  // Das Limit der Meldung selbst: ganz, wenn unifiedWindows es nicht nennt; sonst nur, was bloß oben steht (überzogen?)
+  const type = clean(info.rateLimitType) || (info.type !== "rate_limit_event" && clean(info.type)) || "unbekannt";
+  if (!named.has(type)) d.limit[type] = entryOf(info);
+  if (typeof info.overageStatus === "string") d.limit[type].overage = info.overageStatus.slice(0, 40);
   nutzungSpeichern(d);
   nutzungMelden();
 }

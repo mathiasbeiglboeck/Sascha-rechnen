@@ -73,9 +73,12 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   // Lücken: offene Aufträge (wie /api/luecken/offen) und was der Helfer meldet (PUT /api/luecken/<doc>)
   const gapOps = [], gapReports = [];
   let seq = 0;
+  // Konten (GET /api/konten): null wie ein älterer Server ohne Konten
+  let kontenList = null;
   const api = async (method, p, { json } = {}) => {
     let m;
     if (method === "GET" && p === "/api/library") return { data: { docs: [...lib.values()] } };
+    if (method === "GET" && p === "/api/konten" && kontenList) return { data: { konten: kontenList } };
     if (method === "GET" && p === "/api/luecken/offen") return { data: { ops: gapOps.filter((o) => !o.fertig) } };
     if (method === "PUT" && (m = /^\/api\/luecken\/(.+)$/.exec(p))) {
       gapReports.push({ doc: m[1], ...json });
@@ -339,6 +342,25 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   await H.tick();
   const air = L.findProjects(H.cfg().roots).find((p) => p.folder === "Air Ordner");
   ok(air && fs.existsSync(path.join(air.dir, "note.tex")), "Ordner aus iCloud übernommen", logs.slice(-6).join("\n"));
+
+  // Ein Konto (Walter): sein Ordner in iCloud und am Mac, ohne Meldung „nicht lesbar“; seine Unterordner werden Projekte
+  {
+    kontenList = [{ id: "haupt", name: "Mathias" }, { id: "walter", name: "Walter", wurzel: "Walter" }];
+    const wIcloud = path.join(icloud, "Claude icloud", "Notizbuch", "Walter");
+    clock += 61000;
+    await H.tick();
+    ok(fs.existsSync(wIcloud) && fs.existsSync(path.join(local, "Walter")) && !logs.some((l) => /Walter.*nicht lesbar/.test(l)),
+      "Konto: Ordner in iCloud und am Mac, keine Meldung", logs.slice(-6).join("\n"));
+    fs.mkdirSync(path.join(wIcloud, "Paper"));
+    fs.writeFileSync(path.join(wIcloud, "Paper", "paper.tex"), "\\documentclass{article}\\begin{document}Hi\\end{document}\n");
+    clock += 31000;
+    await H.tick();
+    const wp = L.findProjects(H.cfg().roots).filter((p) => p.folder.startsWith("Walter"));
+    ok(wp.length === 1 && wp[0].folder === "Walter/Paper" && wp[0].dir === fs.realpathSync(path.join(local, "Walter", "Paper")) &&
+      fs.existsSync(path.join(wp[0].dir, "paper.tex")), "Konto: Unterordner wird Projekt „Walter/Paper“, der Ordner selbst nicht",
+      JSON.stringify(wp.map((p) => [p.folder, p.dir])) + logs.slice(-6).join("\n"));
+    kontenList = null;
+  }
 
   // Ein bestehendes Projekt mit langer Seite wird A4 (Standard seit 6.12.): Striche wandern mit, vorher gesichert
   {

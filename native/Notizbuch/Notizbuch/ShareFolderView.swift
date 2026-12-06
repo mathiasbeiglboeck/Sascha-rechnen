@@ -115,6 +115,14 @@ struct UsageSection: View {
     var body: some View {
         Section {
             if let usage {
+                // Zuerst das Wochenlimit (RC-Runde 6.12.: stand alphabetisch hinter dem 5-Stunden-Limit, unter den Konten)
+                if let limit = usage.limit, !limit.arten.isEmpty {
+                    ForEach(Self.limitOrder(Array(limit.arten.keys)), id: \.self) { name in
+                        if let l = limit.arten[name] {
+                            LabeledContent(Self.limitName(name), value: Self.limitText(l))
+                        }
+                    }
+                }
                 ForEach(usage.konten) { account in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(account.name).font(.subheadline.weight(.semibold))
@@ -126,13 +134,6 @@ struct UsageSection: View {
                     }
                     .padding(.vertical, 2)
                 }
-                if let limit = usage.limit, !limit.arten.isEmpty {
-                    ForEach(limit.arten.keys.sorted(), id: \.self) { name in
-                        if let l = limit.arten[name] {
-                            LabeledContent(Self.limitName(name), value: Self.limitText(l))
-                        }
-                    }
-                }
             } else if let failed {
                 Text(failed).foregroundStyle(.secondary)
             } else {
@@ -142,8 +143,8 @@ struct UsageSection: View {
             Text("Claude on the Mac")
         } footer: {
             Text("Counted on the Mac for every question and request, per person, since Monday. Cost is what the same work "
-                 + "would cost at API prices, a measure for the share of the weekly limit. The limit itself is only known "
-                 + "as far as Claude Code reports it.")
+                 + "would cost at API prices. The limits are those of the Claude subscription on the Mac, shared by "
+                 + "everyone, as Claude Code last reported them.")
         }
         .task { await load() }
     }
@@ -178,6 +179,12 @@ struct UsageSection: View {
         return String(Int(n))
     }
 
+    /// Wochenlimits zuerst, dann das 5-Stunden-Limit, dann der Rest
+    static func limitOrder(_ names: [String]) -> [String] {
+        let rank = ["seven_day": 0, "seven_day_opus": 1, "seven_day_sonnet": 2, "five_hour": 3]
+        return names.sorted { (rank[$0] ?? 9, $0) < (rank[$1] ?? 9, $1) }
+    }
+
     static func limitName(_ type: String) -> String {
         switch type {
         case "five_hour": return "5-hour limit"
@@ -188,12 +195,19 @@ struct UsageSection: View {
         }
     }
 
-    /// „38 % used · resets Mon 09:00“ oder „OK · resets …“
-    static func limitText(_ l: SyncEngine.UsageInfo.Limit) -> String {
+    /// „62 % left · resets Mon 09:00“ oder „OK · resets …“; liegt der Zeitpunkt schon zurück, ist der Anteil veraltet
+    static func limitText(_ l: SyncEngine.UsageInfo.Limit, now: Date = Date()) -> String {
+        if let reset = l.resetsAt, reset > 0 {
+            let date = Date(timeIntervalSince1970: reset > 1e12 ? reset / 1000 : reset)
+            if date < now {
+                return "Reset " + date.formatted(.dateTime.weekday(.abbreviated).hour().minute()) + ", no report since"
+            }
+        }
         var parts: [String] = []
         if let u = l.utilization {
+            // Claude Code meldet den verbrauchten Anteil (0–1); gefragt war, was bleibt
             let percent = u <= 1 ? u * 100 : u
-            parts.append(String(format: "%.0f %% used", percent))
+            parts.append(String(format: "%.0f %% left", max(0, 100 - percent)))
         } else if let status = l.status {
             switch status {
             case "allowed": parts.append("OK")

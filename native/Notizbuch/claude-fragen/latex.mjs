@@ -835,11 +835,17 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       try { fs.mkdirSync(helferHome(), { recursive: true }); writeJSON(path.join(helferHome(), "konten.json"), konten); } catch {}
       log(`Konten: ${konten.map((k) => `${k.name} (${k.wurzel})`).join(", ") || "keine"}`);
     }
-    // Der Ordner jedes Kontos in iCloud, damit Mathias ihn teilen kann (auch bevor es ein Projekt gibt)
+    // Der Ordner jedes Kontos in iCloud, damit Mathias ihn teilen kann (auch bevor es ein Projekt gibt), und seine Wurzel
+    // am Mac (sonst meldete die Suche nach Projekten sie als nicht lesbar, RC-Runde 6.12.)
     const c = cfg();
     if (fs.existsSync(path.join(c.icloud, c.icloudBase))) {
       for (const k of konten) {
         try { fs.mkdirSync(path.join(c.icloud, c.icloudBase, folderFileName(k.wurzel)), { recursive: true }); } catch {}
+      }
+    }
+    if (c.on) {
+      for (const k of konten) {
+        try { fs.mkdirSync(path.join(c.icloudLocal, folderFileName(k.wurzel)), { recursive: true }); } catch {}
       }
     }
   }

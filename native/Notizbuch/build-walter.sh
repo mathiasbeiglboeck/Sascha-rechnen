@@ -16,7 +16,16 @@ cd "$(dirname "$0")"
 BUNDLE_ID="${WALTER_BUNDLE_ID:-de.beiglboeck.notizbuch.walter}"
 TEAM="${WALTER_TEAM:-R5W5PMUZKF}"
 OUT="$PWD/build-walter"
-NUMBER=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+# Versionsnummer: BN_NUMBER, sonst die Zahl der Commits. Ohne beides (Ordner ohne git) nur für den Simulator 1: TestFlight
+# braucht für jeden Upload eine höhere Nummer als zuvor
+NUMBER="${BN_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || true)}"
+if [ -z "$NUMBER" ]; then
+  if [ "${1:-}" = archive ]; then
+    echo "Kein git in diesem Ordner: Nummer angeben, etwa BN_NUMBER=260 ./build-walter.sh archive (höher als die letzte in TestFlight)" >&2
+    exit 1
+  fi
+  NUMBER=1
+fi
 COMMON=(BN_EDITION=walter PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" INFOPLIST_KEY_CFBundleDisplayName=Notizbuch
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO MARKETING_VERSION="1.$NUMBER" CURRENT_PROJECT_VERSION="$NUMBER")
 
