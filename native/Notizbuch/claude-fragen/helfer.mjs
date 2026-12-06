@@ -2478,7 +2478,8 @@ function nutzungMelden() {
     const tage = Object.entries(d.tage).map(([k, v]) => ({ konto: k.split("|")[0], tag: k.split("|")[1], ...v }))
       .filter((t) => t.tag >= cut);
     try {
-      await api("PUT", "/api/nutzung", { json: { tage, limit: d.limit } });
+      // Ohne Meldung über die Limits (nur Läufe mit json-Ausgabe seit dem Start) bleibt, was der Server schon weiß
+      await api("PUT", "/api/nutzung", { json: { tage, ...(Object.keys(d.limit).length ? { limit: d.limit } : {}) } });
     } catch (e) {
       // Älterer Server ohne Nutzung (404): still; sonst beim nächsten Lauf wieder
       if (e.status !== 404) log("Nutzung nicht gemeldet:", e.message);

@@ -219,6 +219,16 @@ async function main() {
     ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000), "answered");
     n = await waitFor(() => { const x = nutzung(); return x?.limit?.five_hour ? x : null; }, 5000);
     ok(n?.limit?.five_hour?.utilization === 0.8 && n.limit.five_hour.status === "allowed_warning" && n.limit.seven_day?.utilization === 0.35 && Object.values(n.tage).reduce((s, t) => s + t.laeufe, 0) === 1, "older format: the limit of the report with its share, the weekly one kept, no run without usage counted", n);
+    // Ohne Meldung über die Limits (etwa nur Läufe mit json-Ausgabe seit einem frischen Start): der Server behält seine
+    await sleep(6000);
+    fs.rmSync(path.join(HOME, "nutzung.json"), { force: true });
+    setMode({ mode: "ok", usage: true });
+    a = await createAsk(doc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000), "answered");
+    n = await waitFor(() => { const x = nutzung(); return x && Object.keys(x.tage).length ? x : null; }, 5000);
+    await sleep(6500);
+    const kept = (await api("GET", "/api/nutzung")).data;
+    ok(n && Object.keys(n.limit).length === 0 && kept?.limit?.arten?.seven_day?.utilization === 0.35 && kept.limit.arten.five_hour?.utilization === 0.8, "a run without a limit report leaves the server's limits alone", { n, limit: kept?.limit });
     setMode({ mode: "ok" });
   }
 
