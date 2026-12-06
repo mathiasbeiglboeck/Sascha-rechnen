@@ -5,7 +5,8 @@
 // neben derselben Zeile steht. Legt beide PDFs (lang.pdf, a4.pdf) und bericht.json in <aus>.
 //   node test/ansicht-probe.mjs <Ordner mit der .tex> <Datei.tex> <aus> [texbin]
 // Mit ABSTAND=<Punkte> und PROBEN=<Zahl> dichter (etwa ABSTAND=6 PROBEN=2000: neben fast jeder Zeile ein Strich, dann
-// in vier Spalten, damit benachbarte Striche keine Gruppe bilden).
+// in vier Spalten, damit benachbarte Striche keine Gruppe bilden). ZEILEN=1633,117 schreibt zusätzlich diagnose.txt:
+// welche alte Zeile die Striche an diesen Quellzeilen als Anker nehmen und welche Zeilen dort ineinander liegen.
 // Schreibt nur in den Wegwerf-Ordner (auch das Schreib-Budget des Helfers) und nach <aus>; kein Server, kein iCloud.
 import fs from "node:fs";
 import os from "node:os";
@@ -89,6 +90,23 @@ function rowsNow() {
   }
   return by;
 }
+/// Alle gesetzten Zeilen des Stands, wie planMoves sie sieht (auch leere), in Lesereihenfolge: für ZEILEN (Fehlersuche)
+function rowsFlat() {
+  const json = path.join(zdir, "stand", "sync.json");
+  const sync = fs.existsSync(json) ? S.syncFromJSON(fs.readFileSync(json, "utf8"))
+    : L.readSynctex(path.join(zdir, "stand", "synctex.gz"));
+  const files = new Map();
+  for (const [tag, p] of sync.inputs) {
+    const rel = path.relative(dir, path.resolve(dir, p));
+    if (!rel.startsWith("..") && !path.isAbsolute(rel) && !rel.startsWith(".notizbuch")) files.set(tag, rel);
+  }
+  const frames = L.pageFrames(zustand().pages);
+  return sync.rows.filter((r) => files.has(r.tag) && frames[r.page - 1]).map((r) => {
+    const f = frames[r.page - 1];
+    return { key: `${files.get(r.tag)}:${r.line}`, n: r.n, page: r.page, y: f.top + r.v * f.scale,
+      y0: f.top + r.top * f.scale, y1: f.top + r.bottom * f.scale };
+  });
+}
 const sourceLine = (key) => {
   const i = key.lastIndexOf(":");
   try { return fs.readFileSync(path.join(dir, key.slice(0, i)), "utf8").split("\n")[Number(key.slice(i + 1)) - 1].slice(0, 100); }
@@ -114,7 +132,7 @@ if (!ra.ok) finish(1);
 if (lastPDF) fs.writeFileSync(path.join(outDir, "lang.pdf"), lastPDF);
 
 // 2. Probestriche am rechten Rand neben Quellzeilen, mindestens 30 Punkte auseinander, über das Dokument verteilt
-const before = rowsNow();
+const before = rowsNow(), flatBefore = process.env.ZEILEN ? rowsFlat() : null;
 const firsts = [...before.entries()].map(([key, rows]) => ({ key, row: rows[0] })).sort((p, q) => p.row.y - q.row.y);
 const spaced = [];
 const gap = Number(process.env.ABSTAND ?? 30), most = Number(process.env.PROBEN) || 80;
@@ -161,6 +179,49 @@ report.neben_ihrer_zeile = fine;
 report.ohne_zeile_im_a4 = missing;
 report.striche_danach = [...strokes.values()].length;
 report.abweichungen = bad;
+// 5. Fehlersuche (ZEILEN=1633,117): welche alte Zeile die alte Regel (letzte darüber) und die neue (innerste, die die
+// Mitte enthält) als Anker nähmen, wohin der Strich damit käme, und welche Zeilen dort ineinander liegen. diagnose.txt
+if (process.env.ZEILEN) {
+  const flatAfter = rowsFlat(), out = [];
+  const f1 = (v) => Math.round(v * 10) / 10;
+  const desc = (r) => `${r.key} v ${f1(r.y)} [${f1(r.y0)}, ${f1(r.y1)}] h ${f1(r.y1 - r.y0)} n ${r.n}`;
+  const land = (r, y) => {
+    if (!r) return "kein Anker";
+    const sib = flatBefore.filter((q) => q.key === r.key), k = sib.indexOf(r);
+    const cand = flatAfter.filter((q) => q.key === r.key);
+    if (!cand.length) return `${r.key} (k ${k}/${sib.length}) fehlt im A4`;
+    const c = cand[Math.min(Math.max(k, 0), cand.length - 1)];
+    return `${r.key} „${sourceLine(r.key).trim().slice(0, 40)}“ k ${k}/${sib.length} → ${Math.min(Math.max(k, 0), cand.length - 1)}/${cand.length}, ` +
+      `Strich bei ${f1(y + c.y - r.y)}`;
+  };
+  for (const want of process.env.ZEILEN.split(",").map((z) => z.trim()).filter(Boolean)) {
+    const s = samples.find((x) => x.key === want || x.key.endsWith(`:${want}`));
+    if (!s) { out.push(`${want}: keine Probe an dieser Zeile (dichter proben: ABSTAND=6 PROBEN=2000)`); continue; }
+    const y = s.row.y - 3, yc = y + 1; // Probestrich: Punkte y und y+2, Breite 2 → Mitte y+1
+    let alt = null, inner = null;
+    for (const r of flatBefore) { if (r.y0 <= yc) alt = r; else break; }
+    for (const r of flatBefore) {
+      if (r.y0 > yc || r.y1 < yc) continue;
+      if (!inner || r.y1 - r.y0 < inner.y1 - inner.y0 ||
+          (r.y1 - r.y0 === inner.y1 - inner.y0 && Math.abs(r.y - yc) < Math.abs(inner.y - yc))) inner = r;
+    }
+    const soll = after.get(s.key)?.[0];
+    out.push(`${s.key} „${sourceLine(s.key).trim().slice(0, 50)}“: Mitte ${f1(yc)}, soll ${soll ? f1(soll.y - 3) : "fehlt"}`);
+    out.push(`  alte Regel: ${land(alt, y)}`);
+    out.push(`  neue Regel: ${land(inner || alt, y)}`);
+    out.push("  alt, Zeilen um die Mitte (±25):");
+    for (const r of flatBefore) if (r.y1 >= yc - 25 && r.y0 <= yc + 25) out.push(`    ${desc(r)}${r.y0 <= yc && yc <= r.y1 ? "  ← enthält" : ""}`);
+    out.push("  als Anker käme jede enthaltende Zeile hierhin:");
+    for (const r of flatBefore) if (r.y0 <= yc && yc <= r.y1) out.push(`    ${land(r, y)}`);
+    if (soll) {
+      out.push("  A4, Zeilen um soll (±25):");
+      for (const r of flatAfter) if (r.y1 >= soll.y - 25 && r.y0 <= soll.y + 25) out.push(`    ${desc(r)}`);
+    }
+  }
+  fs.writeFileSync(path.join(outDir, "diagnose.txt"), out.join("\n") + "\n");
+  console.log(out.join("\n"));
+}
+
 const rc = await H.build(project(), file, "Start");
 report.zweiter_start_unveraendert = !!rc.unchanged;
 finish(bad.length || !rc.unchanged || report.striche_danach !== samples.length ? 1 : 0);

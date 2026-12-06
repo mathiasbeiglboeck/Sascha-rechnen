@@ -204,10 +204,12 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
   iCloud daneben als „<Name> (notebook 3 Dec 14.05).tex“. Beim ersten Abgleich gilt iCloud, die alte Fassung von hier
   liegt in `.notizbuch/icloud-alt/`. git und `.notizbuch` bleiben am Mac des Helfers (nur einer, der Pro).
 - Die Striche im Notizbuch wandern mit: Jede Gruppe hängt über SyncTeX an einer Quellzeile; über den Zeilen-Diff alt → neu
-  rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Liegen gesetzte Zeilen ineinander (eine
-  Tabellen- oder Bildzeile in der Zeile, die die ganze Tabelle oder Abbildung trägt), zählt die innerste; fehlt eine
-  unveränderte Zeile im neuen Satz (etwa `\end{figure}`, auf A4 keine eigene Zeile), rückt die Gruppe mit der
-  nächstgelegenen, die es dort gibt. Wurde ihre Zeile umgeschrieben, an den Anfang der
+  rückt sie an die neue Lage (wie das Lasso im Browser: dx/dy, neue ID). Liegen gesetzte Zeilen ineinander (Zellen,
+  Tabellenzeile und ganze Tabelle, oder Bild und Abbildung), stimmen alle ab, die die Mitte der Gruppe enthalten: Es
+  gilt die Verschiebung, die die meisten haben (bis 1 Punkt Unterschied; Gleichstand: Grundlinie am nächsten an der
+  Mitte). Eine einzelne kann nämlich danebenliegen (in einer longtable gehören manche Zellzeilen zu `\end{longtable}`
+  und sind auf der langen Seite öfter da als auf A4). Gibt es keine davon im neuen Satz (etwa `\end{figure}`, auf A4
+  keine eigene Zeile), rückt die Gruppe mit der nächstgelegenen Zeile, die es dort gibt. Wurde ihre Zeile umgeschrieben, an den Anfang der
   neuen Fassung. Keine Server- oder App-Änderung nötig. Seit 6.12. rücken Claudes Sprechblasen (die Stellen der Fragen)
   ebenso mit, per `PATCH /api/doc/<doc>/asks` mit dem neuen Seitenstand; eine Frage mit Notizen alter Art bleibt bei
   ihren Notizen (deren Lage kann nur die App ändern).

@@ -340,53 +340,98 @@ export function planMoves(groups, old, neu, maps) {
   const oldBy = byLine(oldRows), newBy = byLine(newRows);
   const moves = [];
   if (!oldRows.length) return moves;
+  // Die alten Zeilen liegen nach Grundlinie sortiert; eine Zeile, die y enthält, hat ihre Grundlinie höchstens so weit
+  // darüber, wie die tiefste Zeile unter die Grundlinie reicht, und höchstens so weit darunter wie die höchste darüber
+  let up = 0, down = 0;
+  for (const r of oldRows) { up = Math.max(up, r.y - r.y0); down = Math.max(down, r.y1 - r.y); }
+  const byY = oldRows.slice().sort((p, q) => p.y - q.y);
+  const containing = (y) => {
+    let lo = 0, hi = byY.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (byY[mid].y < y - down) lo = mid + 1; else hi = mid; }
+    const out = [];
+    for (let i = lo; i < byY.length && byY[i].y <= y + up; i++) {
+      const r = byY[i];
+      if (r.y0 <= y && y <= r.y1) out.push(r);
+    }
+    return out;
+  };
   for (const items of groups) {
     let y0 = Infinity, y1 = -Infinity;
     for (const it of items) { y0 = Math.min(y0, it.box.y0); y1 = Math.max(y1, it.box.y1); }
     const yc = (y0 + y1) / 2;
-    // Die Zeile, in der die Mitte der Gruppe liegt, sonst die nächste darüber, sonst die erste. Liegen Zeilen
-    // ineinander (eine Tabellen- oder Bildzeile in der Zeile, die die ganze Tabelle oder Abbildung trägt), die innerste:
-    // Die äußere gehört oft zu \end{table} oder \end{figure} und fehlt auf A4, wo die Gleitumgebung frei steht
-    let row = null, inner = null;
-    for (const r of oldRows) {
-      if (r.y0 <= yc) row = r;
-      else break;
-    }
-    for (const r of oldRows) {
-      if (r.y0 > yc || r.y1 < yc) continue;
-      if (!inner || r.y1 - r.y0 < inner.y1 - inner.y0 ||
-          (r.y1 - r.y0 === inner.y1 - inner.y0 && Math.abs(r.y - yc) < Math.abs(inner.y - yc))) inner = r;
-    }
-    if (inner) row = inner;
-    if (!row) row = oldRows[0];
-    const map = maps.get(row.file);
-    if (!map) continue; // Datei unverändert gelesen: Lage gleich, außer sie rückt durch andere Dateien
-    const target = map[row.line] || { line: row.line, changed: false };
-    let anchor = row; // die alte Zeile, mit der die Gruppe rückt
-    let candidates = newBy.get(`${row.file}\n${target.line}`);
-    if (!candidates && !target.changed) {
-      // Unveränderte Zeile, die im neuen Satz fehlt (etwa \end{figure}: auf der langen Seite eine eigene Zeile, auf
-      // A4 nicht): mit der nächstgelegenen alten Zeile, die es auch im neuen Satz gibt
-      let best = Infinity;
+    // Die Zeilen, in denen die Mitte der Gruppe liegt, die innerste zuerst (sie liegen ineinander bei Tabellen und
+    // Abbildungen: Zelle, Tabellenzeile, ganze Tabelle); keine: die nächste darüber, sonst die erste
+    const hits = containing(yc);
+    if (!hits.length) {
+      let above = null;
       for (const r of oldRows) {
-        const t = maps.get(r.file)?.[r.line] || (maps.has(r.file) ? { line: r.line, changed: false } : null);
-        if (!t || t.changed) continue;
-        const c = newBy.get(`${r.file}\n${t.line}`);
-        if (!c) continue;
-        const d = Math.max(0, r.y0 - yc, yc - r.y1);
-        if (d < best || (d === best && r.y1 - r.y0 < anchor.y1 - anchor.y0)) { best = d; anchor = r; candidates = c; }
+        if (r.y0 <= yc) above = r;
+        else break;
+      }
+      hits.push(above || oldRows[0]);
+    }
+    hits.sort((p, q) => (p.y1 - p.y0) - (q.y1 - q.y0) || Math.abs(p.y - yc) - Math.abs(q.y - yc));
+    // Wohin eine alte Zeile im neuen Satz kommt (bei mehreren gesetzten Zeilen einer Quellzeile die k-te)
+    const whereTo = (r) => {
+      const map = maps.get(r.file);
+      if (!map) return null; // Datei unverändert gelesen: Lage gleich, außer sie rückt durch andere Dateien
+      const target = map[r.line] || { line: r.line, changed: false };
+      const cands = newBy.get(`${r.file}\n${target.line}`);
+      if (!cands) return { missing: true, target };
+      const siblings = oldBy.get(`${r.file}\n${r.line}`) || [r];
+      const k = target.changed ? 0 : Math.min(Math.max(siblings.indexOf(r), 0), cands.length - 1);
+      return { dy: cands[k].y - r.y, changed: target.changed, target };
+    };
+    const row = hits[0], first = whereTo(row);
+    let pick = null;
+    if (first && !first.missing && first.changed) pick = first; // umgeschrieben: an den Anfang der neuen Fassung
+    else if (!(first?.missing && first.target.changed)) {
+      // Unverändert: Die enthaltenden Zeilen stimmen ab (gleich weit gerückt = bis 1 Punkt Unterschied). Eine einzelne
+      // kann daneben liegen: In einer longtable gehören manche Zellzeilen zu \end{longtable} und sind auf der langen
+      // Seite öfter als auf A4, die Zeile der ganzen Tabelle in einer Gleitumgebung hat auf A4 eine Zeile weniger.
+      // Gleichstand: die Gruppe mit der Grundlinie am nächsten an der Mitte, dann die niedrigste Zeile
+      const votes = [];
+      for (const r of hits) {
+        const w = whereTo(r);
+        if (w && !w.missing && !w.changed) votes.push({ dy: w.dy, near: Math.abs(r.y - yc), h: r.y1 - r.y0 });
+      }
+      let best = null;
+      for (const v of votes) {
+        const same = votes.filter((e) => Math.abs(e.dy - v.dy) <= 1);
+        const score = [same.length, -Math.min(...same.map((e) => e.near)), -Math.min(...same.map((e) => e.h))];
+        if (best && !(score[0] > best.score[0] || (score[0] === best.score[0] && (score[1] > best.score[1] ||
+            (score[1] === best.score[1] && score[2] > best.score[2]))))) continue;
+        // Innerhalb der Gruppe zählt die Zeile mit der Grundlinie am nächsten an der Mitte
+        const ref = same.reduce((a, b) => (b.near < a.near ? b : a));
+        best = { score, dy: ref.dy };
+      }
+      if (best) pick = { dy: best.dy, changed: false };
+      if (!pick && first) {
+        // Keine davon gibt es im neuen Satz (etwa \end{figure}: auf der langen Seite eine eigene Zeile, auf A4 nicht):
+        // mit der nächstgelegenen alten Zeile, die es dort gibt
+        let bestD = Infinity, nearest = null;
+        for (const r of oldRows) {
+          const d = Math.max(0, r.y0 - yc, yc - r.y1);
+          if (d > bestD || (d === bestD && nearest && r.y1 - r.y0 >= nearest.y1 - nearest.y0)) continue;
+          const w = whereTo(r);
+          if (!w || w.missing || w.changed) continue;
+          bestD = d; nearest = r; pick = { dy: w.dy, changed: false };
+        }
       }
     }
-    // Neue Zeile einer umgeschriebenen Stelle fehlt im Satz (etwa eine Leerzeile): die nächste gesetzte danach
-    if (!candidates) {
-      const later = newRows.filter((r) => r.file === row.file && r.line >= target.line).sort((p, q) => p.line - q.line);
-      if (later.length) candidates = newBy.get(`${row.file}\n${later[0].line}`);
+    if (!pick && first?.missing) {
+      // Neue Zeile fehlt im Satz (etwa eine Leerzeile, oder die umgeschriebene Stelle beginnt so): die nächste gesetzte
+      const later = newRows.filter((r) => r.file === row.file && r.line >= first.target.line).sort((p, q) => p.line - q.line);
+      const cands = later.length ? newBy.get(`${row.file}\n${later[0].line}`) : null;
+      if (cands) {
+        const siblings = oldBy.get(`${row.file}\n${row.line}`) || [row];
+        const k = first.target.changed ? 0 : Math.min(Math.max(siblings.indexOf(row), 0), cands.length - 1);
+        pick = { dy: cands[k].y - row.y, changed: first.target.changed };
+      }
     }
-    if (!candidates) continue;
-    const siblings = oldBy.get(`${anchor.file}\n${anchor.line}`) || [anchor];
-    const k = target.changed ? 0 : Math.min(Math.max(siblings.indexOf(anchor), 0), candidates.length - 1);
-    const dy = candidates[k].y - anchor.y;
-    if (Math.abs(dy) >= 0.5 || target.changed) moves.push({ items, dy: Math.round(dy * 100) / 100, changed: target.changed });
+    if (!pick) continue;
+    const dy = pick.dy;
+    if (Math.abs(dy) >= 0.5 || pick.changed) moves.push({ items, dy: Math.round(dy * 100) / 100, changed: pick.changed });
   }
   return moves;
 }
