@@ -16,6 +16,10 @@ const texbin = process.argv[2] || (fs.existsSync("/Library/TeX/texbin/latexmk") 
 const pdftotext = ["/usr/bin/pdftotext", "/opt/homebrew/bin/pdftotext", "/usr/local/bin/pdftotext"].find((b) => fs.existsSync(b));
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-icloud-")));
+// Am Mac lägen sonst echte Ordner im Weg: das Schreib-Budget des Helfers (BETTERNOTES_HELFER_HOME), die iCloud-Projekte
+// (~/Documents/ClaudeCode/Notizbuch) und iCloud Drive (RC-Runde 6.12.)
+process.env.BETTERNOTES_HELFER_HOME = path.join(root, "helfer");
+fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
 const icloud = path.join(root, "iCloud");
 const proj = path.join(root, "projekte", "SKR");
 fs.mkdirSync(path.join(icloud, "SKR"), { recursive: true });
@@ -33,7 +37,7 @@ const api = async (method, p, { json } = {}) => {
 const logs = [];
 let clock = Date.now();
 const H = L.create({ api, upload: async () => {}, log: (...a) => logs.push(a.join(" ")), now: () => clock,
-  getConfig: () => ({ latex: { wurzeln: [path.dirname(proj)], texbin, icloud } }) });
+  getConfig: () => ({ latex: { wurzeln: [path.dirname(proj)], texbin, icloud, icloudProjekte: path.join(root, "icloud-lokal") } }) });
 
 // ---------- Gleitumgebungen ----------
 const body = (pre = "") => ["\\documentclass[11pt]{article}", "\\usepackage[a4paper,margin=2cm]{geometry}", pre,
