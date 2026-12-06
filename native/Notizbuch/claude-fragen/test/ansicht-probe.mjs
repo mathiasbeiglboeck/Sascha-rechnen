@@ -4,6 +4,8 @@
 // auseinander), stellt auf A4 um wie der Helfer beim ersten Start nach dem Update und prüft, ob jeder Strich danach
 // neben derselben Zeile steht. Legt beide PDFs (lang.pdf, a4.pdf) und bericht.json in <aus>.
 //   node test/ansicht-probe.mjs <Ordner mit der .tex> <Datei.tex> <aus> [texbin]
+// Mit ABSTAND=<Punkte> und PROBEN=<Zahl> dichter (etwa ABSTAND=6 PROBEN=2000: neben fast jeder Zeile ein Strich, dann
+// in vier Spalten, damit benachbarte Striche keine Gruppe bilden).
 // Schreibt nur in den Wegwerf-Ordner (auch das Schreib-Budget des Helfers) und nach <aus>; kein Server, kein iCloud.
 import fs from "node:fs";
 import os from "node:os";
@@ -115,11 +117,12 @@ if (lastPDF) fs.writeFileSync(path.join(outDir, "lang.pdf"), lastPDF);
 const before = rowsNow();
 const firsts = [...before.entries()].map(([key, rows]) => ({ key, row: rows[0] })).sort((p, q) => p.row.y - q.row.y);
 const spaced = [];
-for (const c of firsts) if (!spaced.length || c.row.y - spaced[spaced.length - 1].row.y >= 30) spaced.push(c);
-const step = Math.max(1, Math.ceil(spaced.length / 80));
+const gap = Number(process.env.ABSTAND ?? 30), most = Number(process.env.PROBEN) || 80;
+for (const c of firsts) if (!spaced.length || c.row.y - spaced[spaced.length - 1].row.y >= gap) spaced.push(c);
+const step = Math.max(1, Math.ceil(spaced.length / most));
 const samples = spaced.filter((_, i) => i % step === 0);
 samples.forEach((s, i) => {
-  const x = i % 2 ? 740 : 700, y = s.row.y - 3;
+  const x = gap < 30 ? 700 + (i % 4) * 40 : i % 2 ? 740 : 700, y = s.row.y - 3;
   // Die Nummer der Probe steckt in der Farbe: Beim Verschieben bekommt ein Strich eine neue ID, die Farbe bleibt
   const w = { ink: "pen", c: [i / 10000, 0, 0, 1], p: [[x, y, 0, 2, 2, 1, 1, 0, 0], [x + 8, y + 2, 0.1, 2, 2, 1, 1, 0, 0]], pk: "QQ==" };
   strokes.set(L.strokeID(w), { doc: ra.doc, data: JSON.stringify(w), seq: ++seq });
