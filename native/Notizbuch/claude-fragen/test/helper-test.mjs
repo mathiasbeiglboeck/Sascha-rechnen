@@ -106,7 +106,10 @@ let helper = null;
 const setHelp = (version) => fs.writeFileSync(path.join(FAKE, "help.json"), JSON.stringify({ version }));
 const setPages = (cfg) => fs.writeFileSync(path.join(FAKE, "pages.json"), JSON.stringify(cfg));
 // tinte: false: Notizen gedruckt wie bisher (die Abschnitte zu „Annotate als Tinte“ schalten sie ein)
-const writeConfig = (extra = {}) => fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({ url: BASE, key: KEY, claude: FAKE_CLAUDE, retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2, pollSeconds: 300, tinte: false, ...extra }), { mode: 0o600 });
+// latex: LaTeX-Modus aus, Projekt-Wurzeln und iCloud-Pfade im Test-Ordner. Ohne das nähme der Test-Helfer am Mac
+// ~/Documents/ClaudeCode als Projekt-Wurzel und meldete die echten Projekte an den Test-Server (RC-Runde 6.12.)
+const writeConfig = (extra = {}) => fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({ url: BASE, key: KEY, claude: FAKE_CLAUDE, retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2, pollSeconds: 300, tinte: false,
+  latex: { an: false, wurzeln: [path.join(TMP, "ClaudeCode")], icloudProjekte: path.join(TMP, "icloud-lokal"), icloud: path.join(TMP, "icloud-drive") }, ...extra }), { mode: 0o600 });
 const logText = () => fs.readFileSync(path.join(HOME, "helfer.log"), "utf8");
 const promptOf = (c) => c.args[c.args.indexOf("-p") + 1];
 const systemOf = (c) => c.args[c.args.indexOf("--append-system-prompt") + 1];

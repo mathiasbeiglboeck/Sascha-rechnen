@@ -58,6 +58,10 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   console.log(`latexmk fehlt in ${texbin}: nur die reinen Teile getestet`);
 } else {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-a4-")));
+  // Am Mac lägen sonst echte Ordner im Weg: das Schreib-Budget des Helfers (BETTERNOTES_HELFER_HOME), die iCloud-Projekte
+  // (~/Documents/ClaudeCode/Notizbuch) und iCloud Drive (RC-Runde 6.12.)
+  process.env.BETTERNOTES_HELFER_HOME = path.join(root, "helfer");
+  fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
   const icloud = path.join(root, "iCloud Drive");
   const local = path.join(root, "ClaudeCode", "Notizbuch");
   fs.mkdirSync(icloud, { recursive: true });

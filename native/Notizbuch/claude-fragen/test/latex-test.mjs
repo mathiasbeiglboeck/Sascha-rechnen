@@ -67,6 +67,10 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   console.log(`latexmk fehlt in ${texbin}: nur die reinen Teile getestet`);
 } else {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-latex-")));
+  // Am Mac lägen sonst echte Ordner im Weg: das Schreib-Budget des Helfers (BETTERNOTES_HELFER_HOME), die iCloud-Projekte
+  // (~/Documents/ClaudeCode/Notizbuch) und iCloud Drive (RC-Runde 6.12.)
+  process.env.BETTERNOTES_HELFER_HOME = path.join(root, "helfer");
+  fs.mkdirSync(process.env.BETTERNOTES_HELFER_HOME, { recursive: true });
   const proj = path.join(root, "Exciting Games");
   fs.mkdirSync(proj);
   fs.writeFileSync(path.join(proj, "notizbuch.json"), JSON.stringify({ ordner: "Exciting Games", ansicht: "lang" }));
@@ -99,7 +103,8 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   };
   const upload = async (p, bytes) => { pdfs.set(p, bytes); };
   const logs = [];
-  const H = L.create({ api, upload, log: (...a) => logs.push(a.join(" ")), getConfig: () => ({ latex: { wurzeln: [root], texbin } }) });
+  const H = L.create({ api, upload, log: (...a) => logs.push(a.join(" ")), getConfig: () => ({ latex: { wurzeln: [root], texbin,
+    icloudProjekte: path.join(root, "icloud-lokal"), icloud: path.join(root, "icloud-drive") } }) });
 
   ok(L.findProjects([root]).length === 1, "Projekt gefunden");
   ok(JSON.stringify(L.mainFiles(L.findProjects([root])[0])) === '["antrag.tex"]', "Hauptdatei");
