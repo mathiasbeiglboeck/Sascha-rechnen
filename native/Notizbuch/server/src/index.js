@@ -1592,6 +1592,8 @@ function publicAsk(r) {
     created: r.created, updated: r.updated, answer: r.answer, note: r.note,
     from: info.from || null, v: r.v,
     ...(info.mode ? { mode: info.mode } : {}),
+    // Typeset an einer Lücke: deren Kennung (die Apps zeigen dort „Typesetting …“)
+    ...(info.luecke ? { luecke: info.luecke } : {}),
     ...(Array.isArray(info.notes) ? { notes: info.notes } : {}),
   };
 }

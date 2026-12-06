@@ -176,7 +176,8 @@ await api("PUT", `/api/library/${pdfDoc}`, { key: WK, json: { ...meta(pdfDoc, "P
 const askId = crypto.randomUUID();
 r = await api("PUT", `/api/doc/${pdfDoc}/asks/${askId}`, { key: WK, body: form({ anchor: { page: 1, x: 10, y: 20, w: 100, h: 40 }, pv: 3,
   effort: "quick", mode: "typeset", luecke: "gap-1", created: now() }) });
-ok(r.status === 200 && r.data.asks.some((a) => a.id === askId && a.mode === "typeset"), "Walter stellt eine Typeset-Frage", r.data);
+ok(r.status === 200 && r.data.asks.some((a) => a.id === askId && a.mode === "typeset" && a.luecke === "gap-1"),
+  "Walter stellt eine Typeset-Frage (die Apps sehen die Lücke)", r.data);
 r = await api("POST", `/api/asks/${askId}/claim`, { json: { lease: 120 } });
 ok(r.status === 200 && r.data.konto === W && r.data.luecke === "gap-1" && r.data.mode === "typeset", "der Helfer sieht Konto, Modus und Lücke", r.data);
 await api("PUT", `/api/asks/${askId}/answer`, { json: { claim: r.data.claim, error: "Test" } });
@@ -222,7 +223,7 @@ ok(r.status === 200, "der Helfer meldet die Tagessummen", r.data);
 r = await api("PUT", "/api/nutzung", { json: { tage: [{ konto: "haupt", tag: heute, eingabe: 1500, ausgabe: 300, cacheSchreiben: 50, cacheLesen: 6000, kosten: 0.2, laeufe: 4 }] } });
 r = await api("GET", "/api/nutzung");
 const hk = r.data.konten.find((k) => k.id === "haupt"), wk = r.data.konten.find((k) => k.id === W);
-ok(hk?.woche.eingabe === 1500 && hk.woche.laeufe === 4 && wk?.woche.ausgabe === 100 && r.data.limit?.sevenDay?.utilization === 0.31,
+ok(hk?.woche.eingabe === 1500 && hk.woche.laeufe === 4 && wk?.woche.ausgabe === 100 && r.data.limit?.arten?.sevenDay?.utilization === 0.31 && r.data.limit?.gemeldet > 0,
   "Mathias sieht beide Wochensummen und das Limit (die letzte Meldung je Tag gilt)", r.data);
 ok(r.data.konten[0].id === "haupt" && /^\d{4}-\d{2}-\d{2}$/.test(r.data.wocheAb), "eigenes Konto zuerst, Woche ab Montag", r.data.wocheAb);
 r = await api("GET", "/api/nutzung", { key: WK });

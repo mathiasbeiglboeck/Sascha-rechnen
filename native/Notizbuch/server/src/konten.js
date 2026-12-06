@@ -532,8 +532,9 @@ export const kontenMethods = {
     const konten = [...sums.entries()].map(([id, s]) => ({ id, name: names.get(id) || id, ...s }))
       .sort((a, b) => (a.id === who.id ? -1 : b.id === who.id ? 1 : a.name.localeCompare(b.name)));
     const lim = this.sql.exec("SELECT v, t FROM kv WHERE k = 'limit'").toArray()[0];
+    // Je Art des Limits (etwa five_hour, seven_day) {status, resetsAt, utilization, overage, t}; gemeldet: wann zuletzt
     let limit = null;
-    try { limit = lim ? { ...JSON.parse(lim.v), gemeldet: lim.t } : null; } catch {}
+    try { limit = lim ? { arten: JSON.parse(lim.v), gemeldet: lim.t } : null; } catch {}
     return { heute: today, wocheAb: monday, konten, limit };
   },
 };
