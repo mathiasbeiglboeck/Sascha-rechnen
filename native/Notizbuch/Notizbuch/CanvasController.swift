@@ -104,6 +104,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private let notesOverlay = NotesOverlay()
     /// Suche im gedruckten Text des PDFs (Lupe in der Leiste): Stand und Treffer, über den Seiten unter der Tinte
     let finder = PDFFinder()
+    /// So viel ist der untere Rand der Leinwand gerade größer, weil die Tastatur der Suche sie verdeckt
+    fileprivate var findKeyboardInset: CGFloat = 0
     /// Stand der Suche fürs Feld unter der Leiste („3 of 12“ …)
     var onFindStatus: (FindStatus) -> Void = { _ in }
     private let askTap = MarkTapGesture()
@@ -223,6 +225,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         finder.anchor = { [weak self] in self?.findAnchor() ?? (0, 0) }
         finder.onReveal = { [weak self] in self?.revealFind($0) }
         finder.onStatus = { [weak self] in self?.onFindStatus($0) }
+        finder.onKeyboard = { [weak self] in self?.findKeyboardChanged() }
 
         // Eigener Radierer: kleiner Kreis, löscht jeden Strich, den der Kreis berührt
         eraserGesture.addTarget(self, action: #selector(handleErase(_:)))
@@ -3252,6 +3255,42 @@ extension CanvasController {
         return (top, max(bottom, top + 40))
     }
 
+    /// Die Tastatur der Suche kam, ging oder änderte ihre Größe. So weit sie die Leinwand verdeckt, wird deren unterer
+    /// Rand größer: Sonst ließe sich das Ende des Dokuments nie über die Tastatur schieben, und ein Treffer dort bliebe
+    /// unter ihr (Test S13 am Mac, 6.12.). Danach den aktuellen Treffer frei zeigen, falls er zu sehen war und die
+    /// Tastatur ihn jetzt verdeckt (wer weggescrollt hat, bleibt, wo er ist). Geht sie weg oder die Suche zu, kommt der
+    /// alte Rand zurück, und eine Ansicht jenseits des Endes rückt ans Ende
+    fileprivate func findKeyboardChanged() {
+        guard k > 0 else { return }
+        let s = k * canvas.zoomScale
+        var onScreen = false
+        if finder.isOpen, let r = finder.currentBounds {
+            let y0 = r.minY * s - canvas.contentOffset.y, y1 = r.maxY * s - canvas.contentOffset.y
+            onScreen = y1 > 0 && y0 < canvas.bounds.height
+        }
+        var covered: CGFloat = 0
+        if finder.isOpen, let keyboard = finder.keyboardFrame, let space = view.window?.windowScene?.screen.coordinateSpace {
+            let r = view.convert(keyboard, from: space), frame = canvas.frame
+            if r.height > 0, r.minY < frame.maxY, r.maxY > frame.minY, r.maxX > frame.minX, r.minX < frame.maxX {
+                covered = frame.maxY - r.minY
+            }
+        }
+        let base = canvas.contentInset.bottom - findKeyboardInset
+        let extra = max(covered + 24 - base, 0)
+        if abs(extra - findKeyboardInset) > 0.5 {
+            let delta = extra - findKeyboardInset
+            findKeyboardInset = extra
+            canvas.contentInset.bottom += delta
+            canvas.verticalScrollIndicatorInsets.bottom += delta
+            let top = canvas.contentInset.top
+            let maxY = max(canvas.contentSize.height + canvas.contentInset.bottom - canvas.bounds.height, -top)
+            if canvas.contentOffset.y > maxY + 0.5 {
+                canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: maxY), animated: true)
+            }
+        }
+        if covered > 0, onScreen, let r = finder.currentBounds { revealFind(r) }
+    }
+
     /// Den aktuellen Treffer zeigen (`r` in Seitenpunkten): Liegt er nicht gut sichtbar im freien Bereich, rückt er auf
     /// ein Drittel von dessen Höhe; quer nur, wenn er seitlich hinausragt (hineingezoomt). Weite Sprünge ohne
     /// Animation (sonst zeichnete sie alle Seiten dazwischen), danach die Tinte neu wie nach einem Seitensprung
@@ -3286,10 +3325,22 @@ extension CanvasController {
         var text = finder.debugState()
         let s = k * canvas.zoomScale
         text += String(format: ", Zoom %.2f, oben y %.0f", canvas.zoomScale, (canvas.contentOffset.y + canvas.contentInset.top) / max(s, 0.001))
+        func window(_ r: CGRect) -> CGRect {
+            canvas.convert(CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s), to: nil)
+        }
         if let r = finder.currentBounds {
-            let w = canvas.convert(CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s), to: nil)
+            let w = window(r)
             text += String(format: ", im Fenster x %.1f…%.1f y %.1f…%.1f", w.minX, w.maxX, w.minY, w.maxY)
         }
+        // Über mehrere Zeilen: jede Zeile einzeln (pixel.mjs prüft je Zeile)
+        let lines = finder.currentRects
+        if lines.count > 1 {
+            text += ", Zeilen im Fenster " + lines.map { r -> String in
+                let w = window(r)
+                return String(format: "[x %.1f…%.1f y %.1f…%.1f]", w.minX, w.maxX, w.minY, w.maxY)
+            }.joined(separator: " ")
+        }
+        text += String(format: ", unterer Rand %.0f (Tastatur +%.0f)", canvas.contentInset.bottom, findKeyboardInset)
         let band = findFreeBand()
         text += String(format: ", frei %.0f…%.0f", band.top, band.bottom)
         if let page { text += ", Seite \(page): " + finder.debugHits(page: page) }

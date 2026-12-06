@@ -327,7 +327,8 @@ struct EditorView: View {
                     tools.closeFind()
                 } else {
                     if !tools.findShown { tools.openFind() }
-                    if let q = value("q") {
+                    // Kein PDF: bleibt zu, und die Eingabe bleibt die alte (wie beim Tippen, das hier nicht geht)
+                    if tools.findShown, let q = value("q") {
                         tools.findText = q
                         tools.canvas?.findTextChanged(q, immediately: true)
                     }
