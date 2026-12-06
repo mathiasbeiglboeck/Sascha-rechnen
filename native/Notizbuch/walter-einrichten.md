@@ -10,10 +10,27 @@ Jeder Schritt hier nur mit Mathias' OK. Nichts davon läuft von selbst.
 
 ## 1. Server und Helfer (zugleich Mathias' eigenes Update)
 
+Am Pro, im Terminal:
+
 ```sh
 ~/Documents/ClaudeCode/Sascha/notizbuch-server-aktualisieren.sh claude/project-thread-o5pd5k
 cd ~/Documents/ClaudeCode/Sascha/notizbuch-build && zsh native/Notizbuch/claude-fragen/einrichten.sh
 ```
+
+Der Server lief am 6.12. früh noch mit 56b1451 (Deploy 5.12. 23:44); das ist ein Vorfahre von o5pd5k, das Update
+nimmt also nichts weg.
+
+## 1b. Mathias' App 287 aufs iPad Pro (nach Schritt 1)
+
+Die App braucht den neuen Server. Am Air, iPad Pro per Kabel am Air, eine Zeile:
+
+```sh
+P=mathiasbeiglbock@mathiass-macbook-pro:Documents/ClaudeCode/Sascha/notizbuch-patches/luecken-teilen-287; scp $P/Notizbuch-287.zip $P/ipad-installieren.sh /tmp/ && zsh /tmp/ipad-installieren.sh
+```
+
+Das Skript prüft Bundle-ID und Nummer der App, sichert vorher die Daten der App auf den Schreibtisch des Air und
+installiert über die alte App (nichts wird gelöscht). App 287 = Commit 0ee6f97: Lücken und Typeset, Ordner teilen,
+Nutzung (Zahnrad › Sync), Annotate als Tinte, Suche im PDF, A4 gestapelt, neues Lasso-Menü.
 
 ## 2. Walters Konto
 
@@ -35,8 +52,8 @@ Share › Collaborate, Walters Apple-ID, „Can make changes“. Darin landen al
 
 1. App Store Connect › Apps › + › New App: iOS, Name im Store eindeutig (etwa „Notizbuch Walter“; auf dem iPad heißt
    die App trotzdem „Notizbuch“), Sprache English, Bundle-ID `de.beiglboeck.notizbuch.walter`, SKU `notizbuch-walter`.
-   Fehlt die Bundle-ID in der Liste: erst Schritt 2 (das Archiv registriert sie), oder unter developer.apple.com ›
-   Identifiers anlegen.
+   Fehlt die Bundle-ID in der Liste: erst das Archiv bauen (Punkt 2 hier, es registriert sie), oder unter
+   developer.apple.com › Identifiers anlegen.
 2. Archiv bauen (lädt nichts hoch): `cd ~/Documents/ClaudeCode/Sascha/notizbuch-build/native/Notizbuch && ./build-walter.sh archive`
 3. Hochladen: `./build-walter.sh upload`. Die Verschlüsselungsfrage ist beantwortet (keine eigene Verschlüsselung).
 4. TestFlight › External Testing › neue Gruppe „Walter“ › Tester: Walters E-Mail-Adresse. Der erste Build braucht Apples
