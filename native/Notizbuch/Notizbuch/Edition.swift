@@ -1,9 +1,10 @@
 import Foundation
 
 /// Welche Ausgabe der App das ist (Wunsch 6.12.): Mathias' volle App oder Walters vereinfachte. Walters App wird mit
-/// BN_EDITION=walter gebaut (build-walter.sh) und hat eine eigene Bundle-ID, ein eigenes Konto am Server und ein kürzeres
-/// Menü: kein „Send to Claude / ChatGPT“, keine Lernwörter, kein Zeigestift, kein Live-Teilen; im Lasso-Menü Typeset,
-/// + Space, Edit, Edit+, Annotate, Annotate+, Ask, Ask+ (keine Suggestions) und von PencilKit Cut, Copy, Delete
+/// BN_EDITION=walter gebaut (build-walter.sh) und hat eine eigene Bundle-ID, ein eigenes Link-Schema (notizbuch-walter),
+/// ein eigenes Konto am Server und ein kürzeres Menü: kein „Send to Claude / ChatGPT“, keine Lernwörter, kein
+/// Zeigestift; im Lasso-Menü Typeset, + Space, Edit, Edit+, Annotate, Annotate+, Ask, Ask+ (keine Suggestions) und von
+/// PencilKit Cut, Copy, Delete. Live-Teilen per Link hat er seit 6.12. abends auch (Wunsch Mathias)
 enum Edition {
     static let isWalter: Bool = {
         #if DEBUG

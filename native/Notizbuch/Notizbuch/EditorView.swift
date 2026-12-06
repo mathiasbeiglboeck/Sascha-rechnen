@@ -578,16 +578,14 @@ struct ToolBar: View {
 
     private func shareMenuButton(_ wide: Bool) -> some View {
         Menu {
-            // Walters App: nur Exportieren (kein Live-Teilen, keine Ausgänge an Claude und ChatGPT)
-            if !Edition.isWalter {
-                Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
-                if tools.guests != nil {
-                    Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
-                        Label("Stop Live Sharing", systemImage: "xmark.circle")
-                    }
+            // Live-Teilen per Link auch in Walters App (Wunsch 6.12. abends); dort nur keine Ausgänge an Claude und ChatGPT
+            Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
+            if tools.guests != nil {
+                Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
+                    Label("Stop Live Sharing", systemImage: "xmark.circle")
                 }
-                Divider()
             }
+            Divider()
             Button { share(.pagePDF) } label: { Label("This Page as PDF", systemImage: "doc") }
             Button { share(.pageImage) } label: { Label("This Page as Image", systemImage: "photo") }
             Button { share(.documentPDF) } label: { Label("Everything as PDF", systemImage: "doc.on.doc") }

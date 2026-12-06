@@ -39,9 +39,15 @@ cd ~/Documents/ClaudeCode/Sascha/notizbuch-build/native/Notizbuch && ./walter-ko
 ```
 
 Legt das Konto `walter` an (Name Walter Schachermayer, Wurzel `Walter`), gibt dem Hauptkonto den Namen „Mathias“ (so
-steht es bei geteilten Ordnern) und gibt Walters Einrichtungslink aus: `notizbuch://setup?url=…&key=walter.…`. Der Link
-ist sein persönlicher Schlüssel. `./walter-konto.sh link` zeigt ihn wieder, `sperren` macht einen neuen (der alte gilt dann
-nicht mehr), `aus` schaltet das Konto ab (seine Dokumente bleiben).
+steht es bei geteilten Ordnern) und gibt Walters Einrichtungslink aus: `notizbuch-walter://setup?url=…&key=walter.…`,
+darunter Server und Key einzeln zum Eintippen. Der Link ist sein persönlicher Schlüssel. `./walter-konto.sh link` zeigt
+ihn wieder (ändert nichts am Konto), `sperren` macht einen neuen (der alte gilt dann nicht mehr), `aus` schaltet das
+Konto ab (seine Dokumente bleiben).
+
+Eigenes Link-Schema seit 6.12. abends: Walters App nimmt `notizbuch-walter://` an, Mathias' App `notizbuch://`, beide
+lesen beim Einsetzen beide. So landet Walters Link auf einem iPad mit beiden Apps nie in Mathias' App. Der erste
+TestFlight-Build 1.294 (294) kennt nur `notizbuch://setup?…` (gleicher Rest). Mit ihm auf Mathias' iPad: Link nicht
+öffnen, Server und Key in Walters App von Hand eintragen.
 
 Walters Name steht bei geteilten Ordnern und ist der Autor jeder neuen .tex, die er anlegt, auch in einem mit ihm
 geteilten Ordner (legt Mathias eine an, ist er es). Ein Konto, das noch „Walter“ heißt, bekommt beim erneuten Aufruf
@@ -66,15 +72,25 @@ Share › Collaborate, Walters Apple-ID, „Can make changes“. Darin landen al
 
 TestFlight-Builds laufen nach 90 Tagen ab: rechtzeitig `archive` und `upload` wiederholen.
 
+Weitere Builds: Die Version bleibt 1.294, nur die Build-Nummer steigt (`BN_NUMBER` = Zahl der Commits, muss größer als
+die letzte sein). Apple prüft meist nur den ersten Build einer Version für externe Tester. Die interne Gruppe „Intern“
+(Mathias) bekommt jeden Build von selbst; der Gruppe „Walter“ muss man ihn in App Store Connect zuordnen (TestFlight ›
+Build › Groups › +), dann bekommt Walter eine Mitteilung und aktualisiert in TestFlight.
+
 ## 5. Walter
 
-TestFlight-Einladung annehmen, „Notizbuch“ installieren, den Einrichtungslink auf dem iPad antippen, „Apply“. In den
-Einstellungen steht dann unter Account „Walter Schachermayer“.
+TestFlight-Einladung annehmen, „Notizbuch“ installieren, dann den Einrichtungslink auf dem iPad antippen (in der
+Mail-App), „Apply“. Ist der Link nicht antippbar: kopieren, in Walters App auf der Startseite links oben das Zahnrad ›
+„Setup Link“ › Paste › „Apply“ (ab dem zweiten Build). Oder Server und Key von Hand eintragen. In den Einstellungen
+steht dann unter Account „Walter Schachermayer“. Ohne Verbindung legt „Neuer Ordner“ nichts an, sondern sagt, dass
+erst der Link nötig ist (sonst entstünde ein gewöhnlicher Ordner ohne „New LaTeX Document“; einen solchen macht lange
+Drücken › „Make iCloud Project“ zum Projekt).
 
 ## Was Walters Ausgabe anders macht
 
-Gebaut mit `BN_EDITION=walter` (Edition.swift): Lasso-Menü Typeset, + Space, Edit, Edit+, Ask, Ask+ und Cut, Copy,
-Delete (keine Suggestions, kein Annotate, kein Duplicate); kein „Send to Claude/ChatGPT“, kein Live-Teilen, kein
-Zeigestift, keine Lernwörter; jeder neue Ordner ist ein Projekt am Mac in seinem iCloud-Ordner. Er sieht nur seine
+Gebaut mit `BN_EDITION=walter BN_URL_SCHEME=notizbuch-walter` (Edition.swift): Lasso-Menü Typeset, + Space, Edit,
+Edit+, Annotate, Annotate+, Ask, Ask+ und Cut, Copy, Delete (keine Suggestions, kein Duplicate; Annotate seit Mathias'
+Wahl am 6.12. abends überall, wie bei ihm); Live-Teilen per Link ja (seit 6.12. abends); kein „Send to
+Claude/ChatGPT“, kein Zeigestift, keine Lernwörter; jeder neue Ordner ist ein Projekt am Mac in seinem iCloud-Ordner. Er sieht nur seine
 eigenen Ordner und die, die Mathias mit ihm teilt; der Nutzungszähler zeigt ihm nur seine eigene Woche, Mathias
 beide.

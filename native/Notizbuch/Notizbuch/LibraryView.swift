@@ -435,16 +435,19 @@ private struct SetupLink {
         self.init(server: server, key: key)
     }
 
-    /// Aus eingesetztem Text: der erste Einrichtungslink darin. Leerzeichen und Zeilenumbrüche zählen nicht (eine Mail
-    /// bricht lange Links manchmal um)
+    /// Aus eingesetztem Text, etwa einer ganzen Mail: der erste Einrichtungslink darin, bis zum nächsten Leerraum oder
+    /// Zeichen, das in so einem Link nicht vorkommt (etwa > oder "). Satzzeichen am Ende („…&key=walter.abc.“) gehören
+    /// nicht dazu: Schlüssel enden nie darauf
     init?(text: String) {
-        let joined = text.components(separatedBy: .whitespacesAndNewlines).joined()
-        for scheme in Self.schemes.sorted(by: { $0.count > $1.count }) {
-            guard let start = joined.range(of: scheme + "://setup", options: .caseInsensitive) else { continue }
-            // Bis zum Ende oder bis zu einem Zeichen, das in so einem Link nicht vorkommt (etwa > oder ")
-            let rest = joined[start.lowerBound...]
-            let end = rest.firstIndex(where: { "<>\"'()[]{}".contains($0) }) ?? rest.endIndex
-            if let url = URL(string: String(rest[..<end])), let link = SetupLink(url: url) {
+        let schemes = Self.schemes.sorted(by: { $0.count > $1.count })
+            .map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        guard let regex = try? NSRegularExpression(pattern: "(?:\(schemes))://setup[^\\s<>\"'()\\[\\]{}]*",
+                                                   options: .caseInsensitive) else { return nil }
+        let ns = text as NSString
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            var candidate = ns.substring(with: match.range)
+            while let last = candidate.last, ".,;:!?".contains(last) { candidate.removeLast() }
+            if let url = URL(string: candidate), let link = SetupLink(url: url) {
                 self = link
                 return
             }

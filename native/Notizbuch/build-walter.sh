@@ -1,6 +1,6 @@
 #!/bin/bash
 # Walters App (Wunsch 6.12.): dieselbe App, gebaut mit BN_EDITION=walter (Edition.swift: kürzeres Lasso-Menü, keine
-# Ausgänge an Claude/ChatGPT, keine Lernwörter, kein Zeigestift, kein Live-Teilen; jeder neue Ordner ist ein Projekt am
+# Ausgänge an Claude/ChatGPT, keine Lernwörter, kein Zeigestift; Live-Teilen ja; jeder neue Ordner ist ein Projekt am
 # Mac), eigener Bundle-ID und dem Namen „Notizbuch“ auf dem Home-Bildschirm. Konto und Server stellt der
 # Einrichtungslink ein (notizbuch-walter://setup?url=…&key=…, siehe walter-einrichten.md). Eigenes Link-Schema
 # (BN_URL_SCHEME, seit 6.12.): Auf einem Gerät mit beiden Apps landet Walters Link so nie in Mathias' App.
