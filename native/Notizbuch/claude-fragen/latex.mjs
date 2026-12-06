@@ -110,8 +110,9 @@ const MIN_GAP = 12;
 // ---------- SyncTeX lesen ----------
 
 /// Liest eine SyncTeX-Datei (Text). Ergebnis: inputs (Nummer → Pfad), rows: die gesetzten Zeilen (hbox direkt in einer
-/// vbox), je {page, v (Grundlinie, bp ab Seitenoberkante), top, bottom, tag, line}; tag/line ist die Quellzeile, aus der
-/// das meiste in dieser Zeile stammt.
+/// vbox), je {page, v (Grundlinie, bp ab Seitenoberkante), top, bottom, x (linker Rand, bp ab Papierkante), w (Breite),
+/// tag, line}; tag/line ist die Quellzeile, aus der das meiste in dieser Zeile stammt. x und w braucht Annotate für die
+/// Ränder (annotate.mjs); ältere Stände (stand/sync.json bis 6.12.) haben sie nicht.
 export function parseSynctex(text) {
   const inputs = new Map();
   let unit = 1, mag = 1000, xo = 0, yo = 0;
@@ -132,6 +133,7 @@ export function parseSynctex(text) {
     else if (l.startsWith("Content:")) { i++; break; }
   }
   const toBP = (sp) => ((sp * unit) / 65536) * PT_TO_BP * (mag / 1000) + yo * 0;
+  const r2 = (v) => Math.round(v * 100) / 100;
   void xo;
   for (; i < lines.length; i++) {
     const l = lines[i];
@@ -171,7 +173,8 @@ export function parseSynctex(text) {
       // Eine Zeile: eine hbox direkt in einer vbox (oder auf der Seite), mit Breite
       if (c === "(" && (!parent || parent.kind === "[") && Number(m[5]) > 0) {
         const H = Number(m[6]) || 0, D = Number(m[7]) || 0;
-        row = { page, v: toBP(v), top: toBP(v - H), bottom: toBP(v + D), tag, line };
+        row = { page, v: toBP(v), top: toBP(v - H), bottom: toBP(v + D), x: r2(toBP(Number(m[3]))), w: r2(toBP(Number(m[5]))),
+          tag, line };
       }
       // Liegt die Box in einer Zeile, zählt ihr Inhalt für diese Zeile
       const owner = row ? null : parent && (parent.row ? parent : parent.owner);
@@ -702,7 +705,9 @@ export function syncFiles(dir) {
 export function create({ api, upload, log, getConfig, now = Date.now, run = runFile }) {
   const busy = new Set(); // Dokumente, die gerade gesetzt werden (Schlüssel: Projektordner + Datei)
   const watched = new Map(); // Schlüssel → {stamp, since}
-  const held = new Set(); // Projektordner, in denen gerade ein Auftrag läuft: erst danach setzen (buildProject)
+  // Projektordner, in denen gerade ein Auftrag läuft: erst danach setzen (buildProject). Gezählt: Annotate hält das
+  // Projekt im Helfer über den ganzen Auftrag (bis die Tinte steht), latexClaude darin noch einmal
+  const held = new Map();
   const lastBuilt = new Map(); // Schlüssel → Zeit des letzten Setzlaufs (für den Mindestabstand, siehe gapMs)
   const throttled = new Set(); // Schlüssel, deren Warten auf den Mindestabstand schon im Protokoll steht
   let timer = null;
@@ -1853,11 +1858,44 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     return h.ok ? h.output.trim() : null;
   }
 
-  const hold = (dir, on) => { if (on) held.add(dir); else held.delete(dir); };
+  const hold = (dir, on) => {
+    const n = (held.get(dir) || 0) + (on ? 1 : -1);
+    if (n > 0) held.set(dir, n);
+    else held.delete(dir);
+  };
+
+  /// Was Annotate in einem LaTeX-Dokument braucht (annotate.mjs, latexNotes): die Seiten im Notizbuch (bp), die
+  /// SyncTeX-Zeilen des Stands dort, je tag die Datei relativ zum Projekt, wenn diese Zeilen ihre waagrechte Lage nicht
+  /// kennen (Stand von vor 6.12.) die Zeilen des A4-Laufs dafür (gleicher Satzspiegel), und source(Datei): ihr Text in
+  /// diesem Stand. null: noch nie gesetzt
+  function standInfo(project, file) {
+    const dir = docDir(project, file);
+    const z = readJSON(path.join(dir, "zustand.json"), null);
+    const sync = z?.pages?.length ? standSync(dir) : null;
+    if (!sync) return null;
+    const files = new Map();
+    for (const [tag, p] of sync.inputs) {
+      const rel = path.relative(project.dir, path.resolve(project.dir, p));
+      if (!rel.startsWith("..") && !path.isAbsolute(rel) && !rel.startsWith(".notizbuch")) files.set(tag, rel);
+    }
+    let a4rows = null;
+    if (!sync.rows.some((r) => Number.isFinite(r.x) && Number.isFinite(r.w))) {
+      try { a4rows = readSynctex(path.join(dir, "a4", file.replace(/\.tex$/, "") + ".synctex.gz")).rows; } catch {}
+    }
+    // Die Quellen dieses Stands (stand/quellen/): Formeln stehen in SyncTeX bei der Zeile ihres Endes (annotate.mjs
+    // mathSpan)
+    const quellen = path.join(dir, "stand", "quellen");
+    const source = (rel) => {
+      const p = path.resolve(quellen, rel);
+      if (!p.startsWith(quellen + path.sep)) return null;
+      try { return fs.readFileSync(p, "utf8"); } catch { return null; }
+    };
+    return { pages: z.pages, rows: sync.rows, files, a4rows, view: z.ansicht || null, source };
+  }
 
   return { start, tick, build, compile, compileA4, hold, icloudSync, folderSync, createProject, adoptIcloudFolders, newTex,
-    isA4, findDoc, sourceSpot, projectStamp, buildProject, commit, budget, spend, gapMs, cfg, lueckenTick, luecke,
-    lueckeEntfernen, gapAnchor, kontenHolen, kontoFor };
+    isA4, findDoc, sourceSpot, standInfo, strokes, projectStamp, buildProject, commit, budget, spend, gapMs, cfg,
+    lueckenTick, luecke, lueckeEntfernen, gapAnchor, kontenHolen, kontoFor };
 }
 
 function runFile(bin, args, { cwd, env, timeout }) {
