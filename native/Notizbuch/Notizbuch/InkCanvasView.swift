@@ -719,13 +719,22 @@ final class InkCanvasView: PKCanvasView {
 
     /// PencilKits Einträge sind UIActions mit zufälliger Kennung, daher zählt ihr Titel; Befehle zählen am Selektor
     private static func isHidden(_ element: UIMenuElement) -> Bool {
-        if let action = element as? UIAction { return hiddenTitles.contains(action.title) }
+        if let action = element as? UIAction {
+            return hiddenTitles.contains(action.title) || (Edition.isWalter && walterHiddenTitles.contains(action.title))
+        }
         if let command = element as? UICommand {
             return command.action == #selector(UIResponderStandardEditActions.selectAll(_:))
                 || NSStringFromSelector(command.action).lowercased().contains("insertspace")
         }
         return false
     }
+
+    /// Walters App (Wunsch 6.12.: im Lasso-Menü nur Cut, Copy, Delete von PencilKit): ohne „Duplizieren“
+    private static let walterHiddenTitles: Set<String> = Set(["Duplicate"].flatMap { key in
+        [key, "Duplizieren"] + [Bundle(for: PKCanvasView.self), Bundle(for: UIView.self)].map {
+            $0.localizedString(forKey: key, value: key, table: "Localizable")
+        }
+    })
 
     /// „Alles auswählen“, „Leerzeile einfügen“ und „Leerzeile oben einfügen“, so wie PencilKit sie selbst übersetzt
     /// (Schlüssel aus PencilKit.framework/…/Localizable.strings)

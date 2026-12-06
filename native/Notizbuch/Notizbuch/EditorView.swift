@@ -469,7 +469,10 @@ struct ToolBar: View {
                 // Am iPhone ist zu wenig Platz: Werkzeuge in einem Menü
                 modeMenu(wide)
             } else {
-                modeButton(.pointer, symbol: "scribble", tint: Color(uiColor: PointerOverlay.ownColor))
+                // Zeigestift nur in Mathias' App (Vorführen beim Live-Teilen)
+                if !Edition.isWalter {
+                    modeButton(.pointer, symbol: "scribble", tint: Color(uiColor: PointerOverlay.ownColor))
+                }
                 modeButton(.eraser, symbol: "eraser")
                 modeButton(.lasso, symbol: "lasso")
             }
@@ -575,25 +578,30 @@ struct ToolBar: View {
 
     private func shareMenuButton(_ wide: Bool) -> some View {
         Menu {
-            Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
-            if tools.guests != nil {
-                Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
-                    Label("Stop Live Sharing", systemImage: "xmark.circle")
+            // Walters App: nur Exportieren (kein Live-Teilen, keine Ausgänge an Claude und ChatGPT)
+            if !Edition.isWalter {
+                Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
+                if tools.guests != nil {
+                    Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
+                        Label("Stop Live Sharing", systemImage: "xmark.circle")
+                    }
                 }
+                Divider()
             }
-            Divider()
             Button { share(.pagePDF) } label: { Label("This Page as PDF", systemImage: "doc") }
             Button { share(.pageImage) } label: { Label("This Page as Image", systemImage: "photo") }
             Button { share(.documentPDF) } label: { Label("Everything as PDF", systemImage: "doc.on.doc") }
-            Divider()
-            Menu {
-                Button { share(.sendTo("claude")) } label: { Label("This Page", systemImage: "doc") }
-                Button { share(.sendDocumentTo("claude")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
-            } label: { Label("Send to Claude", systemImage: "tray.and.arrow.up") }
-            Menu {
-                Button { share(.sendTo("chatgpt")) } label: { Label("This Page", systemImage: "doc") }
-                Button { share(.sendDocumentTo("chatgpt")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
-            } label: { Label("Send to ChatGPT", systemImage: "tray.and.arrow.up") }
+            if !Edition.isWalter {
+                Divider()
+                Menu {
+                    Button { share(.sendTo("claude")) } label: { Label("This Page", systemImage: "doc") }
+                    Button { share(.sendDocumentTo("claude")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
+                } label: { Label("Send to Claude", systemImage: "tray.and.arrow.up") }
+                Menu {
+                    Button { share(.sendTo("chatgpt")) } label: { Label("This Page", systemImage: "doc") }
+                    Button { share(.sendDocumentTo("chatgpt")) } label: { Label("Whole Document", systemImage: "doc.on.doc") }
+                } label: { Label("Send to ChatGPT", systemImage: "tray.and.arrow.up") }
+            }
         } label: {
             Image(systemName: "square.and.arrow.up").cell(wide)
         }
@@ -609,7 +617,9 @@ struct ToolBar: View {
     private func modeMenu(_ wide: Bool) -> some View {
         Menu {
             Button { tools.mode = .pen } label: { Label("Pen", systemImage: "pencil.tip") }
-            Button { tools.mode = .pointer } label: { Label("Pointer", systemImage: "scribble") }
+            if !Edition.isWalter {
+                Button { tools.mode = .pointer } label: { Label("Pointer", systemImage: "scribble") }
+            }
             Button { tools.mode = .eraser } label: { Label("Eraser", systemImage: "eraser") }
             Button { tools.mode = .lasso } label: { Label("Lasso", systemImage: "lasso") }
         } label: {

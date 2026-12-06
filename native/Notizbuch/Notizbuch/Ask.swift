@@ -66,6 +66,8 @@ struct Ask: Codable, Identifiable, Equatable {
     var mode: String?
     /// Notizen auf den Seiten (nur bei mode "write" oder "annotate", sobald beantwortet)
     var notes: [AskNote]?
+    /// "typeset" an einer Lücke (Gaps.swift): deren Kennung. Der Mac schließt sie, sobald die Handschrift gesetzt ist
+    var luecke: String?
 
     // Nur auf diesem Gerät
     /// Die Antwort wurde hier schon angesehen

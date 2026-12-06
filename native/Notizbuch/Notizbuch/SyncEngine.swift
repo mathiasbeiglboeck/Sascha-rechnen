@@ -49,6 +49,19 @@ struct ProjectFolder: Codable {
     var icloud: Bool?
 }
 
+/// Ein geteilter Ordner (Wunsch 6.12.: Ordner zwischen Konten teilen, etwa Walter ↔ Mathias), wie die Bibliothek ihn
+/// meldet: `von` = Name des Kontos, das ihn mit diesem teilt; `mit` = Namen der Konten, mit denen dieses ihn teilt
+struct FolderShare: Codable, Equatable {
+    var von: String?
+    var mit: [String]?
+}
+
+/// Das Konto dieses Geräts (Schlüssel), wie der Server es kennt
+struct AccountInfo: Codable, Equatable {
+    var id: String
+    var name: String
+}
+
 /// Was dieses Gerät über den Sync-Stand eines Dokuments weiß (liegt als sync.json im Dokumentordner)
 struct DocSyncState: Codable {
     /// Höchste Änderungsnummer des Servers, die dieses Gerät kennt
@@ -696,11 +709,18 @@ final class SyncEngine: ObservableObject {
             for doc in store.documents { seqBefore[doc.id] = state(doc.id).seq }
             let lostBefore = lostAtServer
             let arrivalsBefore = foreignArrivals
-            struct Library: Decodable { var docs: [RemoteMeta]; var projekte: [ProjectFolder]? }
+            struct Library: Decodable {
+                var docs: [RemoteMeta]
+                var projekte: [ProjectFolder]?
+                var freigaben: [String: FolderShare]?
+                var konto: AccountInfo?
+            }
             let library = try Self.decoder.decode(Library.self, from: try await request("GET", "/api/library"))
             let remote = library.docs
             // Ältere Server kennen keine Projekt-Ordner: dann bleibt, was zuletzt bekannt war
             if let projects = library.projekte { store.setProjectFolders(projects) }
+            // Geteilte Ordner und Konto (seit 6.12.; ältere Server melden beides nicht, dann bleibt es leer)
+            if let shares = library.freigaben { store.setShares(shares, account: library.konto) }
             var remoteByID: [UUID: RemoteMeta] = [:]
             for r in remote { remoteByID[r.id] = r }
             remoteSeqs = remoteByID.mapValues { $0.strokeSeq ?? 0 }
@@ -1117,12 +1137,14 @@ final class SyncEngine: ObservableObject {
             var span: [Int]?
             var pages: [Int]?
             /// "write": Annotate, Annotate+ („Claude schreiben lassen“) bzw. im LaTeX-Modus Edit, Edit+; "annotate":
-            /// Annotate im LaTeX-Modus; "suggest": Suggestion, Suggestion+ (Vorschlag im LaTeX). "approve" (CLA) und
-            /// "discard" (CLX) schickten nur Apps bis 245
+            /// Annotate im LaTeX-Modus; "suggest": Suggestion, Suggestion+ (Vorschlag im LaTeX); "typeset": Typeset
+            /// (Handschrift in die .tex setzen, seit 6.12.). "approve" (CLA) und "discard" (CLX) schickten nur Apps bis 245
             var mode: String?
+            /// Typeset an einer Lücke: deren Kennung
+            var luecke: String?
         }
         let meta = Meta(anchor: ask.anchor, pv: ask.pv, effort: ask.effort, created: ask.created, from: ask.from ?? "",
-                        span: context?.info.span, pages: context?.info.pages, mode: ask.mode)
+                        span: context?.info.span, pages: context?.info.pages, mode: ask.mode, luecke: ask.luecke)
         part("meta", try JSONEncoder().encode(meta))
         // Die Frage als PNG (Lasso) oder JPEG (∞); der Server erkennt die Art ohnehin an den ersten Bytes
         let jpeg = question.starts(with: [0xFF, 0xD8, 0xFF])
@@ -1201,6 +1223,143 @@ final class SyncEngine: ObservableObject {
     private static func pathComponent(_ name: String) -> String {
         name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#;")))
             ?? name
+    }
+
+    // MARK: Lücken in LaTeX-Dokumenten (Wunsch 6.12., Gaps.swift)
+
+    private static func gapPath(_ doc: UUID) -> String { "/api/doc/\(path(doc))/luecken" }
+
+    /// Lücken und laufende Aufträge eines Dokuments
+    func gapState(_ doc: UUID) async throws -> GapState {
+        try JSONDecoder().decode(GapState.self, from: try await request("GET", Self.gapPath(doc)))
+    }
+
+    /// Ein Auftrag an den Mac: {op: "open", page, y, h, pv} | {op: "resize", gap, h} | {op: "close", gap}. Noch einmal
+    /// schicken ändert nichts (gleiche Kennung)
+    func gapOp(_ doc: UUID, id: String, body: [String: Any]) async throws -> GapState {
+        let data = try JSONSerialization.data(withJSONObject: body)
+        return try JSONDecoder().decode(GapState.self, from: try await request("PUT", Self.gapPath(doc) + "/" + id, body: data))
+    }
+
+    /// Einen gescheiterten Auftrag (samt Meldung) wegräumen
+    func gapOpDelete(_ doc: UUID, id: String) async throws -> GapState {
+        try JSONDecoder().decode(GapState.self, from: try await request("DELETE", Self.gapPath(doc) + "/" + id))
+    }
+
+    /// Meldung zu einem abgelehnten Auftrag für eine Lücke (der Text des Servers ist deutsch)
+    static func gapErrorText(_ error: Error) -> String {
+        struct Failure: Decodable { var code: String? }
+        if case SyncError.http(let status, let body) = error {
+            let code = (try? JSONDecoder().decode(Failure.self, from: Data(body.utf8)))?.code ?? ""
+            switch code {
+            case "stale-pages": return "The document changed in the meantime. Please draw the line again."
+            case "too-many": return "Too many open requests. Is the Mac asleep?"
+            case "no-doc": return "This document is not on the server yet."
+            case "route": return "The server needs an update for spaces."
+            default: if status == 404 { return "The server needs an update for spaces." }
+            }
+        }
+        return error.localizedDescription
+    }
+
+    // MARK: Geteilte Ordner (Wunsch 6.12.)
+
+    /// Wer dieses Gerät ist, mit wem es teilen kann, was es teilt und was mit ihm geteilt ist
+    struct ShareInfo: Decodable {
+        struct Account: Decodable, Hashable, Identifiable {
+            var id: String
+            var name: String
+        }
+        struct Mine: Decodable {
+            var ordner: String
+            var mit: [Account]
+        }
+        struct ForMe: Decodable {
+            var ordner: String
+            var von: Account
+        }
+        var ich: Account
+        var konten: [Account]
+        var meine: [Mine]
+        var fuerMich: [ForMe]
+    }
+
+    func shareInfo() async throws -> ShareInfo {
+        try JSONDecoder().decode(ShareInfo.self, from: try await request("GET", "/api/freigaben"))
+    }
+
+    /// Ordner `folder` (wie er hier heißt) mit dem Konto `account` teilen oder nicht mehr teilen
+    func setShare(_ folder: String, with account: String, on: Bool) async throws -> ShareInfo {
+        let body = try JSONSerialization.data(withJSONObject: ["ordner": folder, "mit": account, "an": on] as [String: Any])
+        let info = try JSONDecoder().decode(ShareInfo.self, from: try await request("POST", "/api/freigaben", body: body))
+        await syncLibrary()
+        return info
+    }
+
+    /// Einen Ordner, den ein anderes Konto mit diesem teilt, hier nicht mehr haben (beim anderen bleibt er)
+    func leaveShare(_ folder: String) async throws -> ShareInfo {
+        let body = try JSONSerialization.data(withJSONObject: ["ordner": folder, "verlassen": true] as [String: Any])
+        let info = try JSONDecoder().decode(ShareInfo.self, from: try await request("POST", "/api/freigaben", body: body))
+        await syncLibrary()
+        return info
+    }
+
+    /// Meldung zu einem abgelehnten Teilen (der Text des Servers ist deutsch)
+    static func shareErrorText(_ error: Error, account: String? = nil) -> String {
+        struct Failure: Decodable { var code: String? }
+        if case SyncError.http(let status, let body) = error {
+            let code = (try? JSONDecoder().decode(Failure.self, from: Data(body.utf8)))?.code ?? ""
+            switch code {
+            case "clash":
+                return "\(account ?? "The other account") already has a folder with this name. Please rename one of them."
+            case "owner": return "Only the owner of the folder can share it."
+            case "ordner", "wurzel": return "This folder can't be shared."
+            case "konto": return "Unknown account."
+            case "full": return "Too many shared folders."
+            default: if status == 404 { return "The server needs an update for sharing." }
+            }
+        }
+        return error.localizedDescription
+    }
+
+    // MARK: Nutzung von Claude (Wunsch 6.12.)
+
+    /// Was Claude am Mac für die Konten gebraucht hat: laufende Woche (ab Montag, Wien) und Vorwoche, dazu das Limit, so
+    /// gut es der Helfer kennt (aus Claude Code)
+    struct UsageInfo: Decodable {
+        struct Sums: Decodable {
+            var eingabe: Double
+            var ausgabe: Double
+            var cacheSchreiben: Double
+            var cacheLesen: Double
+            var kosten: Double
+            var laeufe: Double
+        }
+        struct Account: Decodable, Identifiable {
+            var id: String
+            var name: String
+            var woche: Sums
+            var vorwoche: Sums
+        }
+        struct Limit: Decodable {
+            var status: String?
+            var resetsAt: Double?
+            var utilization: Double?
+            var overage: String?
+            var t: Double?
+        }
+        struct Limits: Decodable {
+            var arten: [String: Limit]
+            var gemeldet: Double?
+        }
+        var heute: String
+        var wocheAb: String
+        var konten: [Account]
+        var limit: Limits?
+    }
+
+    func usage() async throws -> UsageInfo {
+        try JSONDecoder().decode(UsageInfo.self, from: try await request("GET", "/api/nutzung"))
     }
 
     // MARK: Lernwörter
