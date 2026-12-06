@@ -250,6 +250,33 @@ struct LibraryView: View {
                     openFile(URL.documentsDirectory.appendingPathComponent(name))
                     return
                 }
+                // Nur für Tests im Simulator: debug/open?id=<UUID> öffnet ein Dokument wie Antippen seiner Karte,
+                // debug/folder?name=<Ordner> (ohne name: oberste Ebene), debug/share?folder=<Ordner> („Share with …“,
+                // &close schließt), debug/settings (&close schließt)
+                if url.scheme == "notizbuch", url.host == "debug",
+                   ["/open", "/folder", "/share", "/settings"].contains(url.path) {
+                    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
+                    let close = items.contains(where: { $0.name == "close" })
+                    switch url.path {
+                    case "/open":
+                        store.reload()
+                        if let id = value("id").flatMap(UUID.init(uuidString:)),
+                           let doc = store.documents.first(where: { $0.id == id }) {
+                            tabs.open(doc)
+                            NSLog("Bibliothek-Debug: open %@", doc.title)
+                        } else {
+                            NSLog("Bibliothek-Debug: open: kein Dokument %@", value("id") ?? "-")
+                        }
+                    case "/folder":
+                        currentFolder = value("name")
+                    case "/share":
+                        sharing = close ? nil : value("folder")
+                    default:
+                        showSettings = !close
+                    }
+                    return
+                }
                 #endif
                 // Nur Dateien (Info.plist bietet die App für PDF und Markdown an)
                 guard url.isFileURL else { return }

@@ -146,7 +146,8 @@ final class GapOverlay {
                 let label = labels[mark.id] ?? {
                     let l = UILabel()
                     l.font = .systemFont(ofSize: 13, weight: .semibold)
-                    l.textColor = Palette.gray
+                    // Grauton für Text (das Grau der Leiste ist für Schrift zu hell)
+                    l.textColor = Palette.black.withAlphaComponent(0.62)
                     l.textAlignment = .center
                     controls.addSubview(l)
                     labels[mark.id] = l
@@ -257,7 +258,7 @@ final class GapButtonView: UIView {
             layer.borderColor = Palette.gray.withAlphaComponent(0.4).cgColor
             symbol.image = UIImage(systemName: "xmark",
                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
-            symbol.tintColor = Palette.gray
+            symbol.tintColor = Palette.black.withAlphaComponent(0.62)
             symbol.contentMode = .center
             addSubview(symbol)
             accessibilityLabel = "Close this space"

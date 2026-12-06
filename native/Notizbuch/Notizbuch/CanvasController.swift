@@ -3687,11 +3687,14 @@ extension CanvasController {
                        + (box.isNull ? "keine" : "\(canvas.convert(zoomed, to: nil))"))
         case "/gaps":
             reloadGapMarks()
-            let st = gapState.map { st in
-                "v \(st.v) pv \(st.pv) dv \(st.dv), Lücken " + st.gaps.map { "\($0.id) S.\($0.page) y \(Int($0.y)) h \(Int($0.h))" }
-                    .joined(separator: ", ") + "; Aufträge " + st.ops.map { "\($0.id.prefix(8)) \($0.op) \($0.status)" + ($0.note.map { " (\($0))" } ?? "") }
-                    .joined(separator: ", ")
-            } ?? "kein Stand"
+            var st = "kein Stand"
+            if let g = gapState {
+                let gaps = g.gaps.map { "\($0.id) S.\($0.page) y \(Int($0.y)) h \(Int($0.h))" }.joined(separator: ", ")
+                let ops = g.ops.map { op -> String in
+                    "\(op.id.prefix(8)) \(op.op) \(op.status)" + (op.note.map { " (\($0))" } ?? "")
+                }.joined(separator: ", ")
+                st = "v \(g.v) pv \(g.pv) dv \(g.dv), Lücken \(gaps); Aufträge \(ops)"
+            }
             let mine = gapLocal.map { "\($0.key.prefix(8)) \($0.value.op)\($0.value.acked ? " angenommen" : "")" }.joined(separator: ", ")
             let local = store.documents.first { $0.id == doc.id }?.pdfVersion ?? 0
             let shown = gapMarksNow().map { m -> String in
