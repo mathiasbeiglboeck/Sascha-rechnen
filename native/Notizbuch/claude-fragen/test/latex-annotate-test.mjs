@@ -82,7 +82,10 @@ async function main() {
   fs.writeFileSync(path.join(FAKE, "auth.json"), JSON.stringify({ loggedIn: true }));
   fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({
     url: BASE, key: KEY, claude: path.join(S, "fake-claude"), retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2,
-    pollSeconds: 300, latex: { wurzeln: [ROOT], texbin, sekunden: 1, ruhe: 1, abstand: 1 }, tinte: true,
+    // iCloud-Ordner im Wegwerf-Ordner: Sonst nähme der Test-Helfer am Mac die echten iCloud-Projekte
+    // (~/Documents/ClaudeCode/Notizbuch, iCloud Drive) in den Test-Server und gliche sie ab
+    pollSeconds: 300, tinte: true, latex: { wurzeln: [ROOT], texbin, sekunden: 1, ruhe: 1, abstand: 1,
+      icloudProjekte: path.join(TMP, "icloud-lokal"), icloud: path.join(TMP, "icloud-drive") },
   }), { mode: 0o600 });
   const out = fs.openSync(path.join(TMP, "helfer.out"), "a");
   helper = spawn(process.execPath, [path.join(S, "..", "helfer.mjs")], {
@@ -92,6 +95,9 @@ async function main() {
   });
 
   console.log("== Gesetzt, Stand mit Rändern");
+  // Nur das Projekt des Tests (keine echten Ordner des Rechners)
+  const roots = await waitFor(() => /LaTeX-Modus an \(([^)]*)\)/.exec(helferLog())?.[1], 20000);
+  ok(roots && roots.split(", ").every((r) => r.startsWith(TMP)), "nur Ordner des Tests", roots);
   const zfile = path.join(PROJ, ".notizbuch", "main", "zustand.json");
   const z = await waitFor(() => { try { return JSON.parse(fs.readFileSync(zfile, "utf8")); } catch { return null; } }, 120000);
   ok(z && z.doc && z.ansicht === "a4" && z.pages?.length >= 1, "Dokument gesetzt (A4 gestapelt)", z);
