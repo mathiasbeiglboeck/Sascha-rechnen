@@ -135,7 +135,7 @@ export const kontenMethods = {
     if (!real || folderKey(real) === folderKey(who.wurzel)) return fail("Name ungültig", "name", 400);
     if (sub === "anlegen" && this.ordnerKonto(real) !== who.id) return fail("Nur in eigenen Ordnern", "owner", 403);
     if (sub === "tex" && !this.sichtbar(who, real)) return fail("Dieses Projekt gibt es nicht", "unknown", 404);
-    const res = await this.projekteRoute(request, url, real, sub);
+    const res = await this.projekteRoute(request, url, real, sub, undefined, who);
     let data = null;
     try { data = await res.json(); } catch {}
     if (data && typeof data.ordner === "string") data.ordner = this.zeigeOrdner(who, data.ordner) ?? data.ordner;

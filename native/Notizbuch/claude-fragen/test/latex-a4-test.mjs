@@ -345,7 +345,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
 
   // Ein Konto (Walter): sein Ordner in iCloud und am Mac, ohne Meldung „nicht lesbar“; seine Unterordner werden Projekte
   {
-    kontenList = [{ id: "haupt", name: "Mathias" }, { id: "walter", name: "Walter", wurzel: "Walter" }];
+    kontenList = [{ id: "haupt", name: "Mathias" }, { id: "walter", name: "Walter Schachermayer", wurzel: "Walter" }];
     const wIcloud = path.join(icloud, "Claude icloud", "Notizbuch", "Walter");
     clock += 61000;
     await H.tick();
@@ -359,6 +359,16 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     ok(wp.length === 1 && wp[0].folder === "Walter/Paper" && wp[0].dir === fs.realpathSync(path.join(local, "Walter", "Paper")) &&
       fs.existsSync(path.join(wp[0].dir, "paper.tex")), "Konto: Unterordner wird Projekt „Walter/Paper“, der Ordner selbst nicht",
       JSON.stringify(wp.map((p) => [p.folder, p.dir])) + logs.slice(-6).join("\n"));
+    // Autor neuer .tex (Wunsch 6.12.): wer anlegt; ohne Angabe (älterer Server) wem der Ordner gehört
+    const authorOf = (p, f) => (/\\author\{([^}]*)\}/.exec(fs.readFileSync(path.join(p.dir, f), "utf8")) || [])[1];
+    const a1 = H.newTex(wp[0], "Draft", "walter"), a2 = H.newTex(wp[0], "Notes", "haupt"), a3 = H.newTex(wp[0], "Old");
+    const a4 = H.newTex(project, "Joint", "walter");
+    ok(a1.ok && a2.ok && a3.ok && a4.ok && authorOf(wp[0], "Draft.tex") === "Walter Schachermayer" &&
+      authorOf(wp[0], "Notes.tex") === 'Mathias Beiglb\\"ock' && authorOf(wp[0], "Old.tex") === "Walter Schachermayer" &&
+      authorOf(project, "Joint.tex") === "Walter Schachermayer",
+      "Autor: Walter in seinen Papers und in Mathias' Ordner, Mathias in Walters Ordner, ohne Angabe der Besitzer",
+      [a1, a2, a3, a4, authorOf(wp[0], "Draft.tex"), authorOf(wp[0], "Notes.tex"), authorOf(wp[0], "Old.tex"), authorOf(project, "Joint.tex")]);
+    for (const [p, f] of [[wp[0], "Draft.tex"], [wp[0], "Notes.tex"], [wp[0], "Old.tex"], [project, "Joint.tex"]]) fs.rmSync(path.join(p.dir, f));
     kontenList = null;
   }
 

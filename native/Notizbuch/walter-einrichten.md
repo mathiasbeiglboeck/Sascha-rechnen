@@ -38,8 +38,10 @@ Nutzung (Zahnrad › Sync), Annotate als Tinte, Suche im PDF, A4 gestapelt, neue
 cd ~/Documents/ClaudeCode/Sascha/notizbuch-build/native/Notizbuch && ./walter-konto.sh
 ```
 
-Legt das Konto `walter` an (Name Walter, Wurzel `Walter`), gibt dem Hauptkonto den Namen „Mathias“ (so steht es bei
-geteilten Ordnern) und gibt Walters Einrichtungslink aus: `notizbuch://setup?url=…&key=walter.…`. Der Link ist sein
+Legt das Konto `walter` an (Name Walter Schachermayer, Wurzel `Walter`), gibt dem Hauptkonto den Namen „Mathias“ (so
+steht es bei geteilten Ordnern) und gibt Walters Einrichtungslink aus. Walters Name steht bei geteilten Ordnern und ist
+der Autor jeder neuen .tex, die er anlegt (auch in einem mit ihm geteilten Ordner; legt Mathias eine an, ist er es).
+Ein Konto, das schon „Walter“ heißt, bekommt beim erneuten Aufruf den vollen Namen. `notizbuch://setup?url=…&key=walter.…`. Der Link ist sein
 persönlicher Schlüssel. `./walter-konto.sh link` zeigt ihn wieder, `sperren` macht einen neuen (der alte gilt dann
 nicht mehr), `aus` schaltet das Konto ab (seine Dokumente bleiben).
 

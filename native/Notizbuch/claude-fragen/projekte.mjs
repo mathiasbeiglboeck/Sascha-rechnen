@@ -145,7 +145,7 @@ export function create({ api, log, projects, latexDocs, commit, createProject = 
     if (!p) return done(false, "Diesen Projekt-Ordner gibt es am Mac nicht (mehr)");
     if (op.kind === "tex") {
       if (!newTex) return done(false, "Dieser Helfer kann keine .tex anlegen");
-      const r = newTex(p, op.name);
+      const r = newTex(p, op.name, typeof op.konto === "string" ? op.konto : null);
       if (!r.ok) return done(false, r.error);
       const hash = await commit(p, `Neues Dokument aus dem Notizbuch: ${r.file}`).catch(() => null);
       return done(true, `${r.file} angelegt${hash ? `, git ${hash}` : ""}`);

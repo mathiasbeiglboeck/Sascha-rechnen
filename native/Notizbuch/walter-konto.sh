@@ -3,7 +3,7 @@
 # claude/project-thread-o5pd5k aktualisiert ist. Gibt den Einrichtungslink für sein iPad aus. Adresse und Hauptschlüssel
 # kommen aus der Konfiguration des Helfers an diesem Mac; der Hauptschlüssel wird nie ausgegeben.
 #
-#   ./walter-konto.sh            Konto „walter“ (Name Walter, Wurzel „Walter“) anlegen und den Link ausgeben
+#   ./walter-konto.sh            Konto „walter“ (Name Walter Schachermayer, Wurzel „Walter“) anlegen und den Link ausgeben
 #   ./walter-konto.sh link       den Link noch einmal ausgeben
 #   ./walter-konto.sh sperren    neuer Schlüssel, der alte gilt nicht mehr (dann neuer Link für Walter)
 #   ./walter-konto.sh aus        Konto abschalten (seine Dokumente bleiben am Mac und am Server)
@@ -12,7 +12,8 @@
 set -euo pipefail
 
 ID=walter
-NAME=Walter
+# Der Name steht bei geteilten Ordnern und ist der Autor seiner neuen Papers (\author in der Vorlage, Wunsch 6.12.)
+NAME="Walter Schachermayer"
 WURZEL=Walter
 CFG="$HOME/Library/Application Support/BetterNotes-Helfer/config.json"
 test -f "$CFG" || { echo "Keine Helfer-Konfiguration ($CFG). Ist der Helfer eingerichtet?" >&2; exit 1; }

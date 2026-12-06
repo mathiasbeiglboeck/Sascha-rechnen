@@ -1143,14 +1143,19 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     }
   }
 
-  /// Eine neue .tex aus der Vorlage im Projekt (aus der App: „New LaTeX Document“). Ergebnis {ok, file} oder {ok: false, error}
-  function newTex(project, name) {
+  /// Eine neue .tex aus der Vorlage im Projekt (aus der App: „New LaTeX Document“). Ergebnis {ok, file} oder {ok: false, error}.
+  /// konto: wer sie anlegt (Server seit 6.12.). Autor (Wunsch 6.12.: in Walters Papers er): ein Konto mit seinem Namen
+  /// (Walter Schachermayer, auch in einem mit ihm geteilten Ordner), das Hauptkonto die Vorlage (Mathias); ohne Angabe
+  /// (älterer Server) wem der Ordner gehört
+  function newTex(project, name, konto = null) {
     const file = texFileName(name);
     if (!file) return { ok: false, error: "Name ungültig" };
     const target = path.join(project.dir, file);
     if (fs.existsSync(target)) return { ok: false, error: `${file} gibt es schon` };
     const title = file.replace(/\.tex$/, "");
-    fs.writeFileSync(target + ".nb-tmp", texTemplate(title, project.cfg?.besitzer || null));
+    const creator = konto && konto !== "haupt" ? konten.find((k) => k.id === konto) : null;
+    const author = creator ? creator.name : konto === "haupt" ? null : project.cfg?.besitzer || null;
+    fs.writeFileSync(target + ".nb-tmp", texTemplate(title, author));
     fs.renameSync(target + ".nb-tmp", target);
     log(`LaTeX: ${project.name}/${file} aus der Vorlage angelegt`);
     return { ok: true, file };

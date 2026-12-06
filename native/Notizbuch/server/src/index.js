@@ -302,7 +302,7 @@ export class Store extends DurableObject {
       if (area === "listen") return await this.listenRoute(request, id, sub, extra);
       // Projekt-Ordner: Stand vom Helfer, Lieferungen vom Connector (siehe projekte.js)
       if (area === "projekte" && !who.admin) return await this.projekteAs(who, request, url, id, sub);
-      if (area === "projekte") return await this.projekteRoute(request, url, id, sub, extra);
+      if (area === "projekte") return await this.projekteRoute(request, url, id, sub, extra, who);
       // Eine neue Fassung eines Dokuments (projekte.js): die App holt sie und legt das übernommene PDF ab
       if (area === "neu" && id && !sub && method === "GET") return this.blobResponse(`neu/${id}`);
       if (area === "neu" && id && !sub && method === "PUT") {

@@ -2812,8 +2812,8 @@ try {
     commit: (p, message) => (fs.existsSync(path.join(p.dir, ".git")) || LXmod.mainFiles(p).length ? LX.commit(p, message) : Promise.resolve(null)),
     // Aus der App: iCloud-Projekt anlegen, neue .tex aus der Vorlage (danach setzt der LaTeX-Modus sie von selbst)
     createProject: (name) => LX.createProject(name),
-    newTex: (p, name) => {
-      const r = LX.newTex(p, name);
+    newTex: (p, name, konto) => {
+      const r = LX.newTex(p, name, konto);
       if (r.ok) setTimeout(() => LX.tick().catch((e) => log("LaTeX:", e.message)), 500);
       return r;
     },

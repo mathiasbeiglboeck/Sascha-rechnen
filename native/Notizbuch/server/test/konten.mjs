@@ -170,6 +170,16 @@ ok(r.status !== 200, "seine Wurzel selbst nicht", r.status);
 r = await api("POST", `/api/projekte/${JUX}/ablegen`, { key: WK, body: "x" });
 ok(r.status === 403, "Lieferungen an Projekte nicht", r.status);
 
+console.log("Neue .tex: der Helfer erfährt, wer sie anlegt (Autor der Vorlage)");
+await api("PUT", "/api/projekte", { json: { projekte: [{ ordner: `${WROOT}/Thesis`, name: "Thesis", icloud: true }] } });
+r = await api("POST", `/api/projekte/${encodeURIComponent("Thesis")}/tex`, { key: WK, json: { name: "Draft" } });
+ok(r.status === 200 && r.data.ordner === "Thesis" && r.data.name === "Draft", "Walter legt in „Thesis“ eine .tex an", r.data);
+r = await api("POST", `/api/projekte/${encodeURIComponent(`${WROOT}/Thesis`)}/tex`, { json: { name: "Notes" } });
+ok(r.status === 200, "Mathias auch", r.data);
+const texOps = (await api("GET", "/api/projekte")).data.ops.filter((o) => o.kind === "tex");
+ok(texOps.find((o) => o.name === "Draft")?.konto === W && texOps.find((o) => o.name === "Notes")?.konto === "haupt",
+  "je Auftrag das Konto dessen, der anlegt", texOps);
+
 console.log("Fragen tragen das Konto");
 const pdfDoc = uuid();
 await api("PUT", `/api/library/${pdfDoc}`, { key: WK, json: { ...meta(pdfDoc, "Paper"), kind: "pdf", pagesVersion: 3 } });
