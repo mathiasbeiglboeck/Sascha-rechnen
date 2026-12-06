@@ -76,12 +76,11 @@ function cleanRoot(s) {
 export const kontenMethods = {
   // ---------- Konten ----------
 
-  /// Alle Konten außer dem Hauptkonto, je {id, name, wurzel, version, aus}; einmal je Anfrage gelesen
+  /// Alle Konten (dazu höchstens eine Zeile „haupt“ mit dem Namen des Hauptkontos), je {id, name, wurzel, version, aus}.
+  /// Nur kontenRoute ändert sie (und vergisst dann diese Kopie)
   kontenListe() {
-    if (this._konten && this._konten.at === this._requestNo) return this._konten.list;
-    const list = this.sql.exec("SELECT id, name, wurzel, version, aus FROM konten ORDER BY id").toArray();
-    this._konten = { at: this._requestNo, list };
-    return list;
+    if (!this._konten) this._konten = this.sql.exec("SELECT id, name, wurzel, version, aus FROM konten ORDER BY id").toArray();
+    return this._konten;
   },
 
   /// Name des Hauptkontos (einstellbar über PUT /api/konten/haupt), sonst „Mathias“
@@ -98,8 +97,49 @@ export const kontenMethods = {
     if (!m || m[1] === HAUPT || !this.env.SECRET) return null;
     const k = this.kontenListe().find((x) => x.id === m[1]);
     if (!k || k.aus) return null;
-    if (!sameText(token, await kontoKey(this.env.SECRET, k.id, k.version))) return null;
-    return { id: k.id, admin: false, alle: false, wurzel: k.wurzel, name: k.name };
+    // Geprüfte Schlüssel merken (je Konto der eine gültige): sonst rechnete jede Anfrage den HMAC neu
+    this._schluessel = this._schluessel || new Map();
+    let ok = this._schluessel.get(k.id);
+    if (!ok || ok.version !== k.version) {
+      ok = { version: k.version, key: await kontoKey(this.env.SECRET, k.id, k.version) };
+      this._schluessel.set(k.id, ok);
+    }
+    if (!sameText(token, ok.key)) return null;
+    return this.wer(k.id);
+  },
+
+  /// Das Konto `id` als „wer fragt“ (für Prüfungen im Namen eines Kontos)
+  wer(id) {
+    if (id === HAUPT) return { id: HAUPT, admin: true, alle: false, wurzel: "", name: this.hauptName() };
+    const k = this.kontenListe().find((x) => x.id === id);
+    return k ? { id: k.id, admin: false, alle: false, wurzel: k.wurzel, name: k.name } : null;
+  },
+
+  /// Was ein Konto (nicht das Hauptkonto) aufrufen darf: Bibliothek, Teilen, Nutzung, eigene Projekte anlegen, und alles
+  /// zu Dokumenten, die es sieht. Nicht: Helfer-Adressen, Briefkasten, Lernwörter, Listen, Konten
+  kontoDenied(who, area, id, sub, method) {
+    if (["doc", "pdf", "md", "neu", "share"].includes(area)) {
+      if (!id) return fail("Nicht erlaubt", "forbidden", 403);
+      if (!this.docSichtbar(who, id)) return fail("Dieses Dokument gibt es nicht", "no-doc", 404);
+      return null;
+    }
+    if (["library", "ich", "freigaben", "nutzung", "projekte"].includes(area)) return null;
+    return fail("Nicht erlaubt", "forbidden", 403);
+  },
+
+  /// Projekt-Aufträge aus der App eines Kontos: ein eigener Ordner wird ein iCloud-Projekt (anlegen) oder bekommt eine
+  /// neue .tex (tex, auch in einem mit ihm geteilten Projekt). Ordnernamen hin und zurück wie das Konto sie sieht
+  async projekteAs(who, request, url, id, sub) {
+    if (request.method !== "POST" || !id || (sub !== "anlegen" && sub !== "tex")) return fail("Nicht erlaubt", "forbidden", 403);
+    const real = this.echterOrdner(who, id);
+    if (!real || folderKey(real) === folderKey(who.wurzel)) return fail("Name ungültig", "name", 400);
+    if (sub === "anlegen" && this.ordnerKonto(real) !== who.id) return fail("Nur in eigenen Ordnern", "owner", 403);
+    if (sub === "tex" && !this.sichtbar(who, real)) return fail("Dieses Projekt gibt es nicht", "unknown", 404);
+    const res = await this.projekteRoute(request, url, real, sub);
+    let data = null;
+    try { data = await res.json(); } catch {}
+    if (data && typeof data.ordner === "string") data.ordner = this.zeigeOrdner(who, data.ordner) ?? data.ordner;
+    return json(data, res.status);
   },
 
   /// Konto, dem ein Ordner gehört (echter Name): das Konto, unter dessen Wurzel er liegt, sonst das Hauptkonto
@@ -114,11 +154,10 @@ export const kontenMethods = {
     return HAUPT;
   },
 
+  /// Alle geteilten Ordner; nur setFreigabe ändert sie (und vergisst dann diese Kopie)
   freigabenListe() {
-    if (this._freigaben && this._freigaben.at === this._requestNo) return this._freigaben.list;
-    const list = this.sql.exec("SELECT k, ordner, mit, von, t FROM freigaben").toArray();
-    this._freigaben = { at: this._requestNo, list };
-    return list;
+    if (!this._freigaben) this._freigaben = this.sql.exec("SELECT k, ordner, mit, von, t FROM freigaben").toArray();
+    return this._freigaben;
   },
 
   /// Sieht `who` einen Ordner (echter Name)?
@@ -166,24 +205,20 @@ export const kontenMethods = {
   },
 
   /// Bibliothek für `who`: nur Sichtbares, Ordner so, wie das Konto sie sieht; dazu Grabsteine für Dokumente, die ihm
-  /// entzogen wurden (seine Geräte räumen sie weg)
+  /// entzogen wurden (seine Geräte räumen sie weg). Entzogen ist auch, was das Konto aus einem fremden geteilten Ordner
+  /// gelöscht hat: Es verschwindet nur bei ihm (putMetaAs)
   libraryFor(who) {
     const all = this.library();
     if (who.admin && who.alle) return all;
+    const now = Date.now() / 1000;
+    this.sql.exec("DELETE FROM entzogen WHERE t < ?", now - ENTZOGEN_TAGE * 86400);
+    const gone = new Map(this.sql.exec("SELECT doc, t FROM entzogen WHERE konto = ?", who.id).toArray().map((r) => [r.doc, r.t]));
     const out = [];
-    const seen = new Set();
     for (const d of all) {
-      if (!this.sichtbar(who, d.folder ?? null)) continue;
-      seen.add(d.id);
+      if (gone.has(d.id) || !this.sichtbar(who, d.folder ?? null)) continue;
       out.push(this.zeigeMeta(who, d));
     }
-    const cut = Date.now() / 1000 - ENTZOGEN_TAGE * 86400;
-    this.sql.exec("DELETE FROM entzogen WHERE t < ?", cut);
-    for (const r of this.sql.exec("SELECT doc, t FROM entzogen WHERE konto = ?", who.id).toArray()) {
-      if (seen.has(r.doc)) continue;
-      out.push({ id: r.doc, title: "", kind: "notebook", created: r.t, modified: r.t + 1e6, pageCount: 0, deleted: true,
-        entzogen: true, strokeSeq: 0, hasPDF: false });
-    }
+    for (const [doc, t] of gone) out.push(grabstein(doc, t));
     return out;
   },
 
@@ -203,8 +238,7 @@ export const kontenMethods = {
       if (f.mit === who.id) {
         const o = this.zeigeOrdner(who, f.ordner);
         if (o) out[o] = { ...(out[o] || {}), von: names.get(f.von) || f.von };
-      } else if (f.von === who.id || (who.admin && f.von === HAUPT)) {
-        if (f.von !== who.id) continue;
+      } else if (f.von === who.id) {
         const o = this.zeigeOrdner(who, f.ordner);
         if (!o) continue;
         const cur = out[o] || {};
@@ -220,38 +254,80 @@ export const kontenMethods = {
     return m;
   },
 
-  /// PUT /api/library/<id> von einem Konto (oder dem Hauptkonto ohne alle): Ordner auf echte Namen, Rechte prüfen.
-  /// Löschen darf, wem der Ordner gehört oder wer das Dokument angelegt hat; aus einem geteilten Ordner herausnehmen nur
-  /// der Besitzer des Ordners (sonst bleibt es, wo es ist)
+  /// PUT /api/library/<id> aus der App (Hauptkonto ohne alle, oder ein Konto): Ordner auf echte Namen, Rechte prüfen.
+  /// Antwortet nie mit einem Fehler (sonst hinge der Abgleich der Bibliothek des Geräts), sondern mit dem Eintrag, der
+  /// jetzt gilt: Sieht das Konto das Dokument nicht (mehr), einem Grabstein, und das Gerät räumt seine Kopie weg.
+  /// Löschen darf, wem der Ordner gehört oder wer das Dokument angelegt hat; löscht ein anderes Konto es aus einem mit
+  /// ihm geteilten Ordner, verschwindet es nur bei ihm. Aus einem fremden geteilten Ordner herausnehmen darf nur dessen
+  /// Besitzer (sonst bleibt es, wo es ist)
   putMetaAs(who, id, meta) {
     if (typeof meta !== "object" || meta === null) throw new Error("meta fehlt");
     if (who.admin && who.alle) return this.putMeta(id, meta);
     const row = this.sql.exec("SELECT meta FROM docs WHERE id = ?", id).toArray()[0];
     const before = row ? JSON.parse(row.meta) : null;
-    if (before && !this.sichtbar(who, before.folder ?? null)) return { status: 404 };
+    const now = Date.now() / 1000;
+    const hide = () => {
+      this.sql.exec("INSERT INTO entzogen (konto, doc, t) VALUES (?, ?, ?) ON CONFLICT(konto, doc) DO UPDATE SET t = excluded.t",
+        who.id, id, now);
+      return grabstein(id, now);
+    };
+    if (before && !this.sichtbar(who, before.folder ?? null)) return hide();
     const next = { ...meta };
     delete next.ersteller;
     delete next.entzogen;
-    next.folder = this.echterOrdner(who, meta.folder ?? null);
-    if (next.folder === null || next.folder === undefined) delete next.folder;
-    if (before) {
-      const ownerBefore = this.ordnerKonto(before.folder ?? null);
-      const mine = ownerBefore === who.id || before.ersteller === who.id;
-      if (next.deleted && !before.deleted && !mine) {
-        // Nicht seins: bleibt (das Gerät bekommt es mit dieser Antwort zurück)
-        return { status: 200, meta: this.zeigeMeta(who, before), refused: "delete" };
-      }
-      const ownerAfter = this.ordnerKonto(next.folder ?? null);
-      if (folderKey(next.folder) !== folderKey(before.folder) && ownerBefore !== who.id && ownerAfter !== ownerBefore) {
-        if (before.folder == null) delete next.folder;
-        else next.folder = before.folder;
-      }
-      if (before.ersteller) next.ersteller = before.ersteller;
+    if (next.deleted) {
+      // Grabsteine der Apps haben keinen Ordner: putMeta behält den bisherigen
+      delete next.folder;
+      if (before && !before.deleted && this.ordnerKonto(before.folder ?? null) !== who.id &&
+          (before.ersteller || HAUPT) !== who.id) return hide();
     } else {
-      next.ersteller = who.id;
+      next.folder = this.echterOrdner(who, meta.folder ?? null);
+      if (next.folder == null) delete next.folder;
+      if (before && folderKey(next.folder) !== folderKey(before.folder)) {
+        const ownerBefore = this.ordnerKonto(before.folder ?? null);
+        if (ownerBefore !== who.id && this.ordnerKonto(next.folder ?? null) !== ownerBefore) {
+          // Bleibt im geteilten Ordner, mit neuerem Zeitpunkt für den Ordner: So übernimmt das Gerät ihn wieder (sonst
+          // schickte es seinen bei jedem Abgleich noch einmal)
+          if (before.folder == null) delete next.folder;
+          else next.folder = before.folder;
+          next.folderSet = Math.max(Number(meta.folderSet) || 0, Number(before.folderSet) || 0, now) + 0.01;
+          next.modified = Math.max(Number(meta.modified) || 0, Number(before.modified) || 0) + 0.01;
+        }
+      }
     }
-    const result = this.putMeta(id, next);
-    return { status: 200, meta: this.zeigeMeta(who, result) };
+    if (!before) next.ersteller = who.id;
+    if (before) this.sql.exec("DELETE FROM entzogen WHERE konto = ? AND doc = ?", who.id, id);
+    return this.zeigeMeta(who, this.putMeta(id, next));
+  },
+
+  /// Nach putMeta: Ein Dokument kam in einen anderen Ordner. Konten, die es vorher sahen und jetzt nicht mehr, bekommen
+  /// einen Grabstein (ihre Geräte räumen es weg); wer es wieder sieht, bekommt es zurück
+  sichtbarkeitNachher(id, before, after) {
+    if (before.deleted || after.deleted || folderKey(before.folder) === folderKey(after.folder)) return;
+    const now = Date.now() / 1000;
+    const ids = [HAUPT, ...this.kontenListe().filter((k) => k.id !== HAUPT && !k.aus).map((k) => k.id)];
+    for (const k of ids) {
+      const w = this.wer(k);
+      if (!w) continue;
+      const vorher = this.sichtbar(w, before.folder ?? null), nachher = this.sichtbar(w, after.folder ?? null);
+      if (vorher && !nachher) {
+        this.sql.exec("INSERT INTO entzogen (konto, doc, t) VALUES (?, ?, ?) ON CONFLICT(konto, doc) DO UPDATE SET t = excluded.t",
+          k, id, now);
+        this.kontoTrennen(k, [id]);
+      } else if (!vorher && nachher) {
+        this.sql.exec("DELETE FROM entzogen WHERE konto = ? AND doc = ?", k, id);
+      }
+    }
+  },
+
+  /// Offene Verbindungen der Apps eines Kontos zu diesen Dokumenten trennen (das Hauptkonto trägt keine Marke)
+  kontoTrennen(konto, docs) {
+    if (konto === HAUPT) return;
+    for (const doc of docs) {
+      for (const ws of this.ctx.getWebSockets(`app:${doc}`)) {
+        if (this.ctx.getTags(ws).includes(`konto:${konto}`)) try { ws.close(4003, "Nicht mehr geteilt"); } catch {}
+      }
+    }
   },
 
   // ---------- Teilen ----------
@@ -315,11 +391,17 @@ export const kontenMethods = {
     // Hat das andere Konto selbst einen Ordner, der bei ihm genauso hieße? Dann lägen beide in einem Ordner
     const other = mit === HAUPT ? { id: HAUPT, admin: true, alle: false, wurzel: "" }
       : { id: mit, admin: false, alle: false, wurzel: this.kontenListe().find((x) => x.id === mit).wurzel };
+    const shownThere = this.zeigeOrdner(other, real);
+    const clashMsg = () => fail(`${names.get(mit)} hat schon einen Ordner „${shownThere}“. Bitte einen der beiden umbenennen.`, "clash", 409);
+    // Ein anderer Ordner, der bei ihm genauso heißt und mit ihm geteilt ist
+    if (this.freigabenListe().some((f) => f.mit === mit && f.k !== k && folderKey(this.zeigeOrdner(other, f.ordner)) === folderKey(shownThere))) {
+      return clashMsg();
+    }
     if (other.wurzel) {
-      const clash = folderKey(`${other.wurzel}/${this.zeigeOrdner(other, real)}`);
+      const clash = folderKey(`${other.wurzel}/${shownThere}`);
       const docs = this.sql.exec("SELECT meta FROM docs").toArray().map((r) => JSON.parse(r.meta));
-      if (docs.some((d) => !d.deleted && folderKey(d.folder) === clash)) {
-        return fail(`${names.get(mit)} hat schon einen Ordner „${this.zeigeOrdner(other, real)}“. Bitte einen der beiden umbenennen.`, "clash", 409);
+      if (docs.some((d) => !d.deleted && folderKey(d.folder) === clash) || this.freigabenListe().some((f) => f.k === clash)) {
+        return clashMsg();
       }
     }
     if (this.freigabenListe().length >= MAX_FREIGABEN) return fail("Zu viele geteilte Ordner", "full", 429);
@@ -340,10 +422,12 @@ export const kontenMethods = {
 
   /// Die Dokumente eines Ordners sind für `konto` nicht mehr sichtbar: als entzogen merken (Grabstein in seiner Bibliothek)
   entziehen(konto, k, now) {
-    for (const d of this.docsIn(k)) {
+    const docs = this.docsIn(k);
+    for (const d of docs) {
       this.sql.exec("INSERT INTO entzogen (konto, doc, t) VALUES (?, ?, ?) ON CONFLICT(konto, doc) DO UPDATE SET t = excluded.t",
         konto, d.id, now);
     }
+    this.kontoTrennen(konto, docs.map((d) => d.id));
   },
 
   // ---------- Konten verwalten (nur Hauptkonto) ----------
@@ -453,6 +537,13 @@ export const kontenMethods = {
     return { heute: today, wocheAb: monday, konten, limit };
   },
 };
+
+/// Grabstein für ein Dokument, das ein Konto nicht (mehr) sieht. Sein Zeitpunkt liegt weit hinter allem, was ein Gerät
+/// selbst geändert haben kann: So räumt jedes Gerät seine Kopie weg, statt sie zurückzubringen
+function grabstein(id, t) {
+  return { id, title: "", kind: "notebook", created: t, modified: t + 1e6, pageCount: 0, deleted: true, entzogen: true,
+    strokeSeq: 0, hasPDF: false };
+}
 
 /// Datum in Wien (YYYY-MM-DD) zu einem Zeitpunkt (ms)
 export function wienTag(ms) {
