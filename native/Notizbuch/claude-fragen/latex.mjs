@@ -340,26 +340,48 @@ export function planMoves(groups, old, neu, maps) {
     let y0 = Infinity, y1 = -Infinity;
     for (const it of items) { y0 = Math.min(y0, it.box.y0); y1 = Math.max(y1, it.box.y1); }
     const yc = (y0 + y1) / 2;
-    // Die Zeile, in der die Mitte der Gruppe liegt, sonst die nächste darüber, sonst die erste
-    let row = null;
+    // Die Zeile, in der die Mitte der Gruppe liegt, sonst die nächste darüber, sonst die erste. Liegen Zeilen
+    // ineinander (eine Tabellen- oder Bildzeile in der Zeile, die die ganze Tabelle oder Abbildung trägt), die innerste:
+    // Die äußere gehört oft zu \end{table} oder \end{figure} und fehlt auf A4, wo die Gleitumgebung frei steht
+    let row = null, inner = null;
     for (const r of oldRows) {
       if (r.y0 <= yc) row = r;
       else break;
     }
+    for (const r of oldRows) {
+      if (r.y0 > yc || r.y1 < yc) continue;
+      if (!inner || r.y1 - r.y0 < inner.y1 - inner.y0 ||
+          (r.y1 - r.y0 === inner.y1 - inner.y0 && Math.abs(r.y - yc) < Math.abs(inner.y - yc))) inner = r;
+    }
+    if (inner) row = inner;
     if (!row) row = oldRows[0];
     const map = maps.get(row.file);
     if (!map) continue; // Datei unverändert gelesen: Lage gleich, außer sie rückt durch andere Dateien
     const target = map[row.line] || { line: row.line, changed: false };
-    // Neue Zeile suchen; fehlt sie im Satz (etwa eine Leerzeile), die nächste gesetzte danach
+    let anchor = row; // die alte Zeile, mit der die Gruppe rückt
     let candidates = newBy.get(`${row.file}\n${target.line}`);
+    if (!candidates && !target.changed) {
+      // Unveränderte Zeile, die im neuen Satz fehlt (etwa \end{figure}: auf der langen Seite eine eigene Zeile, auf
+      // A4 nicht): mit der nächstgelegenen alten Zeile, die es auch im neuen Satz gibt
+      let best = Infinity;
+      for (const r of oldRows) {
+        const t = maps.get(r.file)?.[r.line] || (maps.has(r.file) ? { line: r.line, changed: false } : null);
+        if (!t || t.changed) continue;
+        const c = newBy.get(`${r.file}\n${t.line}`);
+        if (!c) continue;
+        const d = Math.max(0, r.y0 - yc, yc - r.y1);
+        if (d < best || (d === best && r.y1 - r.y0 < anchor.y1 - anchor.y0)) { best = d; anchor = r; candidates = c; }
+      }
+    }
+    // Neue Zeile einer umgeschriebenen Stelle fehlt im Satz (etwa eine Leerzeile): die nächste gesetzte danach
     if (!candidates) {
       const later = newRows.filter((r) => r.file === row.file && r.line >= target.line).sort((p, q) => p.line - q.line);
       if (later.length) candidates = newBy.get(`${row.file}\n${later[0].line}`);
     }
     if (!candidates) continue;
-    const siblings = oldBy.get(`${row.file}\n${row.line}`) || [row];
-    const k = target.changed ? 0 : Math.min(Math.max(siblings.indexOf(row), 0), candidates.length - 1);
-    const dy = candidates[k].y - row.y;
+    const siblings = oldBy.get(`${anchor.file}\n${anchor.line}`) || [anchor];
+    const k = target.changed ? 0 : Math.min(Math.max(siblings.indexOf(anchor), 0), candidates.length - 1);
+    const dy = candidates[k].y - anchor.y;
     if (Math.abs(dy) >= 0.5 || target.changed) moves.push({ items, dy: Math.round(dy * 100) / 100, changed: target.changed });
   }
   return moves;
