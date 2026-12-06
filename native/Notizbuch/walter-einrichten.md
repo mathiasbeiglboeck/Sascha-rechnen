@@ -69,7 +69,7 @@ TestFlight-Builds laufen nach 90 Tagen ab: rechtzeitig `archive` und `upload` wi
 ## 5. Walter
 
 TestFlight-Einladung annehmen, „Notizbuch“ installieren, den Einrichtungslink auf dem iPad antippen, „Apply“. In den
-Einstellungen steht dann unter Account „Walter“.
+Einstellungen steht dann unter Account „Walter Schachermayer“.
 
 ## Was Walters Ausgabe anders macht
 
