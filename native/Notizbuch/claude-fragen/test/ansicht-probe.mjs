@@ -211,6 +211,8 @@ if (process.env.ZEILEN) {
     out.push(`  neue Regel: ${land(inner || alt, y)}`);
     out.push("  alt, Zeilen um die Mitte (±25):");
     for (const r of flatBefore) if (r.y1 >= yc - 25 && r.y0 <= yc + 25) out.push(`    ${desc(r)}${r.y0 <= yc && yc <= r.y1 ? "  ← enthält" : ""}`);
+    out.push("  als Anker käme jede enthaltende Zeile hierhin:");
+    for (const r of flatBefore) if (r.y0 <= yc && yc <= r.y1) out.push(`    ${land(r, y)}`);
     if (soll) {
       out.push("  A4, Zeilen um soll (±25):");
       for (const r of flatAfter) if (r.y1 >= soll.y - 25 && r.y0 <= soll.y + 25) out.push(`    ${desc(r)}`);
