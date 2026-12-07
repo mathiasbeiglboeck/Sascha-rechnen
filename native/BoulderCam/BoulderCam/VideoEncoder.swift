@@ -11,7 +11,9 @@ final class VideoEncoder {
     /// Set to true to make the next frame a keyframe (start of a recording).
     var forceKeyframe = false
 
-    init?(width: Int32, height: Int32, output: @escaping (CMSampleBuffer) -> Void) {
+    /// `quality` is bits per pixel and frame: 0.1 for the buffer on this device,
+    /// less when the frames travel to another device over Wi-Fi.
+    init?(width: Int32, height: Int32, quality: Double = 0.1, output: @escaping (CMSampleBuffer) -> Void) {
         self.width = width
         self.height = height
         self.output = output
@@ -23,7 +25,7 @@ final class VideoEncoder {
             outputCallback: nil, refcon: nil, compressionSessionOut: &s)
         guard status == noErr, let s else { return nil }
         session = s
-        let bitrate = Int(Double(width) * Double(height) * 30 * 0.1)   // about 8 Mbit/s at 1440x1920
+        let bitrate = Int(Double(width) * Double(height) * 30 * quality)   // 0.1: about 8 Mbit/s at 1440x1920
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)

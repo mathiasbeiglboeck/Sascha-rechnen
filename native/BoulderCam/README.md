@@ -11,6 +11,14 @@ Kamera zum Selbstfilmen beim Bouldern: Handy aufstellen, klettern, abspringen un
 - Nur die Frontkamera. Welche Drehung sie für hochkant braucht, liest die App bei iOS ab (RotationCoordinator), sobald das Handy aufrecht steht, und merkt es sich (die Frontkamera des iPhone Air braucht 0° statt der üblichen 90°).
 - Die Bilder werden immer hochkant gepuffert; steht das Handy beim Aufnehmen quer, wird das gespeicherte Video gedreht, damit Fotos es richtig zeigt.
 
+## Zwei Geräte (Kamera + Bildschirm)
+Oben rechts wählt man „Nur dieses Gerät“, „Zwei Geräte: dieses filmt“ oder „Zwei Geräte: dieses zeigt“ (iPhone oder iPad, beliebig kombiniert).
+- Die beiden verbinden sich von selbst und direkt über Apples Peer-to-Peer-WLAN (MultipeerConnectivity, verschlüsselt), ohne Internet und ohne Router, sobald auf beiden BoulderCam offen ist. Beim ersten Mal fragt iOS nach dem Zugriff aufs lokale Netzwerk.
+- **Kamera-Gerät**: filmt (Front- oder Rückkamera, Knopf oben), zeigt sein eigenes Live-Bild und schickt die H.264-Bilder (etwa 4 Mbit/s) hinüber. Es puffert selbst nichts.
+- **Bildschirm-Gerät**: puffert, zeigt verzögert, zoomt, nimmt auf und speichert in seine Fotos, wie sonst ein Gerät allein. Das kleine Live-Bild kommt von der Kamera. Die Verzögerung stellt man mit − / + oder dem Menü ein (die Lautstärketasten liefert iOS nur an eine laufende Kamera). Aufnahmen sind hier ohne Ton.
+- Die Zeit der Kamera wird beim ersten Bild auf die eigene Uhr umgerechnet; reißt die Verbindung ab, verbindet sich das Bildschirm-Gerät von selbst wieder.
+- `PeerLink.swift`: Verbindung und Bildformat für die Übertragung.
+
 Braucht iOS 17.2 (Lautstärketasten über `AVCaptureEventInteraction`).
 
 ## Aufbau

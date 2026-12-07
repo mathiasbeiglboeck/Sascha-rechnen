@@ -16,6 +16,11 @@ final class CameraEngine: NSObject, ObservableObject,
     /// Volume up/down walk through these steps.
     static let delayChoices = Array(stride(from: 10, through: 120, by: 2))
     static let defaultDelay = 30
+
+    /// solo: camera and screen in this device. kamera: this device films and
+    /// sends the picture to a second device. bildschirm: this device shows what
+    /// a second device films (delayed, recordings land in Photos here).
+    enum Mode: String { case solo, kamera, bildschirm }
     /// The buffer always holds the longest delay (plus a little), so a longer
     /// delay can be shown at once.
     private static let keepSec = Double(delayChoices.last!) + 10
@@ -34,6 +39,11 @@ final class CameraEngine: NSObject, ObservableObject,
     @Published private(set) var aspect: CGFloat = 3.0 / 4.0
     /// Bumped on every delay change, so the view can flash the new value.
     @Published private(set) var delayChangeCount = 0
+    @Published private(set) var mode = Mode.solo
+    /// Two devices: name of the connected other device, nil while there is none.
+    @Published private(set) var peerName: String?
+    /// The live picture is shown mirrored when it comes from a front camera.
+    @Published private(set) var liveMirrored = true
 
     let session = AVCaptureSession()
     /// The live picture: the same upright frames as the replay, shown at once.
@@ -45,6 +55,7 @@ final class CameraEngine: NSObject, ObservableObject,
     private var lastOrientation = UIDeviceOrientation.portrait
     private var toastToken = 0
     private var wantBack = false
+    private var link: PeerLink?
 
     // MARK: Session queue state
     private let sessionQueue = DispatchQueue(label: "bouldercam.session")
@@ -81,6 +92,16 @@ final class CameraEngine: NSObject, ObservableObject,
     private var recStopAsked = false
     private var feedTimer: DispatchSourceTimer?
     private var lastPublish = 0.0
+    // Two devices (data queue)
+    private var dataMode = Mode.solo
+    private var sendLink: PeerLink?          // camera device: where the frames go
+    private var sendFront = true
+    private var sendDegrees = 0
+    private var remoteFormat: CMVideoFormatDescription?
+    private var remoteOffset: Double?        // camera clock + offset = this device's clock
+    private var remoteDegrees = 0
+    private var remoteFront = true
+    private var liveNeedsKey = true
 
     override init() {
         let layer = AVSampleBufferDisplayLayer()
@@ -111,6 +132,7 @@ final class CameraEngine: NSObject, ObservableObject,
             let o = UIDevice.current.orientation
             if o.isPortrait || o.isLandscape { self?.lastOrientation = o }
             self?.learnPortraitAngle()
+            self?.updateSendDegrees()
         }
     }
 
@@ -166,11 +188,75 @@ final class CameraEngine: NSObject, ObservableObject,
         }
     }
 
-    /// App goes to the background: save a running recording, stop the camera, forget the buffer.
+    /// Starts (or keeps running) the given mode. `back`: which camera films
+    /// in the camera role (one device alone always uses the front camera).
+    func activate(mode m: Mode, back: Bool) {
+        if m != mode {
+            if isRecording { stopRecording() }
+            mode = m
+        }
+        let useBack = m == .kamera && back
+        if m != .bildschirm { liveMirrored = !useBack }
+        dataQueue.async {
+            if self.dataMode != m {
+                self.dataMode = m
+                self.remoteFormat = nil
+                self.remoteOffset = nil
+                self.liveNeedsKey = true
+                self.liveLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                self.resetBuffer()
+            }
+            self.sendFront = !useBack
+        }
+        if m == .bildschirm {
+            sessionQueue.async { if self.session.isRunning { self.session.stopRunning() } }
+        } else {
+            if useBack != wantBack { dataQueue.async { self.encoder?.forceKeyframe = true } }
+            start(back: useBack)
+        }
+        updateSendDegrees()
+        if m == .solo { stopLink() } else { startLink(role: m == .kamera ? .camera : .screen) }
+    }
+
+    /// App goes to the background: save a running recording, stop the camera,
+    /// forget the buffer, drop the connection to the other device.
     func stop() {
         if isRecording { stopRecording() }
         sessionQueue.async { self.session.stopRunning() }
         dataQueue.async { self.resetBuffer() }
+        stopLink()
+    }
+
+    private func startLink(role: PeerLink.Role) {
+        if link?.role != role {
+            link?.stop()
+            let l = PeerLink(role: role)
+            l.onPeerChange = { [weak self] name in
+                guard let self else { return }
+                self.peerName = name
+                // A new screen should not wait for the next keyframe.
+                if name != nil { self.dataQueue.async { self.encoder?.forceKeyframe = true } }
+            }
+            l.onData = { [weak self] data in
+                self?.dataQueue.async { self?.handleRemote(data) }
+            }
+            link = l
+            dataQueue.async { self.sendLink = role == .camera ? l : nil }
+        }
+        link?.start()
+    }
+
+    private func stopLink() {
+        link?.stop()
+        link = nil
+        peerName = nil
+        dataQueue.async { self.sendLink = nil }
+    }
+
+    /// Main thread: the rotation a recording of the camera device needs right now.
+    private func updateSendDegrees() {
+        let d = Self.rotationDegrees(for: lastOrientation, back: wantBack)
+        dataQueue.async { self.sendDegrees = d }
     }
 
     func switchCamera(back: Bool) {
@@ -229,7 +315,8 @@ final class CameraEngine: NSObject, ObservableObject,
         recordingLimit = delay
         dataQueue.async {
             self.recCrop = crop
-            self.recDegrees = degrees
+            // Two devices: the camera device's position decides which way is up.
+            self.recDegrees = self.dataMode == .bildschirm ? self.remoteDegrees : degrees
             self.recStopAsked = false
             guard let writer = ClipWriter(transform: .identity, audioSettings: self.audioSettings(),
                                           waitWhenBusy: false) else {
@@ -439,7 +526,8 @@ final class CameraEngine: NSObject, ObservableObject,
             Self.diag("first frame: buffer=\(w)x\(h) connAngle=\(connection.videoRotationAngle) mirrored=\(connection.isVideoMirrored)")
             generation += 1
             let gen = generation
-            encoder = VideoEncoder(width: w, height: h) { [weak self] encoded in
+            // Over Wi-Fi to the other device: about half the data rate.
+            encoder = VideoEncoder(width: w, height: h, quality: dataMode == .kamera ? 0.05 : 0.1) { [weak self] encoded in
                 self?.dataQueue.async { self?.handleEncoded(encoded, generation: gen) }
             }
         }
@@ -463,6 +551,10 @@ final class CameraEngine: NSObject, ObservableObject,
 
     private func handleEncoded(_ sb: CMSampleBuffer, generation gen: Int) {
         guard gen == generation, CMSampleBufferDataIsReady(sb) else { return }
+        if dataMode == .kamera {
+            sendRemote(sb)
+            return
+        }
         let t = sb.ptsSeconds
         if let last = frames.last, t <= last.t { return }
         frames.append(Frame(sb: sb, t: t, key: sb.isKeyframe))
@@ -486,13 +578,76 @@ final class CameraEngine: NSObject, ObservableObject,
     }
 
     private func handleAudio(_ sb: CMSampleBuffer) {
-        guard let copy = sb.audioDeepCopy() else { return }
+        guard dataMode == .solo, let copy = sb.audioDeepCopy() else { return }
         audio.append(Sound(sb: copy, t: copy.ptsSeconds))
     }
 
+    /// Two devices: the sound stays on the camera device, recordings are silent.
     private func audioSettings() -> [String: Any]? {
-        guard hasAudio else { return nil }
+        guard hasAudio, dataMode == .solo else { return nil }
         return audioOut.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
+    }
+
+    // MARK: - Two devices (data queue)
+
+    /// Camera device: sends an encoded frame to the screen device.
+    private func sendRemote(_ sb: CMSampleBuffer) {
+        guard let l = sendLink, l.isConnected,
+              let f = RemoteFrame(sampleBuffer: sb, front: sendFront, degrees: sendDegrees) else { return }
+        l.send(f.encoded())
+    }
+
+    /// Screen device: a frame from the camera device goes into the buffer
+    /// (for the delayed replay) and into the live picture.
+    private func handleRemote(_ data: Data) {
+        guard dataMode == .bildschirm, let f = RemoteFrame(data: data) else { return }
+        if f.keyframe, let fmt = f.formatDescription() {
+            if remoteFormat.map({ !CMFormatDescriptionEqual($0, otherFormatDescription: fmt) }) ?? true {
+                remoteFormat = fmt
+                let d = CMVideoFormatDescriptionGetDimensions(fmt)
+                if d.width > 0, d.height > 0 {
+                    let a = CGFloat(min(d.width, d.height)) / CGFloat(max(d.width, d.height))
+                    DispatchQueue.main.async { self.aspect = a }
+                }
+            }
+        }
+        guard let fmt = remoteFormat else { return }          // wait for the first keyframe
+        // The camera's clock is not ours: shift its times once, by how late
+        // the first frame arrived. A big jump (another camera) starts over.
+        let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        if let off = remoteOffset, abs(f.pts + off - now) > 10 {
+            resetBuffer()
+            remoteOffset = nil
+        }
+        if remoteOffset == nil {
+            guard f.keyframe else { return }
+            remoteOffset = now - f.pts
+        }
+        if frames.isEmpty && !f.keyframe { return }
+        guard let sb = f.sampleBuffer(format: fmt, at: f.pts + (remoteOffset ?? 0)) else { return }
+        remoteDegrees = f.degrees
+        if f.front != remoteFront {
+            remoteFront = f.front
+            let front = f.front
+            DispatchQueue.main.async { if self.mode == .bildschirm { self.liveMirrored = front } }
+        }
+        showRemoteLive(sb)
+        handleEncoded(sb, generation: generation)
+    }
+
+    private func showRemoteLive(_ sb: CMSampleBuffer) {
+        let live = liveLayer.sampleBufferRenderer
+        if live.status == .failed || live.requiresFlushToResumeDecoding {
+            live.flush(removingDisplayedImage: false, completionHandler: nil)
+            liveNeedsKey = true
+        }
+        if liveNeedsKey {
+            guard sb.isKeyframe else { return }
+            liveNeedsKey = false
+        }
+        // A skipped frame would spoil the following ones: wait for the next keyframe.
+        guard live.isReadyForMoreMediaData else { liveNeedsKey = true; return }
+        if let copy = RemoteFrame.liveCopy(of: sb) { live.enqueue(copy) }
     }
 
     private func resetBuffer() {

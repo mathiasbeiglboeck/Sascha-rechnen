@@ -26,6 +26,12 @@ struct ContentView: View {
     @State private var replaySize = CGSize(width: 300, height: 400)
     @State private var flashDelay = false
     @State private var flashToken = 0
+    /// One device, or the camera / screen role of two devices.
+    @AppStorage("modus") private var modeRaw = CameraEngine.Mode.solo.rawValue
+    /// Camera role: film with the back camera instead of the front camera.
+    @AppStorage("kameraHinten") private var cameraBack = false
+
+    private var mode: CameraEngine.Mode { CameraEngine.Mode(rawValue: modeRaw) ?? .solo }
 
     static let maxZoom = 5.0
 
@@ -39,11 +45,14 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if cam.permissionDenied {
+            if cam.permissionDenied && mode != .bildschirm {
                 permissionHint
+            } else if mode == .kamera {
+                cameraRole
             } else {
                 VStack(spacing: 0) {
                     topBar
+                    if mode == .bildschirm { peerStatus }
                     Spacer(minLength: 0)
                     replay
                     Spacer(minLength: 0)
@@ -54,13 +63,13 @@ struct ContentView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             cam.setDelay(savedDelay)
-            cam.start(back: false)
+            activate()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
                 UIApplication.shared.isIdleTimerDisabled = true
-                cam.start(back: false)
+                activate()
             case .background:
                 cam.stop()
             default:
@@ -68,6 +77,8 @@ struct ContentView: View {
             }
         }
         .onChange(of: cam.delay) { _, d in savedDelay = d }
+        .onChange(of: modeRaw) { _, _ in activate() }
+        .onChange(of: cameraBack) { _, _ in activate() }
         .onChange(of: cam.delayChangeCount) { _, _ in
             flashToken += 1
             let token = flashToken
@@ -76,6 +87,81 @@ struct ContentView: View {
                 if flashToken == token { withAnimation(.easeIn(duration: 0.3)) { flashDelay = false } }
             }
         }
+    }
+
+    private func activate() { cam.activate(mode: mode, back: cameraBack) }
+
+    // MARK: Two devices
+
+    /// Menu to choose one device or a role of two devices.
+    private var modeMenu: some View {
+        Menu {
+            Picker("Geräte", selection: $modeRaw) {
+                Label("Nur dieses Gerät", systemImage: "iphone")
+                    .tag(CameraEngine.Mode.solo.rawValue)
+                Label("Zwei Geräte: dieses filmt", systemImage: "video")
+                    .tag(CameraEngine.Mode.kamera.rawValue)
+                Label("Zwei Geräte: dieses zeigt", systemImage: "play.rectangle")
+                    .tag(CameraEngine.Mode.bildschirm.rawValue)
+            }
+        } label: {
+            Image(systemName: mode == .solo ? "iphone" : "iphone.radiowaves.left.and.right")
+                .font(.system(.body, design: .rounded).weight(.medium))
+                .frame(width: 22)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color.white.opacity(0.12), in: Capsule())
+        }
+    }
+
+    /// Shown on the screen device: is a camera connected?
+    private var peerStatus: some View {
+        HStack(spacing: 6) {
+            Circle().fill(cam.peerName == nil ? Color.orange : Color.green).frame(width: 8, height: 8)
+            Text(cam.peerName.map { "Kamera: \($0)" } ?? "Suche das Kamera-Gerät …")
+        }
+        .font(.footnote)
+        .foregroundStyle(.white.opacity(0.8))
+        .padding(.top, 6)
+    }
+
+    /// This device only films and sends the picture to the screen device.
+    private var cameraRole: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 14) {
+                Label("Dieses Gerät filmt", systemImage: "video.fill")
+                    .font(.system(.body, design: .rounded).weight(.medium))
+                Spacer()
+                Button { cameraBack.toggle() } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath.camera")
+                        .font(.system(.body, design: .rounded).weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                }
+                modeMenu
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            Spacer(minLength: 0)
+            LiveView(engine: cam, crop: CGRect(x: 0, y: 0, width: 1, height: 1))
+                .aspectRatio(cam.aspect, contentMode: .fit)
+                .scaleEffect(x: cam.liveMirrored ? -1 : 1, y: 1)
+            Spacer(minLength: 0)
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle().fill(cam.peerName == nil ? Color.orange : Color.green).frame(width: 8, height: 8)
+                    Text(cam.peerName.map { "Sendet an \($0)" } ?? "Wartet auf das Bildschirm-Gerät …")
+                }
+                if cam.peerName == nil {
+                    Text("Dort BoulderCam öffnen und oben „Zwei Geräte: dieses zeigt“ wählen.")
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .font(.footnote)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+        }
+        .foregroundStyle(.white)
     }
 
     // MARK: Delayed picture (never mirrored: it looks like a played-back video)
@@ -151,7 +237,17 @@ struct ContentView: View {
 
     @ViewBuilder private var waitingHint: some View {
         let remaining = Int((Double(cam.delay) - cam.bufferedSeconds).rounded(.up))
-        if remaining > 0 && !flashDelay {
+        if mode == .bildschirm && cam.peerName == nil && cam.bufferedSeconds == 0 && !flashDelay {
+            VStack(spacing: 8) {
+                Image(systemName: "iphone.radiowaves.left.and.right").font(.system(size: 44, weight: .light))
+                Text("Am anderen Gerät BoulderCam öffnen\nund oben „Zwei Geräte: dieses filmt“ wählen.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.white)
+            .padding(24)
+        } else if remaining > 0 && !flashDelay {
             VStack(spacing: 6) {
                 Text("\(remaining)")
                     .font(.system(size: 64, weight: .light, design: .rounded).monospacedDigit())
@@ -189,7 +285,7 @@ struct ContentView: View {
     // MARK: Bars
 
     private var topBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             Menu {
                 Picker("Verzögerung", selection: Binding(get: { cam.delay }, set: { cam.setDelay($0) })) {
                     // The menu offers round values; the volume buttons go in 2-s steps.
@@ -208,6 +304,13 @@ struct ContentView: View {
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(Color.white.opacity(0.12), in: Capsule())
             }
+            if mode == .bildschirm {
+                // No volume buttons here (iOS gives them only to a running camera).
+                HStack(spacing: 4) {
+                    stepButton("minus", -1)
+                    stepButton("plus", +1)
+                }
+            }
             Spacer()
             if zoom > 1.01 {
                 // Shows the zoom; tapping it goes back to the whole picture.
@@ -222,10 +325,20 @@ struct ContentView: View {
                     .background(Color.white.opacity(0.12), in: Capsule())
                 }
             }
+            modeMenu
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.top, 8)
+    }
+
+    private func stepButton(_ symbol: String, _ direction: Int) -> some View {
+        Button { cam.stepDelay(direction) } label: {
+            Image(systemName: symbol)
+                .font(.system(.body, design: .rounded).weight(.semibold))
+                .frame(width: 32, height: 32)
+                .background(Color.white.opacity(0.12), in: Circle())
+        }
     }
 
     private var bottomBar: some View {
@@ -234,7 +347,7 @@ struct ContentView: View {
                 // Live picture for aiming: mirrored like a normal selfie camera.
                 LiveView(engine: cam, crop: crop)
                     .aspectRatio(cam.aspect, contentMode: .fit)
-                    .scaleEffect(x: -1, y: 1)
+                    .scaleEffect(x: cam.liveMirrored ? -1 : 1, y: 1)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(alignment: .bottomLeading) {
                         Text("LIVE")
@@ -259,6 +372,7 @@ struct ContentView: View {
                 Color.clear.frame(width: 110, height: 1)
             }
             Text(cam.isRecording ? "Nimmt die Wiederholung auf · höchstens \(Self.label(cam.recordingLimit))"
+                                 : mode == .bildschirm ? "− / + ändert die Verzögerung"
                                  : "Lauter / Leiser ändert die Verzögerung")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))

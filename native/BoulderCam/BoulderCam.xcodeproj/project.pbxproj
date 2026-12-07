@@ -158,6 +158,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = BoulderCam;
 				INFOPLIST_KEY_NSCameraUsageDescription = "BoulderCam filmt dich beim Klettern und zeigt es dir live oder verzögert.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Für den Ton in gespeicherten Videos.";
@@ -190,6 +191,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = BoulderCam;
 				INFOPLIST_KEY_NSCameraUsageDescription = "BoulderCam filmt dich beim Klettern und zeigt es dir live oder verzögert.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Für den Ton in gespeicherten Videos.";
