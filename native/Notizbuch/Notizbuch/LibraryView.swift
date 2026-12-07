@@ -340,7 +340,7 @@ struct LibraryView: View {
                     .padding(.vertical, 12)
                     .background(.regularMaterial, in: Capsule())
                     .shadow(radius: 6, y: 2)
-                    .padding(.bottom, 20)
+                    .padding(.bottom, bottomMessageSpace)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else if let notice {
                     Text(notice)
@@ -351,7 +351,7 @@ struct LibraryView: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
                         .shadow(radius: 6, y: 2)
                         .padding(.horizontal, 24)
-                        .padding(.bottom, 20)
+                        .padding(.bottom, bottomMessageSpace)
                         .onTapGesture { self.notice = nil }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -732,6 +732,10 @@ extension LibraryView {
         emptyFoldersRaw = emptyFolders.filter { $0 != name }.joined(separator: "\n")
         Task { await sync.syncLibrary() }
     }
+
+    /// Abstand der Meldungen unten (Rückgängig, „Copied to …“): bei offenen Tabs über „Back to …“, sonst läge die
+    /// Meldung genau darauf (RC-Runde 7.12.)
+    private var bottomMessageSpace: CGFloat { tabs.ids.isEmpty ? 20 : 64 }
 
     /// Ein offenes Dokument: sein Titel; mehrere: wie viele
     private var openTabsLabel: String {
