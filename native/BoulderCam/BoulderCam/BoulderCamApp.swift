@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct BoulderCamApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -9,6 +11,17 @@ struct BoulderCamApp: App {
                 .statusBarHidden()
                 .persistentSystemOverlays(.hidden)
         }
+    }
+}
+
+/// iPhone and iPad stay upright (the camera frames are stored for portrait).
+/// On a Mac the window is landscape, so the picture can fill the height of
+/// the screen with the controls beside it. Info.plist allows landscape on iPad
+/// only for that; here it is limited again.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        ProcessInfo.processInfo.isiOSAppOnMac ? .landscape : .portrait
     }
 }
 
