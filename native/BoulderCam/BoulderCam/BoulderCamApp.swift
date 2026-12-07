@@ -137,8 +137,10 @@ struct ContentView: View {
     @ViewBuilder private var recordingBadge: some View {
         if cam.isRecording {
             TimelineView(.periodic(from: cam.recordingStart, by: 1)) { context in
-                let s = max(0, Int(context.date.timeIntervalSince(cam.recordingStart)))
-                Label(String(format: "%d:%02d", s / 60, s % 60), systemImage: "circle.fill")
+                let limit = cam.recordingLimit
+                let s = min(limit, max(0, Int(context.date.timeIntervalSince(cam.recordingStart))))
+                Label(String(format: "%d:%02d / %d:%02d", s / 60, s % 60, limit / 60, limit % 60),
+                      systemImage: "circle.fill")
                     .font(.system(.subheadline, design: .rounded).weight(.semibold).monospacedDigit())
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(.red, in: Capsule())
@@ -256,7 +258,7 @@ struct ContentView: View {
                 Spacer()
                 Color.clear.frame(width: 110, height: 1)
             }
-            Text(cam.isRecording ? "Nimmt die Wiederholung auf · Knopf beendet"
+            Text(cam.isRecording ? "Nimmt die Wiederholung auf · höchstens \(Self.label(cam.recordingLimit))"
                                  : "Lauter / Leiser ändert die Verzögerung")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))

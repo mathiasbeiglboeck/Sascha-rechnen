@@ -24,6 +24,8 @@ final class CameraEngine: NSObject, ObservableObject,
     @Published private(set) var bufferedSeconds: Double = 0
     @Published private(set) var isRecording = false
     @Published private(set) var recordingStart = Date()
+    /// Longest possible recording in seconds: the delay when record was pressed.
+    @Published private(set) var recordingLimit = CameraEngine.defaultDelay
     @Published private(set) var toast: String?
     @Published private(set) var permissionDenied = false
     /// Delay in seconds.
@@ -73,6 +75,10 @@ final class CameraEngine: NSObject, ObservableObject,
     private var recAudioT = -Double.infinity // audio up to this time is in the recording
     private var recCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var recDegrees = 0
+    /// Newest frame when record was pressed: the recording ends there, so it
+    /// never shows what happened after the press (at most one delay long).
+    private var recEndT = Double.infinity
+    private var recStopAsked = false
     private var feedTimer: DispatchSourceTimer?
     private var lastPublish = 0.0
 
@@ -206,7 +212,9 @@ final class CameraEngine: NSObject, ObservableObject,
     }
 
     /// The record button: records the delayed video, from the moment shown
-    /// when pressed until the moment shown at the second press.
+    /// when pressed until the moment shown at the second press, at the latest
+    /// until the replay reaches the moment of the first press (then it stops
+    /// by itself, so a recording is at most one delay long).
     /// `crop` is the zoomed part of the picture (0…1 coordinates) shown when the
     /// button is pressed; only that part ends up in Photos.
     func toggleRecording(crop: CGRect) {
@@ -218,9 +226,11 @@ final class CameraEngine: NSObject, ObservableObject,
         Self.diag("record start: orientation=\(lastOrientation.rawValue) degrees=\(degrees) crop=\(crop)")
         isRecording = true
         recordingStart = Date()
+        recordingLimit = delay
         dataQueue.async {
             self.recCrop = crop
             self.recDegrees = degrees
+            self.recStopAsked = false
             guard let writer = ClipWriter(transform: .identity, audioSettings: self.audioSettings(),
                                           waitWhenBusy: false) else {
                 self.show("Aufnahme fehlgeschlagen.")
@@ -229,6 +239,7 @@ final class CameraEngine: NSObject, ObservableObject,
             }
             self.recorder = writer
             let shown = CMTimebaseGetTime(self.timebase).seconds
+            self.recEndT = self.frames.last?.t ?? (shown + self.delaySec)
             // Start at the keyframe just before the moment on screen (at most 1 s earlier).
             if let i = self.frames.lastIndex(where: { $0.key && $0.t <= shown })
                 ?? self.frames.firstIndex(where: { $0.key }) {
@@ -248,6 +259,7 @@ final class CameraEngine: NSObject, ObservableObject,
             guard let r = self.recorder else { return }
             self.recorder = nil
             self.recSeq = nil
+            self.recEndT = .infinity
             let crop = self.recCrop, degrees = self.recDegrees
             r.finish { url in
                 guard let url else { self.show("Nichts aufgenommen."); return }
@@ -513,12 +525,14 @@ final class CameraEngine: NSObject, ObservableObject,
     /// reached the screen goes into the file. A shorter delay makes the replay
     /// jump ahead, the recording then still gets the frames in between; a longer
     /// delay makes it wait, nothing is recorded twice.
+    /// Nothing after `recEndT` (the moment record was pressed) goes in.
     private func feedRecorder(upTo shown: Double) {
         guard let r = recorder, var seq = recSeq else { return }
+        let limit = min(shown, recEndT)
         seq = max(seq, firstSeq)
         while seq - firstSeq < frames.count {
             let f = frames[seq - firstSeq]
-            if f.t > shown { break }
+            if f.t > limit { break }
             for a in audio {
                 if a.t <= recAudioT { continue }
                 if a.t > f.t { break }
@@ -534,7 +548,15 @@ final class CameraEngine: NSObject, ObservableObject,
     /// Called every 10 ms: hands the replay the frames due in the next half second.
     private func feed() {
         guard delaySec > 0, !frames.isEmpty else { return }
-        if recorder != nil { feedRecorder(upTo: CMTimebaseGetTime(timebase).seconds) }
+        if recorder != nil {
+            let shown = CMTimebaseGetTime(timebase).seconds
+            feedRecorder(upTo: shown)
+            // The replay has reached the moment record was pressed: stop by itself.
+            if shown >= recEndT && !recStopAsked {
+                recStopAsked = true
+                DispatchQueue.main.async { if self.isRecording { self.stopRecording() } }
+            }
+        }
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding { resync(); return }
         guard var seq = feedSeq, seq >= firstSeq else { resync(); return }
         let now = CMTimebaseGetTime(timebase).seconds
