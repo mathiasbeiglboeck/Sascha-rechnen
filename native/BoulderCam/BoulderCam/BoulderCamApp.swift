@@ -31,7 +31,13 @@ struct ContentView: View {
     /// Camera role: film with the back camera instead of the front camera.
     @AppStorage("kameraHinten") private var cameraBack = false
 
-    private var mode: CameraEngine.Mode { CameraEngine.Mode(rawValue: modeRaw) ?? .solo }
+    /// On a Mac (the iPad app on Apple silicon) BoulderCam is only the screen
+    /// of two devices: its camera sits in a laptop lid, not on the floor.
+    static let onMac = ProcessInfo.processInfo.isiOSAppOnMac
+
+    private var mode: CameraEngine.Mode {
+        Self.onMac ? .bildschirm : (CameraEngine.Mode(rawValue: modeRaw) ?? .solo)
+    }
 
     static let maxZoom = 5.0
 
@@ -325,7 +331,7 @@ struct ContentView: View {
                     .background(Color.white.opacity(0.12), in: Capsule())
                 }
             }
-            modeMenu
+            if !Self.onMac { modeMenu }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)

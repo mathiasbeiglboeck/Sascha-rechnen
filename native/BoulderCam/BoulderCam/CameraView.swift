@@ -11,6 +11,9 @@ struct ReplayView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> LayerHostView {
         let view = LayerHostView(hosted: engine.displayLayer)
+        view.crop = crop
+        // A Mac has no volume buttons for apps.
+        if ProcessInfo.processInfo.isiOSAppOnMac { return view }
         // Only delivered while the capture session runs and the app is in front.
         // Primary = volume down (and Camera Control), secondary = volume up.
         let interaction = AVCaptureEventInteraction(
