@@ -111,6 +111,19 @@ async function main() {
   await call("notizbuch_projekt_datei_schreiben", { projekt: F, pfad: "notiz.txt", inhalt: "anstoßen" });
   t = await waitFor(async () => { const r = await call("notizbuch_projekt_datei_lesen", { projekt: F, pfad: "kapitel/1.tex" }); return r.isError && txt(r); }, 10000);
   ok(t, "kapitel/1.tex nicht mehr im Spiegel", t);
+
+  console.log("== LaTeX-Stand gemeldet (welche .tex, gesetzt bzw. Fehler)");
+  let pr = await project();
+  ok(pr?.setzt === "alle", "setzt: alle .tex mit \\documentclass", pr?.setzt);
+  // Eine Haupt-.tex direkt im Ordner: Mit TeX (am Mac) wird sie ein Dokument mit Zeit, ohne TeX (Cloud) scheitert das
+  // Setzen, und der Fehler kommt beim Connector an
+  fs.writeFileSync(path.join(SKR, "haupt.tex"), "\\documentclass{article}\n\\begin{document}\nHallo\n\\end{document}\n");
+  await call("notizbuch_projekt_datei_schreiben", { projekt: F, pfad: "notiz.txt", inhalt: "anstoßen 2" });
+  const tex = await waitFor(async () => (await project())?.latex?.find((x) => x.datei === "haupt.tex" && ((x.doc && x.gesetzt) || x.fehler)), 90000, 1000);
+  ok(tex, "haupt.tex gemeldet: Dokument mit gesetzt oder fehler", (await project())?.latex);
+  t = JSON.parse(txt(await call("notizbuch_projekte", { projekt: F })))[0];
+  ok(/^alle/.test(t.setzt_latex) && (tex?.fehler ? t.latex_fehler?.some((x) => x.datei === "haupt.tex" && x.fehler) : t.dokumente.some((d) => d.aus_latex === "haupt.tex" && d.gesetzt)),
+    "Connector zeigt es (setzt_latex, latex_fehler bzw. gesetzt)", t);
 }
 
 try {

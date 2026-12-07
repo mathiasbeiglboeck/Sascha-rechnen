@@ -60,7 +60,7 @@ export function textFiles(dir) {
   return out;
 }
 
-export function create({ api, log, projects, latexDocs, commit, createProject = null, newTex = null, now = Date.now }) {
+export function create({ api, log, projects, latexDocs, latexSetzt = null, commit, createProject = null, newTex = null, now = Date.now }) {
   let lastReport = "", lastReportAt = 0;
   const mirrored = new Map(); // Ordner (klein) → Map pfad → "size:modified", was der Server hat
   let running = false, again = false;
@@ -81,6 +81,7 @@ export function create({ api, log, projects, latexDocs, commit, createProject = 
     const report = projects().map((p) => {
       const files = textFiles(p.dir);
       return { p, files, entry: { ordner: p.folder, name: p.name, latex: latexDocs(p),
+        ...(latexSetzt ? { setzt: latexSetzt(p) } : {}),
         ...(p.cfg?.icloudOrdner ? { icloud: true } : {}),
         dateien: files.map((f) => ({ pfad: f.pfad, size: f.size, modified: f.modified })) } };
     });

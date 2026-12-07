@@ -730,6 +730,16 @@ This folder belongs to the notebook folder "${folder}" in ${who}'s notebook app 
 - The files live in iCloud Drive ("${icloudRel}") and are mirrored to a copy on the MacBook Pro
   (~/Documents/ClaudeCode/Notizbuch/${folder.split("/").map(folderFileName).join("/")}), where the notebook's Claude works and git keeps the history.
 - New LaTeX documents can be created from the notebook ("New LaTeX Document"); they start from an amsart template.
+- A new document (or a new version, or a variant) is simply a new .tex with \\documentclass directly in this folder; its
+  title in the notebook is the file name. Files in subfolders and .tex files without \\documentclass are only inputs.
+  The layout (margins, oneside/twoside, font size) is set in the .tex itself; a variant that differs only in layout (for
+  example a wide right margin on every page for handwritten comments: oneside, geometry right=6.5cm) reads the main file
+  with \\input instead of copying its text. The A4 PDF is typeset again after every change of the .tex or of a file it
+  reads; if LaTeX fails, the error is in .notizbuch/<name>/fehler.txt and the notebook keeps the last good version.
+- Threads of a claude.ai project work here through the notebook connector: notizbuch_projekt_datei_lesen/_schreiben for
+  the files, notizbuch_projekte to check that a .tex was typeset (gesetzt, latex_fehler), and
+  notizbuch_projekt_dokument_entfernen to remove a document that has no handwritten notes. A PDF or Markdown put into the
+  folder with notizbuch_projekt_ablegen is a static snapshot; whatever should stay editable goes in as a .tex.
 - Write the documents in English (co-authors read them). Suggestions are \\nbSuggestion{...} ("Suggestion:").
 
 ## Notes

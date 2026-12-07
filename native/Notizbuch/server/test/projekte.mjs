@@ -24,6 +24,11 @@ const call = async (name, args) => {
   return (await r.json()).result;
 };
 const txt = (res) => res?.content?.find((c) => c.type === "text")?.text || "";
+const rpc = async (method, params) => {
+  const r = await fetch(MCP, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params }) });
+  return { data: await r.json() };
+};
 async function api(method, p, { json, body, headers } = {}) {
   const h = { Authorization: `Bearer ${KEY}`, ...(headers || {}) };
   let b = body;
@@ -123,6 +128,93 @@ ok(L.docs.some((x) => x.folder === ME && x.title === "Plan" && x.hasPDF), "PDF n
 t = txt(await call("notizbuch_markdown_senden", { markdown: "# Eingang " + R }));
 L = await lib();
 ok(L.docs.some((x) => x.folder === "temp" && x.title === "Eingang " + R), "Eingang wie bisher in temp");
+
+console.log("Connector: LaTeX-Stand (gesetzt, Fehler, welche .tex)");
+const gesetzt = "2026-12-07T15:02:38.885Z";
+r = await api("PUT", "/api/projekte", { json: { projekte: [
+  { ordner: ORD, name: "SKR", setzt: "alle", latex: [{ doc: latexDoc, datei: "skript.tex", gesetzt },
+    { datei: "kaputt.tex", fehler: "! Undefined control sequence.\nl.3 \\foo" }, { datei: "ohne.tex" }],
+    dateien: [{ pfad: "skript.tex", size: 10, modified: now }, { pfad: "kaputt.tex", size: 10, modified: now }] },
+  { ordner: ME, name: "me", setzt: [], latex: [] },
+] } });
+ok(r.status === 200 && r.data.projekte === 2, "Meldung mit gesetzt, fehler, setzt angenommen", r.data);
+all = (await api("GET", "/api/projekte")).data;
+let pr = all.projekte.find((p) => p.k === ORD.toLowerCase());
+ok(pr.setzt === "alle" && pr.latex.length === 2 && pr.latex[0].gesetzt === gesetzt && !pr.latex[1].doc && /Undefined/.test(pr.latex[1].fehler),
+  "gespeichert: Dokument mit Zeit, .tex ohne Dokument mit Fehler, .tex ohne beides verworfen", pr);
+t = txt(await call("notizbuch_projekte", { projekt: ORD }));
+let pj = JSON.parse(t)[0];
+let sk = pj.dokumente.find((x) => x.titel === "skript");
+ok(sk?.aus_latex === "skript.tex" && sk.gesetzt === gesetzt, "Dokument: aus_latex und gesetzt", sk);
+ok(pj.latex_fehler?.length === 1 && pj.latex_fehler[0].datei === "kaputt.tex" && /Undefined control sequence/.test(pj.latex_fehler[0].fehler),
+  "latex_fehler nennt die .tex und den Fehler", pj.latex_fehler);
+ok(/alle .tex mit \\documentclass/.test(pj.setzt_latex), "setzt_latex: alle", pj.setzt_latex);
+pj = JSON.parse(txt(await call("notizbuch_projekte", { projekt: ME })))[0];
+ok(/^keine/.test(pj.setzt_latex) && !pj.latex_fehler, "setzt_latex: keine (leere Liste)", pj);
+r = await rpc("initialize", { protocolVersion: "2025-06-18" });
+const instr = r.data.result?.instructions || "";
+ok(/\\documentclass/.test(instr) && /notizbuch_projekt_dokument_entfernen/.test(instr) && /latex_fehler/.test(instr) && /\\input/.test(instr),
+  "instructions erklären LaTeX in Projekt-Ordnern (neue .tex, \\input, prüfen, entfernen)", instr.slice(-600));
+
+console.log("Connector: Dokument entfernen");
+const strokeDoc = async (title) => {
+  await call("notizbuch_projekt_ablegen", { projekt: ORD, title, pdf_base64: Buffer.from(pdf(title)).toString("base64") });
+  return (await lib()).docs.find((x) => x.folder === ORD && x.title === title && !x.deleted);
+};
+const abzug = await strokeDoc("Abzug Fassung 2");
+ok(abzug?.hasPDF, "Abzug liegt im Ordner", abzug);
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "abzug fassung 2" });
+ok(!res.isError && /„Abzug Fassung 2“ ist aus dem Ordner/.test(txt(res)), "ohne Notizen: entfernt (Groß/klein egal)", txt(res));
+L = await lib();
+d = L.docs.find((x) => x.id === abzug.id);
+ok(d?.deleted === true && d.folder === ORD && !d.hasPDF && d.modified > abzug.modified, "Grabstein wie aus der App, PDF weg", d);
+r = await api("GET", `/api/pdf/${abzug.id}`);
+ok(r.status === 404, "PDF nicht mehr abrufbar");
+t = txt(await call("notizbuch_projekte", { projekt: ORD }));
+ok(!t.includes("Abzug Fassung 2"), "notizbuch_projekte zeigt es nicht mehr", t);
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "Abzug Fassung 2" });
+ok(res.isError && /kein Dokument/.test(txt(res)), "zweimal: gibt es nicht mehr", txt(res));
+
+const beschrieben = await strokeDoc("Mit Notizen");
+await api("POST", `/api/doc/${beschrieben.id}/sync`, { json: { since: 0, add: [{ id: "s1", data: "{\"p\":[1,2]}" }, { id: "s2", data: "{\"p\":[3,4]}" }], remove: [] } });
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "Mit Notizen" });
+ok(res.isError && /2 Striche/.test(txt(res)) && /nur Mathias/.test(txt(res)), "mit Strichen: abgelehnt", txt(res));
+L = await lib();
+ok(L.docs.find((x) => x.id === beschrieben.id && !x.deleted && x.hasPDF), "und bleibt samt PDF");
+await api("POST", `/api/doc/${beschrieben.id}/sync`, { json: { since: 0, add: [], remove: ["s1", "s2"] } });
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "Mit Notizen" });
+ok(!res.isError, "alle Striche wieder radiert: entfernt", txt(res));
+
+const gefragt = await strokeDoc("Mit Frage");
+const askForm = new FormData();
+askForm.append("meta", JSON.stringify({ anchor: { page: 1, x: 10, y: 20, w: 100, h: 40 } }));
+const png = new Uint8Array(200); png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const jpg = new Uint8Array(300); jpg.set([0xff, 0xd8, 0xff, 0xe0]);
+askForm.append("question", new Blob([png], { type: "image/png" }), "question.png");
+askForm.append("page", new Blob([jpg], { type: "image/jpeg" }), "page.jpg");
+r = await api("PUT", `/api/doc/${gefragt.id}/asks/${crypto.randomUUID()}`, { body: askForm });
+ok(r.status === 200, "Frage an Claude angelegt", r.data);
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "Mit Frage" });
+ok(res.isError && /Sprechblasen/.test(txt(res)), "mit Sprechblase: abgelehnt", txt(res));
+
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "skript" });
+ok(res.isError && /setzt der Mac aus skript\.tex/.test(txt(res)), "aus LaTeX: abgelehnt, nennt die .tex", txt(res));
+ok((await lib()).docs.find((x) => x.id === latexDoc && !x.deleted), "LaTeX-Dokument bleibt");
+
+const zwei = crypto.randomUUID().toUpperCase();
+await strokeDoc("Doppelt");
+await api("PUT", `/api/library/${zwei}`, { json: { id: zwei, title: "Doppelt", kind: "notebook", created: now, modified: now, pageCount: 1, folder: ORD } });
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "Doppelt" });
+ok(res.isError && /heißen 2 Dokumente/.test(txt(res)), "zwei gleichen Namens: abgelehnt", txt(res));
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "Gibt es nicht" });
+ok(res.isError && /kein Dokument/.test(txt(res)), "unbekannter Titel", txt(res));
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: "gibtsnicht", titel: "x" });
+ok(res.isError && /Projekt-Ordner/.test(txt(res)), "unbekanntes Projekt", txt(res));
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD });
+ok(res.isError && /titel fehlt/.test(txt(res)), "ohne Titel", txt(res));
+const tempDoc = (await lib()).docs.find((x) => x.folder === "temp" && x.title === "Eingang " + R);
+res = await call("notizbuch_projekt_dokument_entfernen", { projekt: ORD, titel: "Eingang " + R });
+ok(res.isError && (await lib()).docs.find((x) => x.id === tempDoc.id && !x.deleted), "nur im Ordner des Projekts, nicht in temp", txt(res));
 
 console.log("Projekt verschwindet");
 await api("PUT", "/api/projekte", { json: { projekte: [{ ordner: ME, name: "me" }] } });

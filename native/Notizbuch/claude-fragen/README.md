@@ -157,6 +157,11 @@ gleichzeitig möglich (alte Einträge mit `"art": "fragen"` gelten weiter):
   der LaTeX-Modus danach von selbst neu. Markdown und PDFs (`notizbuch_projekt_ablegen`) gehen direkt in den
   Notizbuch-Ordner; bei gleichem Titel übernimmt das erste Gerät mit der neuen App die neue Fassung (setzt Markdown,
   zählt Seiten), dann tauscht der Server das PDF.
+- **Stand des Setzens (seit 7.12.):** Die Meldung nennt je Haupt-.tex das Dokument, wann sie zuletzt gesetzt wurde
+  (`gesetzt` aus zustand.json) und woran das Setzen gerade scheitert (`fehler` aus fehler.txt, auch für eine neue .tex,
+  die noch nie ein Dokument wurde), dazu `setzt` ("alle", "keine" oder die Liste aus `"dateien"`). Der Connector zeigt es
+  in `notizbuch_projekte` (gesetzt, latex_fehler, setzt_latex), damit ein claude.ai-Projekt selbst prüfen kann, ob seine
+  .tex angekommen ist. Mit `notizbuch_projekt_dokument_entfernen` löscht es Dokumente ohne Notizen aus seinem Ordner.
 
 Zuordnung zu einem claude.ai-Projekt: Mathias sagt es im Chat; der Mac-Ordner bekommt die `notizbuch.json`, das
 claude.ai-Projekt einen Satz in seinen Anweisungen („Dein Notizbuch-Projekt ist SKR“). Tests: `test/themen-test.mjs`,

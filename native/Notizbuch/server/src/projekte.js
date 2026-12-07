@@ -11,6 +11,11 @@
 // - datei: eine Textdatei (.tex, .md, …) für den Mac-Ordner. Der Helfer erfährt es über seinen WebSocket
 //   ({type: "projekt"}), schreibt sie (git-Commit) und meldet den Auftrag als erledigt; eine .tex setzt er danach neu.
 //
+// Dazu (Mathias' Wunsch 7.12.: „sollten das nicht alle selber wissen?“): entfernen löscht ein Dokument aus dem
+// Notizbuch-Ordner eines Projekts, aber nur, wenn nichts darauf steht (keine Striche, keine Sprechblasen) und der Mac es
+// nicht aus LaTeX setzt (das käme beim nächsten Setzen wieder). Und der Helfer meldet je .tex, wann sie zuletzt gesetzt
+// wurde und woran das Setzen gerade scheitert (latex: gesetzt, fehler), dazu, welche .tex der Ordner überhaupt setzt.
+//
 // Aus der App (Mathias' Wunsch 5.12., iCloud-Projekte) zwei weitere Aufträge an den Helfer:
 // - anlegen: ein neuer Ordner im Notizbuch bekommt einen Ordner in iCloud Drive („Claude icloud/Notizbuch/<Name>“) und
 //   einen eigenen Claude (POST /api/projekte/<Ordner>/anlegen). Bis der Helfer das Projekt meldet, gibt es es hier nicht.
@@ -77,8 +82,11 @@ export const projekteMethods = {
     return this.projectList().map((p) => ({ ordner: p.ordner, name: p.name, ...(p.icloud ? { icloud: true } : {}) }));
   },
 
-  /// Der Helfer meldet alle Projekt-Ordner: { projekte: [{ ordner, name, latex: [{doc, datei}], dateien: [{pfad, size,
-  /// modified}] }] }. Was fehlt, ist kein Projekt mehr (samt seinem Spiegel und offenen Aufträgen)
+  /// Der Helfer meldet alle Projekt-Ordner: { projekte: [{ ordner, name, latex: [{doc, datei, gesetzt, fehler}],
+  /// setzt, dateien: [{pfad, size, modified}] }] }. latex: je Haupt-.tex das Dokument (fehlt, solange sie sich noch nie
+  /// setzen ließ), wann sie zuletzt gesetzt wurde und der Fehler, an dem das Setzen gerade scheitert; setzt: welche .tex
+  /// der Ordner setzt ("alle", "keine" oder die Liste aus notizbuch.json "dateien"; ältere Helfer melden es nicht).
+  /// Was fehlt, ist kein Projekt mehr (samt seinem Spiegel und offenen Aufträgen)
   putProjects(body) {
     const list = Array.isArray(body?.projekte) ? body.projekte.slice(0, MAX_PROJECTS) : null;
     if (!list) return fail("projekte fehlt", "body", 400);
@@ -94,7 +102,15 @@ export const projekteMethods = {
           name: String(p.name || p.ordner).slice(0, 120),
           ...(p.icloud === true ? { icloud: true } : {}),
           latex: (Array.isArray(p.latex) ? p.latex : []).slice(0, 50)
-            .filter((x) => typeof x?.doc === "string").map((x) => ({ doc: x.doc.toUpperCase().slice(0, 64), datei: String(x.datei || "").slice(0, 200) })),
+            .filter((x) => typeof x?.doc === "string" || (typeof x?.datei === "string" && typeof x?.fehler === "string"))
+            .map((x) => ({
+              ...(typeof x.doc === "string" ? { doc: x.doc.toUpperCase().slice(0, 64) } : {}),
+              datei: String(x.datei || "").slice(0, 200),
+              ...(typeof x.gesetzt === "string" && x.gesetzt ? { gesetzt: x.gesetzt.slice(0, 40) } : {}),
+              ...(typeof x.fehler === "string" && x.fehler.trim() ? { fehler: x.fehler.trim().slice(0, 600) } : {}),
+            })),
+          ...(p.setzt === "alle" || p.setzt === "keine" ? { setzt: p.setzt }
+            : Array.isArray(p.setzt) ? { setzt: p.setzt.filter((f) => typeof f === "string").slice(0, 50).map((f) => f.slice(0, 200)) } : {}),
           dateien: (Array.isArray(p.dateien) ? p.dateien : []).slice(0, 2000)
             .filter((x) => typeof x?.pfad === "string").map((x) => ({ pfad: x.pfad.slice(0, 300), size: Number(x.size) || 0, modified: Number(x.modified) || 0 })),
         };
@@ -263,6 +279,52 @@ export const projekteMethods = {
     return json({ ok: true, ...r, ordner: p.ordner, fassung: "erste" });
   },
 
+  /// Ein Dokument aus dem Notizbuch-Ordner eines Projekts löschen (Connector, Mathias' Wunsch 7.12.), nur wenn nichts
+  /// darauf steht: keine lebenden Striche (seine Notizen, auch getippter Text und Claudes Tinte sind Striche), keine
+  /// Sprechblasen. Ein Dokument, das der Mac aus LaTeX setzt, käme beim nächsten Setzen wieder: abgelehnt. Gelöscht wird
+  /// wie in der App, mit einem Grabstein (putMeta räumt Striche, PDF und Markdown weg; die Geräte beim nächsten Abgleich,
+  /// außer wo es gerade offen ist oder seitdem beschrieben wurde: dort bleibt es und kommt zurück)
+  removeProjectDoc(name, body) {
+    const p = this.findProject(name);
+    if (!p) return fail(this.unknownProject(), "unknown", 404);
+    const asked = String(body?.titel ?? body?.title ?? "").trim();
+    const want = key(asked);
+    if (!want) return fail("titel fehlt", "title", 400);
+    const folder = key(p.ordner);
+    const rows = this.sql.exec("SELECT meta, modified FROM docs").toArray()
+      .map((r) => ({ meta: JSON.parse(r.meta), modified: Number(r.modified) || 0 }))
+      .filter(({ meta: m }) => !m.deleted && key(m.folder) === folder && key(m.title) === want);
+    if (!rows.length) {
+      return fail(`Im Ordner „${p.ordner}“ gibt es kein Dokument „${asked.slice(0, 120)}“ (die Titel zeigt notizbuch_projekte).`,
+        "missing", 404);
+    }
+    if (rows.length > 1) {
+      return fail(`Im Ordner „${p.ordner}“ heißen ${rows.length} Dokumente „${rows[0].meta.title}“: Welches weg soll, entscheidet ` +
+        "Mathias in der App.", "ambiguous", 409);
+    }
+    const { meta, modified } = rows[0];
+    const id = String(meta.id);
+    const tex = p.latex.find((x) => x.doc === id.toUpperCase());
+    if (tex) {
+      return fail(`„${meta.title}“ setzt der Mac aus ${tex.datei}: Gelöscht käme es beim nächsten Setzen wieder. Es geht erst ` +
+        `weg, wenn ${tex.datei} nicht mehr direkt im Mac-Ordner liegt (verschieben oder löschen können das nur Mathias und der ` +
+        "Claude am Mac); danach lässt es sich hiermit entfernen.", "latex", 409);
+    }
+    const strokes = this.sql.exec("SELECT COUNT(*) AS n FROM strokes WHERE doc = ? AND alive = 1", id).one().n;
+    if (strokes) {
+      return fail(`Auf „${meta.title}“ steht etwas (${strokes} Striche, also Notizen): Löschen kann es nur Mathias in der App.`,
+        "notes", 409);
+    }
+    const asks = this.sql.exec("SELECT COUNT(*) AS n FROM asks WHERE doc = ?", id).one().n;
+    if (asks) {
+      return fail(`An „${meta.title}“ hängen ${asks} Sprechblasen (Fragen an Claude): Löschen kann es nur Mathias in der App.`,
+        "asks", 409);
+    }
+    this.deleteBlob(`neu/${id}`);
+    this.putMeta(id, { ...meta, deleted: true, modified: Math.max(Date.now() / 1000, modified + 0.01) });
+    return json({ ok: true, id, title: meta.title, ordner: p.ordner });
+  },
+
   /// Wartende neue Fassungen für die Bibliothek: id → {v, type}. Liest nur die Zeilen mit neu/… (Index über key)
   pendingVersions() {
     const out = new Map();
@@ -313,6 +375,7 @@ export const projekteMethods = {
     if (id && sub === "ops" && method === "POST") return this.addProjectOp(id, await safeJSON(request), "api");
     if (id && sub === "anlegen" && method === "POST") return this.requestProject(id);
     if (id && sub === "tex" && method === "POST") return this.requestTex(id, await safeJSON(request), who?.id || null);
+    if (id && sub === "entfernen" && method === "POST") return this.removeProjectDoc(id, await safeJSON(request));
     if (id && sub === "ablegen" && method === "POST") {
       const type = (url.searchParams.get("type") || "").toLowerCase();
       return this.ablegen(id, await request.arrayBuffer(), { title: url.searchParams.get("title"), md: type === "md" || type === "markdown" });

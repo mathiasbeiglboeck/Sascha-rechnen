@@ -1186,6 +1186,21 @@ const LATEX_VIEW = (project) => (/^(lang|long)$/i.test(String(project.cfg?.ansic
 Rand zeigen, wo A4-Seite n beginnt" + (project.cfg?.icloudOrdner ? ". Die Dateien liegen auch in iCloud Drive und werden \
 abgeglichen, Koautoren und Claude-Threads am Laptop arbeiten dort mit" : ""));
 
+/// Welche .tex zu eigenen Dokumenten werden und was ein neues Dokument ist (Mathias' Wunsch 7.12.: „sollten das nicht
+/// alle selber wissen?“, nachdem ein Projekt erst klären wollte, wie der Mac LaTeX setzt). Wie mainFiles in latex.mjs
+const LATEX_NEW_DOCS = (project) => {
+  const list = Array.isArray(project.cfg?.dateien) ? project.cfg.dateien.filter((f) => typeof f === "string" && f.endsWith(".tex")) : null;
+  const which = list
+    ? `In diesem Ordner setzt der Helfer nur die .tex, die notizbuch.json unter "dateien" nennt (${list.length ? list.join(", ") : "keine"}); \
+eine neue .tex wird erst ein Dokument im Notizbuch, wenn ${ownerName(project)} sie dort einträgt (sag es dann)`
+    : "Jede .tex direkt in diesem Ordner mit \\documentclass ist ein eigenes Dokument im Notizbuch (Titel = Dateiname ohne .tex)";
+  return `Neue Dokumente: ${which}; Dateien in Unterordnern und ohne \\documentclass sind Bausteine. Bittet er um ein \
+neues Dokument oder eine Fassung mit anderem Layout (etwa auf jeder Seite rechts ein breiter Rand für Notizen: oneside, \
+geometry right=6.5cm), legst du eine neue .tex an; das Layout bestimmt sie selbst, den Text liest eine reine \
+Layout-Variante mit \\input aus der Hauptdatei, statt ihn zu kopieren. Löschen kannst du Dokumente im Notizbuch nicht, \
+das macht er in der App.`;
+};
+
 /// Für alle Fragen und Aufträge aus den Dokumenten eines Projekts derselbe Claude (Mathias' Wunsch, 27.11.)
 const LATEX_SYSTEM = (project) => `Du bist der Claude des Projekts „${project.name}“. ${ownerName(project)} schreibt mit dem Stift in \
 seiner Notizbuch-App (BetterNotes) auf PDFs, die aus den LaTeX-Dateien in diesem Ordner gesetzt werden (${LATEX_VIEW(project)}). Er umkreist eine \
@@ -1222,6 +1237,7 @@ wirklich nicht deuten, lass diesen Vorschlag stehen und sag es.
 Ins Dokument selbst (Text, Vorschläge, Kommentare in der .tex) schreibst du nie Deutsch, sondern in der Sprache des \
 Dokuments: Seine Koautoren lesen es. Findest du noch ein älteres \\nbVorschlag (Beschriftung „Vorschlag:“), benenne \
 es dabei in \\nbSuggestion mit „Suggestion:“ um.
+${LATEX_NEW_DOCS(project)}
 
 So gehst du vor:
 - Sieh dir zuerst mit Read das Bild der Nachricht an, dann die Stelle in der Quelle (die Nachricht zur Frage nennt \
@@ -2923,15 +2939,22 @@ try {
         return [];
       }
     },
-    // Die Dokumente, die der LaTeX-Modus ins Notizbuch setzt: [{doc, datei}]
+    // Die Dokumente, die der LaTeX-Modus ins Notizbuch setzt: [{doc, datei, gesetzt, fehler}]. gesetzt: wann zuletzt;
+    // fehler: woran das Setzen gerade scheitert (fehler.txt; dann liegt im Notizbuch der letzte gute Stand, oder es gibt
+    // noch kein Dokument). So sieht ein Thread über den Connector, ob seine .tex angekommen ist (Wunsch 7.12.)
     latexDocs: (p) => LXmod.mainFiles(p).map((datei) => {
-      try {
-        const z = JSON.parse(fs.readFileSync(path.join(p.dir, ".notizbuch", datei.replace(/\.tex$/, ""), "zustand.json"), "utf8"));
-        return typeof z?.doc === "string" ? { doc: z.doc, datei } : null;
-      } catch {
-        return null;
-      }
+      const dir = path.join(p.dir, ".notizbuch", datei.replace(/\.tex$/, ""));
+      let z = null, fehler = "";
+      try { z = JSON.parse(fs.readFileSync(path.join(dir, "zustand.json"), "utf8")); } catch {}
+      try { fehler = fs.readFileSync(path.join(dir, "fehler.txt"), "utf8").trim().slice(0, 600); } catch {}
+      const doc = typeof z?.doc === "string" ? z.doc : null;
+      if (!doc && !fehler) return null;
+      return { ...(doc ? { doc } : {}), datei, ...(doc && typeof z.gesetzt === "string" ? { gesetzt: z.gesetzt } : {}),
+        ...(fehler ? { fehler } : {}) };
     }).filter(Boolean),
+    // Welche .tex der Ordner setzt (wie mainFiles): "alle", "keine" oder die Liste aus notizbuch.json "dateien"
+    latexSetzt: (p) => (p.cfg?.latex === false ? "keine" : Array.isArray(p.files)
+      ? p.files.filter((f) => typeof f === "string" && f.endsWith(".tex")) : "alle"),
     // git nur, wo es schon eines gibt oder LaTeX gesetzt wird (sonst landeten etwa PDFs eines Themenordners im Archiv)
     commit: (p, message) => (fs.existsSync(path.join(p.dir, ".git")) || LXmod.mainFiles(p).length ? LX.commit(p, message) : Promise.resolve(null)),
     // Aus der App: iCloud-Projekt anlegen, neue .tex aus der Vorlage (danach setzt der LaTeX-Modus sie von selbst)

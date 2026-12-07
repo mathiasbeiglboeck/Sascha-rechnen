@@ -4,9 +4,10 @@
 //
 // Der Connector-Schlüssel steht im Pfad (claude.ai kann für eigene Connectors keinen festen Header mitschicken) und ist
 // aus SECRET abgeleitet (siehe mcpKey), so muss niemand ein zweites Geheimnis eintragen. Er darf nur, was diese Werkzeuge
-// können: in den Eingang schicken, den Ausgang „claude“ lesen und aufräumen, Lernwörter ablegen und lesen. An Sync,
-// Bibliothek, Striche und Fragen kommt er nicht. Zum Sperren eine Variable MCP_VERSION setzen (andere Zeichenkette =
-// neuer Schlüssel, der alte gilt dann nicht mehr).
+// können: in den Eingang schicken, den Ausgang „claude“ lesen und aufräumen, Lernwörter ablegen und lesen, Listen
+// beschreiben, in Projekt-Ordner liefern (Dokumente, Quelltexte) und dort ein Dokument löschen, auf dem nichts steht
+// (seit 7.12.; Striche und Sprechblasen nie). An Sync, Striche und Fragen kommt er nicht. Zum Sperren eine Variable
+// MCP_VERSION setzen (andere Zeichenkette = neuer Schlüssel, der alte gilt dann nicht mehr).
 //
 // Jede Werkzeug-Ausführung ist eine Anfrage an das Durable Object, wie ein curl-Aufruf aus BRIEFKASTEN.md.
 
@@ -33,11 +34,26 @@ const INSTRUCTIONS = `Notizbuch ist Mathias' Notiz-App auf iPad und iPhone (er s
 Was im Notizbuch landet, sieht Mathias innerhalb von etwa 20 Sekunden in der Übersicht (Ordner „temp“).
 Projekt-Ordner: Manche Notizbuch-Ordner gehören zu einem Projekt (etwa einem claude.ai-Projekt gleichen Namens) und zu
 einem Ordner an seinem Mac mit einem eigenen Claude. Arbeitest du in so einem Projekt (steht in deinen Projekt-Anweisungen,
-oder der Name passt, siehe notizbuch_projekte), liefere direkt dorthin statt nach „temp“:
-- notizbuch_projekt_ablegen: Markdown oder PDF in den Ordner; gleicher Titel = neue Fassung, seine Notizen bleiben.
-- notizbuch_projekt_datei_lesen / _schreiben: die Quellen im Mac-Ordner (.tex, .md, …) lesen und ändern. Eine geänderte
-  .tex setzt der Mac neu und tauscht das PDF im Notizbuch aus, seine handschriftlichen Notizen wandern mit. Für
-  LaTeX-Dokumente ist das der Weg zu einer neuen Fassung. CLAUDE.md im Mac-Ordner ist das gemeinsame Gedächtnis.`;
+oder der Name passt, siehe notizbuch_projekte), liefere direkt dorthin statt nach „temp“. Lies zuerst CLAUDE.md im
+Mac-Ordner (notizbuch_projekt_datei_lesen): das gemeinsame Gedächtnis des Projekts; halte dort kurz fest, was entschieden
+ist. Wie der Mac mit dem Ordner arbeitet, steht hier; das musst du nicht erst herausfinden:
+- notizbuch_projekt_ablegen: Markdown oder PDF in den Ordner; gleicher Titel = neue Fassung, seine Notizen bleiben. Das
+  sind feste Abzüge. Was editierbar bleiben soll, liefere als LaTeX:
+- LaTeX: Jede .tex direkt im Mac-Ordner, die \\documentclass enthält, ist ein eigenes Dokument im Notizbuch (Titel =
+  Dateiname ohne .tex), sofern der Ordner LaTeX setzt (notizbuch_projekte: setzt_latex). Nach jeder Änderung setzt der
+  Mac sie neu (meist binnen einer Minute, auch wenn sich eine Datei ändert, die sie mit \\input liest) und tauscht das PDF
+  aus; seine handschriftlichen Notizen wandern mit ihren Zeilen mit. Neues Dokument, neue Fassung oder Variante = neue
+  .tex (notizbuch_projekt_datei_schreiben, ganzer Inhalt); Dateien ohne \\documentclass oder in Unterordnern sind
+  Bausteine, kein eigenes Dokument. Gezeigt wird das A4-PDF mit abgeschnittenem oberem und unterem Rand, die Seiten
+  nahtlos untereinander; alles übrige Layout (Seitenränder, oneside/twoside, Schriftgröße) bestimmt die .tex selbst. Eine
+  Variante, die sich nur im Layout unterscheidet (etwa auf jeder Seite rechts ein breiter Rand für seine Notizen:
+  oneside und geometry right=6.5cm), liest den Text der Hauptdatei mit \\input, statt ihn zu kopieren (Vorlage:
+  antrag_full_v4_breiter_rand.tex im Projekt „Exciting Games LaTeX“). Nur Textdateien (.tex .bib .md .txt .sty .cls
+  .bst .csv), Abbildungen also etwa als TikZ.
+- Danach prüfen: notizbuch_projekte zeigt je Dokument aus_latex und gesetzt, und latex_fehler für jede .tex, die sich
+  gerade nicht setzen lässt (im Notizbuch bleibt dann der letzte gute Stand).
+- notizbuch_projekt_dokument_entfernen löscht ein Dokument aus dem Ordner, nur wenn nichts darauf steht (sonst entscheidet
+  Mathias in der App). Ein Dokument aus LaTeX bleibt, solange seine .tex direkt im Mac-Ordner liegt.`;
 
 const TOOLS = [
   {
@@ -186,7 +202,9 @@ const TOOLS = [
     title: "Projekt-Ordner im Notizbuch",
     description:
       "Die Projekt-Ordner in Mathias' Notizbuch: je Ordner der Name des Mac-Ordners, die Dokumente im Notizbuch-Ordner " +
-      "(welche der Mac aus LaTeX setzt), die Textdateien im Mac-Ordner und Lieferungen, die noch laufen oder scheiterten.",
+      "(aus_latex: aus welcher .tex der Mac es setzt, gesetzt: wann zuletzt), latex_fehler (.tex, die sich gerade nicht " +
+      "setzen lässt, mit dem Fehler aus dem Log), setzt_latex (welche .tex der Ordner setzt: alle mit \\documentclass direkt " +
+      "im Mac-Ordner, nur die genannten, oder keine), die Textdateien im Mac-Ordner und die Lieferungen über den Connector.",
     inputSchema: { type: "object", properties: { projekt: { type: "string", description: "nur dieses Projekt (optional)" } } },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -196,8 +214,9 @@ const TOOLS = [
     description:
       "Legt Markdown (markdown) oder ein PDF (pdf_url oder pdf_base64) in den Notizbuch-Ordner eines Projekts. Gibt es " +
       "dort schon ein Dokument mit diesem title, wird es eine neue Fassung davon: Das PDF wird ausgetauscht, seine " +
-      "Notizen bleiben an ihrer Stelle auf den Seiten. Für Dokumente, die der Mac aus LaTeX setzt, statt dessen die " +
-      "Quelle mit notizbuch_projekt_datei_schreiben ändern.",
+      "Notizen bleiben an ihrer Stelle auf den Seiten. Das ist ein fester Abzug: Was später noch geändert werden soll, " +
+      "als .tex mit notizbuch_projekt_datei_schreiben in den Mac-Ordner (der Mac setzt sie selbst ins Notizbuch). Für " +
+      "Dokumente, die der Mac aus LaTeX setzt, statt dessen die Quelle mit notizbuch_projekt_datei_schreiben ändern.",
     inputSchema: {
       type: "object",
       properties: {
@@ -230,8 +249,10 @@ const TOOLS = [
     description:
       "Schreibt eine Textdatei (ganzer neuer Inhalt) in den Mac-Ordner eines Projekts: Endung .tex .bib .md .txt .sty .cls " +
       ".bst .csv, nie notizbuch.json. Der Mac legt sie ab, sobald er wach ist (meist binnen Sekunden), mit einem git-Commit " +
-      "(rückgängig machbar); eine .tex setzt er neu ins Notizbuch, Mathias' Notizen wandern mit. Vorher mit " +
-      "notizbuch_projekt_datei_lesen den aktuellen Stand holen. Ob es geklappt hat: notizbuch_projekte.",
+      "(rückgängig machbar); eine .tex setzt er neu ins Notizbuch, Mathias' Notizen wandern mit. Eine neue .tex mit " +
+      "\\documentclass direkt im Mac-Ordner wird ein neues Dokument (Titel = Dateiname ohne .tex); das Layout (Ränder, " +
+      "oneside/twoside) legt die .tex selbst fest. Eine bestehende Datei vorher mit notizbuch_projekt_datei_lesen holen. " +
+      "Ob es geklappt hat (gesetzt, latex_fehler): notizbuch_projekte.",
     inputSchema: {
       type: "object",
       properties: {
@@ -243,6 +264,25 @@ const TOOLS = [
       required: ["projekt", "pfad", "inhalt"],
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "notizbuch_projekt_dokument_entfernen",
+    title: "Dokument aus einem Projekt-Ordner entfernen",
+    description:
+      "Löscht ein Dokument aus dem Notizbuch-Ordner eines Projekts (wie Löschen in der App, auf allen Geräten), etwa einen " +
+      "überholten PDF- oder Markdown-Abzug. Nur wenn nichts darauf steht: Hat Mathias darauf geschrieben (Striche) oder " +
+      "hängen Sprechblasen daran, lehnt es ab, dann entscheidet er in der App. Ein Dokument, das der Mac aus LaTeX setzt " +
+      "(aus_latex), kommt wieder, solange seine .tex direkt im Mac-Ordner liegt: auch das lehnt es ab. Titel genau wie in " +
+      "notizbuch_projekte.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projekt: { type: "string", description: "Notizbuch-Ordner des Projekts (siehe notizbuch_projekte)" },
+        titel: { type: "string", description: "Titel des Dokuments, wie notizbuch_projekte ihn zeigt" },
+      },
+      required: ["projekt", "titel"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
 ];
 
@@ -499,13 +539,20 @@ async function callTool(name, a, { env, store, origin }) {
       const list = data.projekte.filter((p) => !want || p.k === want || String(p.name).toLocaleLowerCase("de") === want);
       if (!list.length) return text(want ? "Dieses Projekt gibt es nicht. Ohne projekt aufrufen für die Liste." : "Noch keine Projekt-Ordner (meldet der Mac).");
       return text(list.map((p) => {
-        const latex = new Map(p.latex.map((x) => [x.doc, x.datei]));
+        const latex = new Map(p.latex.filter((x) => x.doc).map((x) => [x.doc, x]));
         const docs = lib.docs.filter((d) => !d.deleted && String(d.folder || "").trim().toLocaleLowerCase("de") === p.k)
-          .map((d) => ({ titel: d.title, seiten: d.pageCount, ...(latex.has(String(d.id).toUpperCase()) ? { aus_latex: latex.get(String(d.id).toUpperCase()) } : {}),
-            ...(d.neu ? { neue_fassung_wartet: true } : {}) }));
+          .map((d) => {
+            const tex = latex.get(String(d.id).toUpperCase());
+            return { titel: d.title, seiten: d.pageCount, ...(tex ? { aus_latex: tex.datei, ...(tex.gesetzt ? { gesetzt: tex.gesetzt } : {}) } : {}),
+              ...(d.neu ? { neue_fassung_wartet: true } : {}) };
+          });
+        const fehler = p.latex.filter((x) => x.fehler).map((x) => ({ datei: x.datei, fehler: x.fehler }));
+        const setzt = p.setzt === "alle" ? "alle .tex mit \\documentclass direkt im Mac-Ordner"
+          : p.setzt === "keine" ? "keine (LaTeX ist hier abgeschaltet)" : Array.isArray(p.setzt) ? (p.setzt.length ? p.setzt : "keine") : undefined;
         const ops = data.ops.filter((o) => o.k === p.k).map((o) => ({ pfad: o.pfad, status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
           zeit: new Date(o.created * 1000).toISOString() }));
-        return { projekt: p.ordner, mac_ordner: p.name, dokumente: docs, dateien: p.dateien.map((f) => f.pfad), ...(ops.length ? { lieferungen: ops } : {}),
+        return { projekt: p.ordner, mac_ordner: p.name, ...(setzt !== undefined ? { setzt_latex: setzt } : {}), dokumente: docs,
+          ...(fehler.length ? { latex_fehler: fehler } : {}), dateien: p.dateien.map((f) => f.pfad), ...(ops.length ? { lieferungen: ops } : {}),
           gemeldet: new Date(p.updated * 1000).toISOString() };
       }));
     }
@@ -536,6 +583,11 @@ async function callTool(name, a, { env, store, origin }) {
         JSON.stringify({ pfad: a.pfad, inhalt: a.inhalt, nachricht: a.nachricht }), "application/json; charset=utf-8");
       return text(`${data.pfad} geht an den Mac-Ordner von „${data.ordner}“ (meist binnen Sekunden; schläft der Mac, sobald er wach ist). ` +
         "Ob es geklappt hat, zeigt notizbuch_projekte.");
+    }
+    case "notizbuch_projekt_dokument_entfernen": {
+      const { data } = await api(store, "POST", `/api/projekte/${encodeURIComponent(str(a.projekt, "projekt").trim())}/entfernen`,
+        JSON.stringify({ titel: str(a.titel, "titel") }), "application/json; charset=utf-8");
+      return text(`„${data.title}“ ist aus dem Ordner „${data.ordner}“ gelöscht (auf seinen Geräten beim nächsten Abgleich).`);
     }
     case "notizbuch_lernstand": {
       const { data } = await api(store, "GET", "/api/lernen");
