@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import SwiftUI
 
 /// Runs the camera, keeps the last minutes as compressed frames in memory,
@@ -145,7 +146,9 @@ final class CameraEngine: NSObject, ObservableObject,
     private static func portraitAngleKey(back: Bool) -> String { back ? "portraitAngleBack" : "portraitAngleFront" }
 
     static func storedPortraitAngle(back: Bool) -> CGFloat {
-        if onMac { return 0 }       // a laptop camera delivers its frames upright (landscape)
+        // On a Mac the iPad app gets the lid camera's frames upside down
+        // (MacBook Pro, 7.12.: interface "landscape right"); 180° makes them upright.
+        if onMac { return 180 }
         let v = UserDefaults.standard.object(forKey: portraitAngleKey(back: back)) as? Double
         return CGFloat(v ?? 90)
     }
@@ -168,7 +171,12 @@ final class CameraEngine: NSObject, ObservableObject,
     }
 
     /// Diagnose output (shows in `devicectl device process launch --console`).
-    static func diag(_ text: String) { NSLog("BoulderCam-DIAG %@", text) }
+    static func diag(_ text: String) {
+        NSLog("BoulderCam-DIAG %@", text)
+        // On a Mac NSLog of the iPad app does not reach the system log; this does.
+        diagLog.notice("BoulderCam-DIAG \(text, privacy: .public)")
+    }
+    private static let diagLog = Logger(subsystem: "de.beiglboeck.bouldercam", category: "diag")
 
     // MARK: - Controls (main thread)
 
@@ -505,9 +513,13 @@ final class CameraEngine: NSObject, ObservableObject,
         let ad = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         Self.diag("active=\(ad.width)x\(ad.height) fov=\(device.activeFormat.videoFieldOfView)")
         if let c = videoOut.connection(with: .video) {
-            Self.diag("conn before: angle=\(c.videoRotationAngle) sup90=\(c.isVideoRotationAngleSupported(90)) sup0=\(c.isVideoRotationAngleSupported(0)) mirrored=\(c.isVideoMirrored)")
+            Self.diag("conn before: angle=\(c.videoRotationAngle) sup90=\(c.isVideoRotationAngleSupported(90)) sup0=\(c.isVideoRotationAngleSupported(0)) sup180=\(c.isVideoRotationAngleSupported(180)) mirrored=\(c.isVideoMirrored)")
             let angle = Self.storedPortraitAngle(back: back)
-            if c.isVideoRotationAngleSupported(angle) { c.videoRotationAngle = angle }
+            if c.isVideoRotationAngleSupported(angle) {
+                c.videoRotationAngle = angle
+            } else {
+                Self.diag("rotation angle \(angle) not supported")
+            }
             if c.isVideoMirroringSupported {
                 c.automaticallyAdjustsVideoMirroring = false
                 c.isVideoMirrored = false        // mirroring happens on screen only
