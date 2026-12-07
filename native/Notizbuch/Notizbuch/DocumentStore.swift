@@ -32,10 +32,17 @@ struct NoteDocument: Codable, Identifiable, Hashable {
     var titleSet: Date? = nil
     /// Wann das Dokument zuletzt in einen anderen Ordner kam; wie `titleSet`
     var folderSet: Date? = nil
+    /// Eine Kopie (Wunsch 7.12.: dasselbe Dokument in zwei Ordnern): die ID des Dokuments, von dem sie stammt. Danach
+    /// ist sie ein eigenes Dokument. Die Kopie eines LaTeX-Dokuments ist ein fester Abzug: Ihr PDF trägt noch die Marken
+    /// des Helfers, Edit, Suggestion, Typeset und Lücken gibt es in ihr aber nicht (der Mac setzt nur das Original neu)
+    var copiedFrom: UUID? = nil
 }
 
 /// Import abgelehnt, mit Text für die Meldung
 struct ImportError: LocalizedError { var errorDescription: String? }
+
+/// Kopieren ging nicht, mit Text für die Meldung
+struct CopyError: LocalizedError { var errorDescription: String? }
 
 @MainActor
 final class DocumentStore: ObservableObject {
@@ -265,6 +272,66 @@ final class DocumentStore: ObservableObject {
         d.folderSet = now
         d.modified = now
         save(d)
+    }
+
+    /// Kopiert ein Dokument in einen Ordner (nil = oberste Ebene; Wunsch 7.12.: dasselbe Dokument in zwei Ordnern
+    /// haben). Die Kopie ist ein neues Dokument mit eigener ID, Striche, PDF und Seiten wie jetzt im Original, danach
+    /// unabhängig von ihm. Der Abgleich lädt sie hoch wie jedes neue Dokument. Trägt im Ordner schon eins diesen Namen
+    /// (etwa beim Kopieren in denselben Ordner), heißt sie „<Name> copy“, „<Name> copy 2“ … Nicht mit kommen, was am
+    /// Server beim Original liegt: Claudes Fragen und Antworten, Lücken, ein Link zum Teilen
+    func duplicate(_ doc: NoteDocument, to destination: String?) throws -> NoteDocument {
+        // Der aktuelle Stand, nicht der vom Öffnen des Menüs (ein Abgleich kann ihn inzwischen geändert haben)
+        guard var source = documents.first(where: { $0.id == doc.id }) else {
+            throw CopyError(errorDescription: "The document is no longer there")
+        }
+        let name = destination?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = (name?.isEmpty ?? true) ? nil : name
+        // Striche in einer älteren Seitenaufteilung erst umrechnen wie beim Öffnen; danach gilt die Datei
+        if writing[source.id] == nil, (source.layoutVersion ?? 1) < PageLayout.currentVersion {
+            _ = loadDrawing(source)
+            source = documents.first(where: { $0.id == doc.id }) ?? source
+        }
+        let now = Date()
+        var copy = NoteDocument(id: UUID(), title: freeTitle(for: source.title, in: target), kind: source.kind,
+                                created: now, modified: now, pageCount: source.pageCount,
+                                layoutVersion: PageLayout.currentVersion, folder: target, pdfVersion: source.pdfVersion,
+                                pagesVersion: source.pagesVersion, copiedFrom: source.id)
+        let dir = folder(copy.id)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            if source.kind == .pdf { try fm.copyItem(at: pdfURL(source.id), to: pdfURL(copy.id)) }
+            if let pending = writing[source.id] {
+                // Wird gerade gespeichert: dieser Stand, die Datei ist noch der vorige
+                let drawing = pending.toPage.isIdentity ? pending.drawing : pending.drawing.transformed(using: pending.toPage)
+                try drawing.dataRepresentation().write(to: drawingURL(copy.id), options: .atomic)
+                copy.pageCount = PageLayout.pagesNeeded(for: drawing, kind: copy.kind, current: copy.pageCount)
+            } else if fm.fileExists(atPath: drawingURL(source.id).path) {
+                try fm.copyItem(at: drawingURL(source.id), to: drawingURL(copy.id))
+            }
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw error
+        }
+        save(copy)
+        return copy
+    }
+
+    /// Ein Name, den im Ordner noch kein Dokument trägt (Groß/klein egal, wie der Connector Namen vergleicht): `title`
+    /// selbst, sonst „<title> copy“, „<title> copy 2“ … Aus „X copy“ wird dabei „X copy 2“, nicht „X copy copy“
+    func freeTitle(for title: String, in destination: String?) -> String {
+        let key = destination.map(Self.folderKey)
+        let locale = Locale(identifier: "de")
+        let taken = Set(documents.filter { $0.folder.map(Self.folderKey) == key }.map { $0.title.lowercased(with: locale) })
+        func free(_ t: String) -> Bool { !taken.contains(t.lowercased(with: locale)) }
+        if free(title) { return title }
+        var base = title
+        if let r = base.range(of: #" copy( [0-9]+)?$"#, options: .regularExpression), r.lowerBound > base.startIndex {
+            base.removeSubrange(r)
+        }
+        if free(base + " copy") { return base + " copy" }
+        var n = 2
+        while !free("\(base) copy \(n)") { n += 1 }
+        return "\(base) copy \(n)"
     }
 
     /// Benennt ein Dokument um; gilt nach dem Sync auf allen Geräten. Wie beim Verschieben mit neuem Zeitstempel:

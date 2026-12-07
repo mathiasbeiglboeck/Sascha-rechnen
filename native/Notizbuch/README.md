@@ -14,6 +14,10 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
   und Tabs aus und wieder ein (Drücken am Pencil Pro und erneutes Öffnen bringen sie auch zurück), von **WLAN und Akku**
   wechselt es zwischen Stift und Radierer.
 - Daten: `Dokumente/Notizbuch/<id>/` mit `meta.json`, `drawing.data` (PKDrawing über alle Seiten, 768 Punkte breites Seitenkoordinatensystem) und bei PDFs `source.pdf`. Der Ordner ist in der Dateien-App unter „Auf meinem iPad > Notizbuch“ sichtbar.
+- Übersicht, langes Drücken auf ein Dokument: Rename, Move to Folder, **Copy to Folder** (seit 7.12.: eine eigene Kopie mit
+  neuer ID, Striche und PDF wie jetzt im Original, danach unabhängig; im selben Ordner heißt sie „<Name> copy“; meta.json
+  trägt `copiedFrom`). Claudes Fragen und Antworten, Lücken und Teilen-Links bleiben beim Original, und die Kopie eines
+  LaTeX-Dokuments ist ein fester Abzug ohne Edit, Suggestion, Typeset und Lücken.
 
 Sync zwischen iPad und iPhone und der Briefkasten für KI-Agenten laufen über den Server in `server/` (Einrichtung dort im README, Nutzung in `BRIEFKASTEN.md`).
 

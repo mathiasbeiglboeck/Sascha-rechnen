@@ -23,10 +23,12 @@ struct LibraryView: View {
     @State private var typesetting = 0
     /// Geöffneter Ordner (nil = oberste Ebene)
     @State private var currentFolder: String?
-    /// Name für einen neuen Ordner; `moving` ist dann das Dokument, das gleich hinein soll
+    /// Name für einen neuen Ordner; `moving` ist dann das Dokument, das gleich hinein soll, `copying` eines, von dem
+    /// eine Kopie hinein soll
     @State private var askingFolderName = false
     @State private var folderName = ""
     @State private var moving: NoteDocument?
+    @State private var copying: NoteDocument?
     @State private var renamingFolder: String?
     /// Einrichtungslink, der erst nach Bestätigung gilt
     @State private var pendingSetup: SetupLink?
@@ -88,6 +90,7 @@ struct LibraryView: View {
                                     renaming = doc
                                 } label: { Label("Rename", systemImage: "pencil") }
                                 moveMenu(doc)
+                                copyMenu(doc)
                                 Button(role: .destructive) {
                                     startDelete(doc)
                                 } label: { Label("Delete", systemImage: "trash") }
@@ -193,6 +196,7 @@ struct LibraryView: View {
                             }
                             folderName = ""
                             moving = nil
+                            copying = nil
                             askingFolderName = true
                         } label: { Label("New Folder", systemImage: "folder.badge.plus") }
                     }
@@ -255,9 +259,10 @@ struct LibraryView: View {
                 }
                 // Nur für Tests im Simulator: debug/open?id=<UUID> öffnet ein Dokument wie Antippen seiner Karte,
                 // debug/folder?name=<Ordner> (ohne name: oberste Ebene), debug/share?folder=<Ordner> („Share with …“,
-                // &close schließt), debug/settings (&close schließt)
+                // &close schließt), debug/settings (&close schließt), debug/copy?id=<UUID>&folder=<Ordner> wie „Copy to
+                // Folder“, debug/docs (alle Dokumente ins Protokoll), debug/close (zurück zur Übersicht wie der Pfeil)
                 if url.scheme == "notizbuch", url.host == "debug",
-                   ["/open", "/folder", "/share", "/settings"].contains(url.path) {
+                   ["/open", "/folder", "/share", "/settings", "/copy", "/docs", "/close"].contains(url.path) {
                     let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                     func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
                     let close = items.contains(where: { $0.name == "close" })
@@ -275,6 +280,25 @@ struct LibraryView: View {
                         currentFolder = value("name")
                     case "/share":
                         sharing = close ? nil : value("folder")
+                    case "/copy":
+                        if let id = value("id").flatMap(UUID.init(uuidString:)),
+                           let doc = store.documents.first(where: { $0.id == id }), let folder = value("folder"),
+                           let made = copy(doc, to: folder) {
+                            NSLog("Bibliothek-Debug: copy „%@“ → %@: %@ „%@“", doc.title, folder, made.id.uuidString,
+                                  made.title)
+                        } else {
+                            NSLog("Bibliothek-Debug: copy: nichts kopiert (%@)", url.query ?? "-")
+                        }
+                    case "/docs":
+                        for doc in store.documents {
+                            let pdfPages = doc.kind == .pdf
+                                ? CGPDFDocument(store.pdfURL(doc.id) as CFURL)?.numberOfPages ?? -1 : 0
+                            NSLog("Bibliothek-Debug: doc %@ „%@“ in %@, %@, %ld Seiten, PDF %ld Seiten, %ld Striche, Kopie von %@",
+                                  doc.id.uuidString, doc.title, doc.folder ?? "-", doc.kind.rawValue, doc.pageCount,
+                                  pdfPages, store.loadDrawing(doc).strokes.count, doc.copiedFrom?.uuidString ?? "-")
+                        }
+                    case "/close":
+                        tabs.closeEditor()
                     default:
                         showSettings = !close
                     }
@@ -335,7 +359,10 @@ struct LibraryView: View {
             .animation(.easeOut(duration: 0.2), value: notice)
             .alert("New Folder", isPresented: $askingFolderName) {
                 TextField("Name", text: $folderName)
-                Button("Cancel", role: .cancel) { moving = nil }
+                Button("Cancel", role: .cancel) {
+                    moving = nil
+                    copying = nil
+                }
                 if Edition.isWalter {
                     // Walters App: jeder Ordner ist ein Projekt am Mac (sein Claude, seine LaTeX-Dateien)
                     Button("Create") { createFolder(folderName, icloud: sync.isConfigured) }
@@ -578,6 +605,7 @@ extension LibraryView {
             Button {
                 folderName = ""
                 moving = doc
+                copying = nil
                 askingFolderName = true
             } label: { Label("New Folder …", systemImage: "folder.badge.plus") }
             if doc.folder != nil {
@@ -587,10 +615,43 @@ extension LibraryView {
         } label: { Label("Move to Folder", systemImage: "folder") }
     }
 
+    /// Eine Kopie in einen Ordner (Wunsch 7.12.: ein Dokument in zwei Ordnern haben). Auch in den eigenen Ordner: dann
+    /// als „<Name> copy“ daneben
+    @ViewBuilder
+    private func copyMenu(_ doc: NoteDocument) -> some View {
+        Menu {
+            ForEach(folders, id: \.self) { name in
+                Button(name) { copy(doc, to: name) }
+            }
+            Button {
+                folderName = ""
+                copying = doc
+                moving = nil
+                askingFolderName = true
+            } label: { Label("New Folder …", systemImage: "folder.badge.plus") }
+        } label: { Label("Copy to Folder", systemImage: "doc.on.doc") }
+    }
+
     private func move(_ doc: NoteDocument, to folder: String?) {
         store.move(doc, to: folder)
         if let folder { emptyFoldersRaw = emptyFolders.filter { $0 != folder }.joined(separator: "\n") }
         Task { await sync.syncLibrary() }
+    }
+
+    /// Legt die Kopie an (sofort hier, auf den anderen Geräten nach dem Abgleich) und sagt, wo sie liegt
+    @discardableResult
+    private func copy(_ doc: NoteDocument, to folder: String) -> NoteDocument? {
+        do {
+            let made = try store.duplicate(doc, to: folder)
+            emptyFoldersRaw = emptyFolders.filter { $0 != folder }.joined(separator: "\n")
+            show(made.folder == doc.folder ? "Copied as “\(made.title)”"
+                 : made.title == doc.title ? "Copied to “\(folder)”" : "Copied to “\(folder)” as “\(made.title)”")
+            Task { await sync.syncLibrary() }
+            return made
+        } catch {
+            show("Not copied: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     private func moveDocs(_ ids: [String], to folder: String) -> Bool {
@@ -601,10 +662,15 @@ extension LibraryView {
 
     private func createFolder(_ raw: String, icloud: Bool = false) {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        defer { moving = nil }
+        defer {
+            moving = nil
+            copying = nil
+        }
         guard !name.isEmpty else { return }
         if let doc = moving {
             move(doc, to: name)
+        } else if let doc = copying {
+            copy(doc, to: name)
         } else if !folders.contains(name) {
             emptyFoldersRaw = (emptyFolders + [name]).joined(separator: "\n")
         }

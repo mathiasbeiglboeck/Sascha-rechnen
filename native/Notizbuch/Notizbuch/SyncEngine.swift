@@ -33,6 +33,9 @@ struct RemoteMeta: Codable {
     /// Eine neue Fassung, die ein Projekt über den Connector geliefert hat und die noch kein Gerät übernommen hat
     /// (`adoptVersion`); fehlt meistens
     var neu: PendingVersion?
+    /// Eine Kopie: die ID des Originals (siehe NoteDocument.copiedFrom). Als Text gelesen: Ein Eintrag, der keine UUID
+    /// ist, soll nie den ganzen Abgleich der Bibliothek scheitern lassen
+    var copiedFrom: String?
 }
 
 /// Eine wartende neue Fassung: v = ihr Zeitstempel am Server (ms), type = "md" oder "pdf"
@@ -846,6 +849,12 @@ final class SyncEngine: ObservableObject {
                     if merged.titleSet != title.set { merged.titleSet = title.set; changed = true }
                     if merged.folder != folder.value { merged.folder = folder.value; changed = true }
                     if merged.folderSet != folder.set { merged.folderSet = folder.set; changed = true }
+                    // Eine Kopie bleibt eine Kopie: Den Vermerk kennt vielleicht erst der Server (eine ältere App
+                    // dazwischen lässt ihn weg, also nie entfernen)
+                    if merged.copiedFrom == nil, let from = r.copiedFrom.flatMap(UUID.init(uuidString:)) {
+                        merged.copiedFrom = from
+                        changed = true
+                    }
                     if title.ahead || folder.ahead,
                        merged.modified.timeIntervalSince1970 <= r.modified.timeIntervalSince1970 + 0.001 {
                         // Hier liegt der neuere Name oder Ordner, der Server hat (etwa nach dem Schreiben auf einem
@@ -911,7 +920,8 @@ final class SyncEngine: ObservableObject {
                                             modified: r.modified, pageCount: max(r.pageCount, 1),
                                             layoutVersion: PageLayout.currentVersion, folder: r.folder,
                                             pdfVersion: r.pdfVersion, pagesVersion: r.pagesVersion,
-                                            titleSet: r.titleSet, folderSet: r.folderSet))
+                                            titleSet: r.titleSet, folderSet: r.folderSet,
+                                            copiedFrom: r.copiedFrom.flatMap(UUID.init(uuidString:))))
                 }
             }
             for r in markdownWaiting { typeset(r) }

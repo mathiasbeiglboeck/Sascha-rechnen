@@ -33,10 +33,11 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             findPDFChanged()
         }
     }
-    /// Ob `pdf` vom Helfer aus LaTeX gesetzt ist (einmal je PDF nachgesehen)
+    /// Ob `pdf` vom Helfer aus LaTeX gesetzt ist (einmal je PDF nachgesehen). Nie in einer Kopie: Ihr PDF trägt die
+    /// Marken des Originals, aber der Mac setzt nur das Original neu (Edit, Typeset, Lücken gingen dort ins Leere)
     private var latexCheck: (pdf: CGPDFDocument, isLaTeX: Bool)?
     var isLaTeXDocument: Bool {
-        guard let pdf else { return false }
+        guard let pdf, doc.copiedFrom == nil else { return false }
         if let check = latexCheck, check.pdf === pdf { return check.isLaTeX }
         let value = PDFSections.isLaTeX(pdf)
         latexCheck = (pdf, value)
