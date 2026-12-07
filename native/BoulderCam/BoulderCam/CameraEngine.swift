@@ -145,13 +145,15 @@ final class CameraEngine: NSObject, ObservableObject,
     private static func portraitAngleKey(back: Bool) -> String { back ? "portraitAngleBack" : "portraitAngleFront" }
 
     static func storedPortraitAngle(back: Bool) -> CGFloat {
+        if onMac { return 0 }       // a laptop camera delivers its frames upright (landscape)
         let v = UserDefaults.standard.object(forKey: portraitAngleKey(back: back)) as? Double
         return CGFloat(v ?? 90)
     }
 
     /// Main thread: when the phone stands upright, take the coordinator's angle.
     private func learnPortraitAngle() {
-        guard UIDevice.current.orientation == .portrait, let coord = rotationCoordinator else { return }
+        guard !Self.onMac, UIDevice.current.orientation == .portrait,
+              let coord = rotationCoordinator else { return }
         let angle = coord.videoRotationAngleForHorizonLevelCapture
         let back = wantBack
         guard angle != Self.storedPortraitAngle(back: back) else { return }
@@ -377,6 +379,7 @@ final class CameraEngine: NSObject, ObservableObject,
     /// way up (clockwise degrees). The front camera's frames are not mirrored,
     /// which turns the direction of the needed rotation around.
     private static func rotationDegrees(for orientation: UIDeviceOrientation, back: Bool) -> Int {
+        if onMac { return 0 }       // the laptop does not turn
         switch orientation {
         case .landscapeLeft: return back ? -90 : 90     // top of the phone points left
         case .landscapeRight: return back ? 90 : -90
@@ -387,12 +390,16 @@ final class CameraEngine: NSObject, ObservableObject,
 
     // MARK: - Session setup (session queue)
 
+    /// The iPad app running on a Mac: its camera sits in the lid and films in landscape.
+    static let onMac = ProcessInfo.processInfo.isiOSAppOnMac
+
     private static func camera(back: Bool) -> AVCaptureDevice? {
         if back {
             return AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
                 ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
         }
         return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            ?? (onMac ? AVCaptureDevice.default(for: .video) : nil)
     }
 
     /// The format that shows the most of the scene (widest field of view in
@@ -470,7 +477,8 @@ final class CameraEngine: NSObject, ObservableObject,
             }
             device.unlockForConfiguration()
             let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let upright = CGFloat(min(d.width, d.height)) / CGFloat(max(d.width, d.height))
+            let upright = Self.onMac ? CGFloat(max(d.width, d.height)) / CGFloat(min(d.width, d.height))
+                                     : CGFloat(min(d.width, d.height)) / CGFloat(max(d.width, d.height))
             DispatchQueue.main.async { self.aspect = upright }
         } else {
             session.sessionPreset = .high
@@ -524,6 +532,10 @@ final class CameraEngine: NSObject, ObservableObject,
         let w = Int32(CVPixelBufferGetWidth(pb)), h = Int32(CVPixelBufferGetHeight(pb))
         if encoder == nil || encoder?.width != w || encoder?.height != h {
             Self.diag("first frame: buffer=\(w)x\(h) connAngle=\(connection.videoRotationAngle) mirrored=\(connection.isVideoMirrored)")
+            // The picture's shape is what the camera really delivers (portrait on
+            // a phone, landscape on a Mac).
+            let a = CGFloat(w) / CGFloat(h)
+            DispatchQueue.main.async { if self.aspect != a { self.aspect = a } }
             generation += 1
             let gen = generation
             // Over Wi-Fi to the other device: about half the data rate.
@@ -606,7 +618,7 @@ final class CameraEngine: NSObject, ObservableObject,
                 remoteFormat = fmt
                 let d = CMVideoFormatDescriptionGetDimensions(fmt)
                 if d.width > 0, d.height > 0 {
-                    let a = CGFloat(min(d.width, d.height)) / CGFloat(max(d.width, d.height))
+                    let a = CGFloat(d.width) / CGFloat(d.height)     // portrait from a phone, landscape from a Mac
                     DispatchQueue.main.async { self.aspect = a }
                 }
             }

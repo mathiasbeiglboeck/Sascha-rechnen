@@ -45,13 +45,15 @@ struct ContentView: View {
     /// Camera role: film with the back camera instead of the front camera.
     @AppStorage("kameraHinten") private var cameraBack = false
 
-    /// On a Mac (the iPad app on Apple silicon) BoulderCam is only the screen
-    /// of two devices: its camera sits in a laptop lid, not on the floor.
+    /// On a Mac (the iPad app on Apple silicon) the laptop's own camera films
+    /// (landscape, no back camera), or the Mac shows the picture of a phone.
+    /// It has no volume buttons for the delay: − / + instead.
     static let onMac = ProcessInfo.processInfo.isiOSAppOnMac
 
-    private var mode: CameraEngine.Mode {
-        Self.onMac ? .bildschirm : (CameraEngine.Mode(rawValue: modeRaw) ?? .solo)
-    }
+    private var mode: CameraEngine.Mode { CameraEngine.Mode(rawValue: modeRaw) ?? .solo }
+
+    /// − / + buttons for the delay where the volume buttons do not work.
+    private var showsStepButtons: Bool { mode == .bildschirm || Self.onMac }
 
     static let maxZoom = 5.0
 
@@ -120,7 +122,7 @@ struct ContentView: View {
         }
     }
 
-    private func activate() { cam.activate(mode: mode, back: cameraBack) }
+    private func activate() { cam.activate(mode: mode, back: cameraBack && !Self.onMac) }
 
     // MARK: Two devices
 
@@ -128,7 +130,7 @@ struct ContentView: View {
     private var modeMenu: some View {
         Menu {
             Picker("Geräte", selection: $modeRaw) {
-                Label("Nur dieses Gerät", systemImage: "iphone")
+                Label("Nur dieses Gerät", systemImage: Self.onMac ? "laptopcomputer" : "iphone")
                     .tag(CameraEngine.Mode.solo.rawValue)
                 Label("Zwei Geräte: dieses filmt", systemImage: "video")
                     .tag(CameraEngine.Mode.kamera.rawValue)
@@ -136,7 +138,8 @@ struct ContentView: View {
                     .tag(CameraEngine.Mode.bildschirm.rawValue)
             }
         } label: {
-            Image(systemName: mode == .solo ? "iphone" : "iphone.radiowaves.left.and.right")
+            Image(systemName: mode == .solo ? (Self.onMac ? "laptopcomputer" : "iphone")
+                                            : "iphone.radiowaves.left.and.right")
                 .font(.system(.body, design: .rounded).weight(.medium))
                 .frame(width: 22)
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -162,11 +165,13 @@ struct ContentView: View {
                 Label("Dieses Gerät filmt", systemImage: "video.fill")
                     .font(.system(.body, design: .rounded).weight(.medium))
                 Spacer()
-                Button { cameraBack.toggle() } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath.camera")
-                        .font(.system(.body, design: .rounded).weight(.medium))
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color.white.opacity(0.12), in: Capsule())
+                if !Self.onMac {        // a Mac has only the camera in the lid
+                    Button { cameraBack.toggle() } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath.camera")
+                            .font(.system(.body, design: .rounded).weight(.medium))
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                    }
                 }
                 modeMenu
             }
@@ -318,8 +323,9 @@ struct ContentView: View {
     private var topBar: some View {
         HStack(spacing: 10) {
             delayMenu
-            if mode == .bildschirm {
-                // No volume buttons here (iOS gives them only to a running camera).
+            if showsStepButtons {
+                // No volume buttons here (iOS gives them only to a running camera,
+                // a Mac has none).
                 HStack(spacing: 4) {
                     stepButton("minus", -1)
                     stepButton("plus", +1)
@@ -327,7 +333,7 @@ struct ContentView: View {
             }
             Spacer()
             zoomButton
-            if !Self.onMac { modeMenu }
+            modeMenu
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
@@ -341,19 +347,19 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 delayMenu
                 Spacer(minLength: 0)
-                if !Self.onMac { modeMenu }
+                modeMenu
             }
-            if mode == .bildschirm {
+            if showsStepButtons {
                 HStack(spacing: 6) {
                     stepButton("minus", -1)
                     stepButton("plus", +1)
                     Spacer(minLength: 0)
                     zoomButton
                 }
-                peerStatus
             } else {
                 zoomButton
             }
+            if mode == .bildschirm { peerStatus }
             Spacer(minLength: 0)
             liveThumb(width: width - 32)
             HStack {
@@ -449,7 +455,7 @@ struct ContentView: View {
                             .background(.black.opacity(0.5), in: Capsule())
                             .padding(5)
                     }
-                    .frame(width: width, height: width * 4 / 3, alignment: .leading)
+                    .frame(width: width, height: width / max(cam.aspect, 0.1), alignment: .leading)
     }
 
     private var recordButton: some View {
@@ -467,7 +473,7 @@ struct ContentView: View {
 
     private var hintText: some View {
             Text(cam.isRecording ? "Nimmt die Wiederholung auf · höchstens \(Self.label(cam.recordingLimit))"
-                                 : mode == .bildschirm ? "− / + ändert die Verzögerung"
+                                 : showsStepButtons ? "− / + ändert die Verzögerung"
                                  : "Lauter / Leiser ändert die Verzögerung")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))

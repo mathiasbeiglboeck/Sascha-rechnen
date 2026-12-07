@@ -18,7 +18,7 @@ Oben rechts wählt man „Nur dieses Gerät“, „Zwei Geräte: dieses filmt“
 - **Bildschirm-Gerät**: puffert, zeigt verzögert, zoomt, nimmt auf und speichert in seine Fotos, wie sonst ein Gerät allein. Das kleine Live-Bild kommt von der Kamera. Die Verzögerung stellt man mit − / + oder dem Menü ein (die Lautstärketasten liefert iOS nur an eine laufende Kamera). Aufnahmen sind hier ohne Ton.
 - Die Zeit der Kamera wird beim ersten Bild auf die eigene Uhr umgerechnet; reißt die Verbindung ab, verbindet sich das Bildschirm-Gerät von selbst wieder.
 - `PeerLink.swift`: Verbindung und Bildformat für die Übertragung.
-- **Mac** (Apple-Chip): dieselbe App läuft dort als iPad-App und ist immer das Bildschirm-Gerät (kein Menü, − / + für die Verzögerung). Im Vollbild (Darstellung › Vollbildmodus) füllt das Bild die ganze Höhe; ist das Fenster breiter als hoch, stehen Live-Bild, Aufnahmeknopf und Einstellungen links neben dem Bild.
+- **Mac** (Apple-Chip): dieselbe App läuft dort als iPad-App. „Nur dieses Gerät“ filmt mit der eingebauten Kamera im Deckel (Querformat, Live-Bild gespiegelt, Wiederholung nicht), „Zwei Geräte: dieses zeigt“ zeigt das Bild eines iPhones, „dieses filmt“ schickt das Mac-Bild an ein anderes Gerät. Die Verzögerung ändern − / + (Lautstärketasten gibt es dort nicht), Aufnahmen landen in Fotos am Mac. Im Vollbild (Darstellung › Vollbildmodus) füllt das Bild die ganze Höhe; ist das Fenster breiter als hoch, stehen Live-Bild, Aufnahmeknopf und Einstellungen links neben dem Bild.
 
 Braucht iOS 17.2 (Lautstärketasten über `AVCaptureEventInteraction`).
 
