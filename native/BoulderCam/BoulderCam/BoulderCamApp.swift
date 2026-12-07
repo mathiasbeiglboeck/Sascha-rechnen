@@ -24,7 +24,7 @@ struct ContentView: View {
     @State private var pinchStart: Double?
     @State private var dragStart: CGPoint?
     @State private var replaySize = CGSize(width: 300, height: 400)
-    @State private var viewWidth: CGFloat = 390
+    @State private var viewSize = CGSize(width: 390, height: 844)
     @State private var flashDelay = false
     @State private var flashToken = 0
     /// One device, or the camera / screen role of two devices.
@@ -54,13 +54,19 @@ struct ContentView: View {
             Color.black.ignoresSafeArea()
                 .background(GeometryReader { g in
                     Color.clear
-                        .onAppear { viewWidth = g.size.width }
-                        .onChange(of: g.size.width) { _, w in viewWidth = w }
+                        .onAppear { viewSize = g.size }
+                        .onChange(of: g.size) { _, size in viewSize = size }
                 })
             if cam.permissionDenied && mode != .bildschirm {
                 permissionHint
             } else if mode == .kamera {
                 cameraRole
+            } else if viewSize.width > viewSize.height {
+                // Wide window (Mac): the picture fills the height, controls on the left.
+                HStack(spacing: 0) {
+                    sidePanel
+                    replay.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 VStack(spacing: 0) {
                     topBar
@@ -298,7 +304,61 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            Menu {
+            delayMenu
+            if mode == .bildschirm {
+                // No volume buttons here (iOS gives them only to a running camera).
+                HStack(spacing: 4) {
+                    stepButton("minus", -1)
+                    stepButton("plus", +1)
+                }
+            }
+            Spacer()
+            zoomButton
+            if !Self.onMac { modeMenu }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    /// Controls in a column left of the picture (wide window, e.g. on a Mac).
+    private var sidePanel: some View {
+        let width = min(max(220, viewSize.height * 0.32), 340)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                delayMenu
+                Spacer(minLength: 0)
+                if !Self.onMac { modeMenu }
+            }
+            if mode == .bildschirm {
+                HStack(spacing: 6) {
+                    stepButton("minus", -1)
+                    stepButton("plus", +1)
+                    Spacer(minLength: 0)
+                    zoomButton
+                }
+                peerStatus
+            } else {
+                zoomButton
+            }
+            Spacer(minLength: 0)
+            liveThumb(width: width - 32)
+            HStack {
+                Spacer()
+                recordButton
+                Spacer()
+            }
+            hintText
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+        }
+        .foregroundStyle(.white)
+        .padding(16)
+        .frame(width: width)
+    }
+
+    private var delayMenu: some View {
+        Menu {
                 Picker("Verzögerung", selection: Binding(get: { cam.delay }, set: { cam.setDelay($0) })) {
                     // The menu offers round values; the volume buttons go in 2-s steps.
                     ForEach(Array(Set(Array(stride(from: 10, through: 120, by: 10)) + [cam.delay])).sorted(),
@@ -315,15 +375,10 @@ struct ContentView: View {
                 .font(.system(.body, design: .rounded).weight(.medium))
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(Color.white.opacity(0.12), in: Capsule())
-            }
-            if mode == .bildschirm {
-                // No volume buttons here (iOS gives them only to a running camera).
-                HStack(spacing: 4) {
-                    stepButton("minus", -1)
-                    stepButton("plus", +1)
-                }
-            }
-            Spacer()
+        }
+    }
+
+    @ViewBuilder private var zoomButton: some View {
             if zoom > 1.01 {
                 // Shows the zoom; tapping it goes back to the whole picture.
                 Button { resetZoom() } label: {
@@ -337,11 +392,6 @@ struct ContentView: View {
                     .background(Color.white.opacity(0.12), in: Capsule())
                 }
             }
-            if !Self.onMac { modeMenu }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
     }
 
     private func stepButton(_ symbol: String, _ direction: Int) -> some View {
@@ -355,12 +405,26 @@ struct ContentView: View {
 
     /// The small live picture grows with the screen (about a third of the width,
     /// so on an iPad or a Mac it is well visible).
-    private var liveWidth: CGFloat { min(max(110, viewWidth * 0.32), 360) }
+    private var liveWidth: CGFloat { min(max(110, viewSize.width * 0.32), 360) }
 
     private var bottomBar: some View {
         VStack(spacing: 8) {
             HStack(alignment: .center) {
-                // Live picture for aiming: mirrored like a normal selfie camera.
+                liveThumb(width: liveWidth)
+                Spacer()
+                recordButton
+                Spacer()
+                Color.clear.frame(width: liveWidth, height: 1)
+            }
+            hintText
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    /// Live picture for aiming: mirrored like a normal selfie camera.
+    private func liveThumb(width: CGFloat) -> some View {
                 LiveView(engine: cam, crop: crop)
                     .aspectRatio(cam.aspect, contentMode: .fit)
                     .scaleEffect(x: cam.liveMirrored ? -1 : 1, y: 1)
@@ -372,8 +436,10 @@ struct ContentView: View {
                             .background(.black.opacity(0.5), in: Capsule())
                             .padding(5)
                     }
-                    .frame(width: liveWidth, height: liveWidth * 4 / 3, alignment: .leading)
-                Spacer()
+                    .frame(width: width, height: width * 4 / 3, alignment: .leading)
+    }
+
+    private var recordButton: some View {
                 Button { cam.toggleRecording(crop: crop) } label: {
                     ZStack {
                         Circle().stroke(.white, lineWidth: 4).frame(width: 76, height: 76)
@@ -384,18 +450,14 @@ struct ContentView: View {
                         }
                     }
                 }
-                Spacer()
-                Color.clear.frame(width: liveWidth, height: 1)
-            }
+    }
+
+    private var hintText: some View {
             Text(cam.isRecording ? "Nimmt die Wiederholung auf · höchstens \(Self.label(cam.recordingLimit))"
                                  : mode == .bildschirm ? "− / + ändert die Verzögerung"
                                  : "Lauter / Leiser ändert die Verzögerung")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
     }
 
     private var permissionHint: some View {
