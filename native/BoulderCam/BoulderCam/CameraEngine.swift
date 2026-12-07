@@ -423,6 +423,18 @@ final class CameraEngine: NSObject, ObservableObject,
             guard max(d.width, d.height) <= 1920, d.width > 0, d.height > 0 else { return false }
             return f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
         }
+        if onMac {
+            // A laptop camera lists landscape, square and portrait cut-outs of its
+            // sensor, and its field of view is not reliable here. The landscape
+            // format with the sensor's own shape (4:3 on newer Macs) sees the most;
+            // older ones only have 16:9.
+            func ratio(_ f: AVCaptureDevice.Format) -> Double { Double(dims(f).width) / Double(dims(f).height) }
+            return candidates.filter { ratio($0) > 1.1 }.max { a, b in
+                let fa = abs(ratio(a) - 4.0 / 3) < 0.05, fb = abs(ratio(b) - 4.0 / 3) < 0.05
+                if fa != fb { return fb }
+                return Int(dims(a).width) * Int(dims(a).height) < Int(dims(b).width) * Int(dims(b).height)
+            }
+        }
         return candidates.max { a, b in
             let ca = coverage(a), cb = coverage(b)
             if ca != cb { return ca < cb }
