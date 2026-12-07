@@ -292,6 +292,17 @@ const oldCfgFile = path.join(old.dir, "notizbuch.json");
 fs.mkdirSync(path.join(old.dir, ".notizbuch"), { recursive: true });
 fs.copyFileSync(oldCfgFile, path.join(old.dir, ".notizbuch", `notizbuch.vor-umzug-${stamp}.json`));
 writeJSON(oldCfgFile, { ...old.cfg, dateien: oldDateien });
+let movedDocs = 0; // Dokumente, die im Notizbuch schon im neuen Ordner liegen
+/// Geht etwas schief, bevor ein Dokument verschoben ist: alles zurück wie vorher (nur der neue Ordner ohne notizbuch.json
+/// bleibt liegen, der Helfer kennt ihn nicht)
+function rollback(why) {
+  if (movedDocs) die(`${why}. Schon verschoben: ${movedDocs} Dokument(e); bitte von Hand weiter (siehe oben)`);
+  writeJSON(oldCfgFile, old.cfg);
+  for (const d of docs) fs.rmSync(path.join(newDir, ".notizbuch", d.base), { recursive: true, force: true });
+  helperLog(`LaTeX: Umzug ${old.name} → ${fileName} abgebrochen, alter Ordner setzt wieder (${why})`);
+  die(`${why}. Zurückgenommen: ${oldCfgFile} wieder wie vorher, im Notizbuch nichts verschoben. ` +
+    `Übrig ist nur ${newDir} ohne notizbuch.json (der Helfer kennt ihn nicht; kann weg).`);
+}
 helperLog(`LaTeX: Umzug ${old.name} → ${fileName}: alter Ordner setzt ${docs.map((d) => d.file).join(", ")} nicht mehr`);
 say(`3. ${oldCfgFile}: "dateien": ${JSON.stringify(oldDateien)} (vorher gesichert in .notizbuch/notizbuch.vor-umzug-${stamp}.json)`);
 
@@ -315,7 +326,7 @@ const newest = (dir) => {
   for (;;) {
     const t = Math.max(...docs.map((d) => newest(d.stateDir)), 0);
     if (Date.now() - Math.max(t, t3) >= QUIET_S * 1000) break;
-    if (Date.now() - t3 > 6 * 60 * 1000) die("Der alte Zustand kommt nicht zur Ruhe (läuft ein Satz?). Rückgängig: alte notizbuch.json aus .notizbuch/notizbuch.vor-umzug-" + stamp + ".json");
+    if (Date.now() - t3 > 6 * 60 * 1000) rollback("Der alte Zustand kommt seit 6 Minuten nicht zur Ruhe (läuft gerade ein Satz?)");
     await sleep(2000);
   }
   say(`   alter Zustand seit ${QUIET_S} s ruhig`);
@@ -349,6 +360,7 @@ function fixStand(standDir) {
   return { n, total };
 }
 for (const d of docs) {
+ try {
   const to = path.join(newDir, ".notizbuch", d.base);
   fs.mkdirSync(to, { recursive: true });
   let entries = [];
@@ -377,11 +389,15 @@ for (const d of docs) {
     delete next.hasPDF;
     delete next.neu;
     const res = await api("PUT", `/api/library/${d.doc}`, next);
-    if (!res || res.folder !== folder) die(`Dokument ${d.doc} nicht verschoben (Server: ${JSON.stringify(res && res.folder)})`);
+    if (!res || res.folder !== folder) throw new Error(`Dokument ${d.doc} nicht verschoben (Server: ${JSON.stringify(res && res.folder)})`);
+    movedDocs++;
     say(`   im Notizbuch verschoben: „${cur.title}“ ${cur.folder ?? "(kein Ordner)"} → ${folder}`);
   }
   // Der alte Zustand bleibt (für alle Fälle), aber unter anderem Namen: Niemand setzt so noch einmal dasselbe Dokument
   fs.renameSync(d.stateDir, `${d.stateDir}.umgezogen-${stamp.slice(0, 16)}`);
+ } catch (e) {
+  rollback(`${d.file}: ${e.message}`);
+ }
 }
 
 // ---------- 5. CLAUDE.md, git, notizbuch.json, Ordner in iCloud ----------

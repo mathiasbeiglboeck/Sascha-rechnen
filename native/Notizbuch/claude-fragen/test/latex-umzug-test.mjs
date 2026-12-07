@@ -62,6 +62,7 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === "GET" && url.pathname === "/api/doc/DOC-ERR/strokes") return send(500, { error: "kaputt" });
   if (req.method === "GET" && (m = /^\/api\/doc\/(.+)\/strokes$/.exec(url.pathname))) {
     const all = strokeSets.get(m[1]) || [];
     const since = Number(url.searchParams.get("since")) || 0, limit = Number(url.searchParams.get("limit")) || 1000;
@@ -135,6 +136,14 @@ put(path.join(juxState, "zustand.json"), JSON.stringify({ doc: "DOC-JUX", hash: 
 put(path.join(juxState, "stand", "synctex.gz"), zlib.gzipSync(Buffer.from(
   `SyncTeX Version:1\nInput:1:${jux}/./main_for_notes.tex\nInput:2:/usr/local/texlive/2026/amsart.cls\nOutput:pdf\nContent:\n`)));
 put(path.join(juxState, "stand", "quellen", "main_for_notes.tex"), juxTex);
+
+// Ein Projekt, bei dem der Server beim Sichern der Striche scheitert: alles muss zurück
+const err = path.join(cc, "Fehler");
+put(path.join(err, "doc.tex"), "\\documentclass{article}\n\\begin{document}x\\end{document}\n", t0);
+const errCfg = { ordner: "Fehler", dateien: ["doc.tex"] };
+put(path.join(err, "notizbuch.json"), JSON.stringify(errCfg));
+put(path.join(err, ".notizbuch", "doc", "zustand.json"), JSON.stringify({ doc: "DOC-ERR", inputs: ["doc.tex"], pages: [] }));
+lib.set("DOC-ERR", { id: "DOC-ERR", title: "doc", kind: "pdf", folder: "Fehler", modified: 3000, pageCount: 1 });
 
 // Ein drittes Projekt besetzt schon einen Namen
 put(path.join(cc, "Andere", "notizbuch.json"), JSON.stringify({ ordner: "Besetzt" }));
@@ -289,7 +298,18 @@ ok(Array.isArray(jc.dateien) && jc.dateien.length === 0, "JUX alt: \"dateien\": 
 ok(lib.get("DOC-JUX").folder === "JUX LaTeX" && lib.get("DOC-JUX").folderSet > 950, "JUX: Dokument verschoben");
 ok(H.findDoc("DOC-JUX")?.project.dir === jd, "JUX: findDoc im neuen Ordner");
 
-// ---------- 6. Noch einmal: geht nicht ----------
+// ---------- 6. Fehler beim Sichern der Striche: zurückgenommen ----------
+r = await run(["Fehler", "Fehler LaTeX", "--los", "--ruhe", "1", "--warten", "3"]);
+ok(r.code === 1 && /Zurückgenommen/.test(r.out), "Fehler am Server: zurückgenommen", r.out);
+ok(JSON.stringify(JSON.parse(fs.readFileSync(path.join(err, "notizbuch.json"), "utf8"))) === JSON.stringify(errCfg), "Fehler: alte notizbuch.json wie vorher");
+ok(fs.existsSync(path.join(err, ".notizbuch", "doc", "zustand.json")), "Fehler: alter Zustand bleibt");
+ok(!fs.existsSync(path.join(local, "Fehler LaTeX", ".notizbuch", "doc")) && !fs.existsSync(path.join(local, "Fehler LaTeX", "notizbuch.json")),
+  "Fehler: kein Zustand und keine notizbuch.json im neuen Ordner");
+ok(lib.get("DOC-ERR").folder === "Fehler" && !puts.some((x) => x.id === "DOC-ERR"), "Fehler: nichts verschoben");
+ok(!fs.existsSync(path.join(icloud, "Claude icloud", "Notizbuch", "Fehler LaTeX")), "Fehler: kein Ordner in iCloud");
+ok(/Umzug Fehler → Fehler LaTeX abgebrochen/.test(fs.readFileSync(path.join(helfer, "helfer.log"), "utf8")), "Fehler: steht im Protokoll");
+
+// ---------- 7. Noch einmal: geht nicht ----------
 r = await run(["SKR", "SKR LaTeX", "--los"]);
 ok(r.code === 1, "zweiter Umzug desselben Ordners: Abbruch", r.out);
 
