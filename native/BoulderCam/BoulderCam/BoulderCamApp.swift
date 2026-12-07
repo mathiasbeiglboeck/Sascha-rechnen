@@ -24,6 +24,7 @@ struct ContentView: View {
     @State private var pinchStart: Double?
     @State private var dragStart: CGPoint?
     @State private var replaySize = CGSize(width: 300, height: 400)
+    @State private var viewWidth: CGFloat = 390
     @State private var flashDelay = false
     @State private var flashToken = 0
     /// One device, or the camera / screen role of two devices.
@@ -51,6 +52,11 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                .background(GeometryReader { g in
+                    Color.clear
+                        .onAppear { viewWidth = g.size.width }
+                        .onChange(of: g.size.width) { _, w in viewWidth = w }
+                })
             if cam.permissionDenied && mode != .bildschirm {
                 permissionHint
             } else if mode == .kamera {
@@ -347,6 +353,10 @@ struct ContentView: View {
         }
     }
 
+    /// The small live picture grows with the screen (about a third of the width,
+    /// so on an iPad or a Mac it is well visible).
+    private var liveWidth: CGFloat { min(max(110, viewWidth * 0.32), 360) }
+
     private var bottomBar: some View {
         VStack(spacing: 8) {
             HStack(alignment: .center) {
@@ -362,7 +372,7 @@ struct ContentView: View {
                             .background(.black.opacity(0.5), in: Capsule())
                             .padding(5)
                     }
-                    .frame(width: 110, height: 140, alignment: .leading)
+                    .frame(width: liveWidth, height: liveWidth * 4 / 3, alignment: .leading)
                 Spacer()
                 Button { cam.toggleRecording(crop: crop) } label: {
                     ZStack {
@@ -375,7 +385,7 @@ struct ContentView: View {
                     }
                 }
                 Spacer()
-                Color.clear.frame(width: 110, height: 1)
+                Color.clear.frame(width: liveWidth, height: 1)
             }
             Text(cam.isRecording ? "Nimmt die Wiederholung auf · höchstens \(Self.label(cam.recordingLimit))"
                                  : mode == .bildschirm ? "− / + ändert die Verzögerung"
