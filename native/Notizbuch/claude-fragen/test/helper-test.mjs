@@ -970,6 +970,7 @@ async function main() {
   startHelper();
   ok(await waitFor(async () => (await askOf(doc, rs.id)).status === "answered", 15000, 200), `answered right after the restart (${((Date.now() - tRestart) / 1000).toFixed(1)} s), not after its 20-minute lease`);
 
+  await parallelTests(restartWith, now);
   await weitereTests(restartWith);
   await vokabelTests();
   await lernTests();
@@ -980,6 +981,103 @@ async function main() {
   process.exit(failures ? 1 : 0);
 }
 main().catch((e) => { console.error(e); helper?.kill(); process.exit(2); });
+
+// ---------- Mehrere Claudes gleichzeitig (Mathias' Wunsch 7.12.) ----------
+// Je Dokument ein eigener Chat: Fragen aus verschiedenen Dokumenten laufen gleichzeitig (höchstens config.parallel), eine
+// weitere Frage im selben Dokument wartet offen am Server, bis die vorige fertig ist, und setzt dann denselben Chat fort.
+// Lernwörter warten auf niemanden. (Projekt-Ordner: themen-test.mjs)
+async function parallelTests(restartWith, now) {
+  const docs = [];
+  for (let i = 1; i <= 4; i++) {
+    const id = uuid();
+    await api("PUT", `/api/library/${id}`, { json: { id, title: `Parallel ${i}`, kind: "notebook", created: now, modified: now, pageCount: 2 } });
+    docs.push(id);
+  }
+  const runsFrom = (from) => calls().slice(from).filter((x) => x.args);
+  const endOf = (run) => calls().find((x) => x.ended === run?.pid)?.t;
+  const inDoc = (d) => (x) => x.cwd === path.join(HOME, "chats", d);
+  const statusAll = async (pairs, status) => {
+    for (const [d, q] of pairs) if ((await askOf(d, q.id))?.status !== status) return false;
+    return true;
+  };
+
+  console.log("== several Claudes at once: another document's Claude works at the same time, the same document's waits");
+  setMode({ mode: "ok", delayMs: 3000 });
+  let from = calls().length;
+  const q1 = await createAsk(docs[0], "quick", 0);
+  ok(await waitFor(async () => (await askOf(docs[0], q1.id)).status === "claimed", 5000, 50), "first question claimed");
+  const q1b = await createAsk(docs[0], "quick", 1);
+  const q2 = await createAsk(docs[1], "quick", 0);
+  await sleep(700);
+  ok((await askOf(docs[0], q1b.id)).status === "open" && (await askOf(docs[1], q2.id)).status === "claimed",
+    "meanwhile: the other document's question is claimed, the second one in the same document stays open at the server");
+  ok(await waitFor(() => statusAll([[docs[0], q1], [docs[0], q1b], [docs[1], q2]], "answered"), 20000, 200), "all three answered");
+  let runs = runsFrom(from);
+  const same = runs.filter(inDoc(docs[0])), other = runs.find(inDoc(docs[1]));
+  ok(same.length === 2 && other && other.t < endOf(same[0]), "the other document's Claude started while the first one still worked",
+    { first: [same[0]?.t, endOf(same[0])], other: other?.t });
+  ok(same.length === 2 && same[1].t >= endOf(same[0]), "the second question in the same document started only after the first was done",
+    same.map((x) => [x.t, endOf(x)]));
+  const sid0 = same[0]?.args[same[0].args.indexOf("--session-id") + 1];
+  ok(sid0 && same[1].args[same[1].args.indexOf("--resume") + 1] === sid0, "and continued the same chat", same[1]?.args.slice(0, 4));
+  const waits = logText().split("\n").filter((l) => l.includes(`${q1b.id} wartet`));
+  ok(waits.length === 1 && waits[0].includes("wartet, bis der Claude dieses Dokuments mit der vorigen Frage fertig ist"), "why it waits: logged once", waits);
+  ok(logText().split("\n").some((l) => l.includes(`${q2.id} übernommen: „Parallel 2“`) && l.endsWith("gleichzeitig mit einem anderen Auftrag")),
+    "log: taken while another one works");
+
+  console.log("== parallel: 2 in config.json: a third Claude waits for a free place");
+  await restartWith(() => writeConfig({ parallel: 2 }));
+  from = calls().length;
+  const three = [];
+  for (const d of [docs[1], docs[2], docs[3]]) { three.push([d, await createAsk(d, "quick", 1)]); await sleep(150); }
+  ok(await waitFor(() => statusAll(three, "answered"), 25000, 200), "all three answered");
+  runs = runsFrom(from);
+  const [ra, rb, rc] = three.map(([d]) => runs.find(inDoc(d)));
+  ok(ra && rb && rc && rb.t < endOf(ra) && rc.t >= Math.min(endOf(ra), endOf(rb)), "two at once, the third only after one of them was done",
+    [ra, rb, rc].map((x) => [x?.t, endOf(x)]));
+  ok(logText().includes(`${three[2][1].id} wartet, bis einer der 2 laufenden Aufträge fertig ist`), "logged why it waits");
+
+  console.log("== Lernwörter wait for no one: at once, even when every place is taken");
+  await restartWith(() => writeConfig({ parallel: 1 }));
+  setMode({ mode: "ok", gelesen: "Meer", slowIf: docs[3], slowMs: 6000 });
+  const slow = await createAsk(docs[3], "quick", 0);
+  ok(await waitFor(async () => (await askOf(docs[3], slow.id)).status === "claimed", 5000, 50), "a slow question takes the only place");
+  await sleep(500);
+  const tl = Date.now();
+  const lw = await createLern("Meer");
+  const la = await lernAnswer(lw);
+  const took = Date.now() - tl;
+  ok(la?.status === "answered" && JSON.parse(la.answer).richtig === true && took < 4000 && (await askOf(docs[3], slow.id)).status === "claimed",
+    `the Lernwort answered after ${took} ms while the slow question still works`, la);
+  await api("DELETE", `/api/doc/lernwoerter/asks/${lw}`);
+  ok(await waitFor(async () => (await askOf(docs[3], slow.id)).status === "answered", 15000, 200), "the slow question answered as well");
+
+  console.log("== deleting one of two questions at work: only its run stops");
+  await restartWith(() => writeConfig());
+  setMode({ mode: "ok", delayMs: 5000 });
+  from = calls().length;
+  const k1 = await createAsk(docs[0], "quick", 0), k2 = await createAsk(docs[1], "quick", 0);
+  const started = await waitFor(() => { const l = runsFrom(from); const a = l.find(inDoc(docs[0])), b = l.find(inDoc(docs[1])); return a && b ? [a, b] : null; }, 8000, 50);
+  ok(started, "both runs started", runsFrom(from).map((x) => x.cwd));
+  await api("DELETE", `/api/doc/${docs[0]}/asks/${k1.id}`);
+  ok(started && await waitFor(() => calls().some((x) => x.killed === started[0].pid), 5000, 100), "the deleted question's run was killed");
+  ok(await waitFor(async () => (await askOf(docs[1], k2.id)).status === "answered", 15000, 200), "the other question is answered");
+  ok(started && !calls().some((x) => x.killed === started[1].pid), "its run was not stopped");
+
+  console.log("== restart while two Claudes work: both questions are handed back at once");
+  setMode({ mode: "ok", delayMs: 8000 });
+  const s1 = await createAsk(docs[2], "quick", 0), s2 = await createAsk(docs[3], "quick", 1);
+  const pair = [[docs[2], s1], [docs[3], s2]];
+  ok(await waitFor(() => statusAll(pair, "claimed"), 8000, 50), "both claimed");
+  await sleep(300);
+  helper.kill("SIGTERM");
+  const back = await waitFor(async () => { const l = []; for (const [d, q] of pair) l.push(await askOf(d, q.id)); return l.every((x) => x.status === "open") ? l : null; }, 5000, 100);
+  ok(back && back.every((x) => /neu gestartet/.test(x.note || "")), "both handed back right away with a note", back);
+  setMode({ mode: "ok" });
+  await sleep(500);
+  startHelper();
+  ok(await waitFor(() => statusAll(pair, "answered"), 15000, 200), "both answered after the restart");
+}
 
 async function createLern(wort, versuch = 1, gelesen = undefined) {
   const id = uuid();

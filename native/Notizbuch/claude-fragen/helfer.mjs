@@ -12,9 +12,14 @@
 // Weitere beschriebene Seiten des Dokuments zum Nachlesen zeichnet weitere-seiten.mjs (liegt daneben); fehlt es oder geht
 // es nicht, läuft alles wie ohne sie.
 //
+// Mehrere Claudes arbeiten gleichzeitig (Mathias' Wunsch 7.12.): Fragen aus verschiedenen Projekt-Ordnern bzw. Dokumenten
+// laufen nebeneinander, Fragen an denselben Claude (derselbe Projekt-Ordner, dasselbe Dokument) nacheinander. Siehe
+// „Abarbeiten“ unten.
+//
 // Braucht Node 18 oder neuer; ab Node 22 kommt eine neue Frage sofort an (WebSocket), sonst spätestens
 // nach 30 Sekunden.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -37,6 +42,9 @@ const DEFAULTS = {
   lernen: { effort: "low", model: null, minutes: 3 },
   // Vokabelfotos aus Mios Lernkarten-App: Liste lesen, Karten mit Beispielsätzen schreiben
   vokabeln: { effort: "medium", model: null, minutes: 6 },
+  // So viele Fragen und Aufträge arbeiten höchstens gleichzeitig, je einer an einem anderen Claude (Projekt-Ordner bzw.
+  // Dokument; an denselben Claude der Reihe nach). Lernwörter und Vokabelfotos zählen nicht mit. 1: eins nach dem anderen
+  parallel: 3,
   // Rückfallabfrage, falls eine Meldung über den WebSocket verloren geht (Sekunden)
   pollSeconds: 300,
   // Claude Code schickt bei jeder Anfrage den ganzen bisherigen Chat mit, samt allen Bildern und PDFs, und eine Frage
@@ -290,34 +298,66 @@ function pollBy(at) {
 }
 
 // ---------- Abarbeiten ----------
+//
+// Mehrere Claudes gleichzeitig (Mathias' Wunsch 7.12.: „wenn ich in einem Ordner einen Claude an etwas arbeiten lasse
+// und in einem anderen Ordner einen anderen“). Jede Frage hat eine Spur, den Claude, der sie bekommt (routeOf): einen
+// Projekt-Ordner (seine LaTeX-Dokumente und seine übrigen Dokumente teilen sich einen fortlaufenden Claude) oder sonst
+// ihr Dokument (je Dokument ein eigener Chat). Eine Spur arbeitet der Reihe nach: Ein Chat geht nur mit einer Nachricht
+// auf einmal weiter, und ein LaTeX-Projekt hält der Helfer für den Auftrag an, der gerade darin arbeitet. Verschiedene
+// Spuren arbeiten gleichzeitig, zusammen höchstens config.parallel. Lernwörter und Vokabelfotos (je ein neuer Chat, ein
+// Kind wartet) warten auf keinen anderen Auftrag: jede ihre eigene Spur, eigene Grenze. Eine Frage, deren Claude noch an
+// etwas anderem arbeitet, bleibt am Server offen (nicht übernommen), bis er frei ist; dann ist die älteste dran.
 
-let running = false;
+const jobCtx = new AsyncLocalStorage();
+/// Der Auftrag, für den gerade gearbeitet wird ({id, lane, kid, claim, child, cancelled, konto}). AsyncLocalStorage trägt
+/// ihn durch alle await seiner Frage, so sieht jeder Lauf von Claude, zu welcher Frage er gehört (Abbrechen, Nutzung je
+/// Konto). null außerhalb einer Frage (Listen, Vorzeichnen, Projekt-Ordner)
+const cur = () => jobCtx.getStore() || null;
+const jobs = new Map(); // Kennung der Frage → ihr Auftrag, solange er läuft
+const lanes = new Map(); // Spur → der Auftrag, der gerade darin läuft
+const waitLogged = new Set(); // Fragen, deren Warten schon im Protokoll steht (einmal je Frage)
+const KID_PARALLEL = 3; // Lernwörter und Vokabelfotos gleichzeitig (kurz, eigene Grenze)
+
+let scanning = false;
 let again = false;
-let current = null; // { id, claim, child, cancelled }
 let warmStop = null; // solange weitere.warm() läuft: bricht es mitten im Schritt ab
 
+/// Lernwörter und Vokabelfotos: ein Kind wartet, jede Frage ein neuer Chat
+const isKid = (ask) => ask.effort === "lernwort" || ask.effort === "vokabeln";
+
+/// Wie viele Aufträge höchstens gleichzeitig (config.parallel, ganze Zahl ab 1)
+function parallelMax() {
+  const n = Math.floor(Number(config.parallel));
+  return Number.isFinite(n) && n >= 1 ? n : DEFAULTS.parallel;
+}
+
 function wake(why) {
-  if (running) {
+  if (scanning) {
     again = true;
-    // Vorzeichnen in Ruhe gleich abbrechen (auch mitten im Abruf oder in osascript): Lernwörter warten sonst darauf
+    // Vorzeichnen in Ruhe gleich abbrechen (auch mitten im Abruf oder in osascript): Fragen warten sonst darauf
     warmStop?.abort();
     return;
   }
-  running = true;
-  (async () => {
-    do {
-      again = false;
-      try {
-        await work(why);
-      } catch (e) {
-        log("Fehler:", e.message);
-      }
-    } while (again);
-    running = false;
-  })();
+  scanning = true;
+  // Außerhalb jedes Auftrags: wake kommt auch vom Ende eines Auftrags
+  jobCtx.exit(() => {
+    (async () => {
+      do {
+        again = false;
+        try {
+          await scan(why);
+        } catch (e) {
+          log("Fehler:", e.message);
+        }
+      } while (again);
+      scanning = false;
+    })();
+  });
 }
 
-async function work(why) {
+/// Die offenen Fragen holen und jede beginnen, deren Claude frei ist (bis zur Grenze). Ist nichts offen und nichts in
+/// Arbeit: einmal am Tag aufräumen, und in Ruhe die Kopie der Striche nachholen und weitere Seiten vorzeichnen
+async function scan(why) {
   clearTimeout(pollTimer);
   pollAt = Infinity;
   pollBy(Date.now() + (typeof WebSocket === "undefined" ? 30 : config.pollSeconds) * 1000);
@@ -342,18 +382,31 @@ async function work(why) {
     throw e;
   }
   if (open.next != null) pollBy(Date.now() + (open.next + 1) * 1000);
-  const asks = open.asks || [];
+  // Eine Frage, die gerade beginnt, steht noch in der Liste, solange der Server ihre Übernahme nicht hat
+  const asks = (open.asks || []).filter((a) => !jobs.has(a.id));
   for (const ask of asks) {
     if (Date.now() < pausedUntil) {
       pollBy(pausedUntil + 500);
       return;
     }
-    // Danach die Liste neu holen: Inzwischen kamen vielleicht Fragen dazu oder eine wurde zurückgestellt
-    if (await answer(ask)) again = true;
+    const kid = isKid(ask);
+    const most = kid ? KID_PARALLEL : parallelMax();
+    if ([...jobs.values()].filter((j) => j.kid === kid).length >= most) {
+      waiting(ask, most === 1 ? "bis die laufende Frage fertig ist" : `bis einer der ${most} laufenden Aufträge fertig ist`);
+      continue;
+    }
+    const route = await routeOf(ask);
+    const holder = route.lanes.map((l) => lanes.get(l)).find(Boolean);
+    if (holder) {
+      // Derselbe Claude ist noch dran, oder ein anderer arbeitet an einer Frage zu diesem Dokument
+      waiting(ask, holder.lane === route.lane ? `bis ${route.name} mit der vorigen Frage fertig ist`
+        : "bis die vorige Frage zu diesem Dokument fertig ist");
+      continue;
+    }
+    start(ask, route);
   }
-  if (asks.length) return;
-  // Nichts offen: einmal am Tag aufräumen, und in Ruhe die Kopie der Striche nachholen und weitere Seiten vorzeichnen,
-  // bis wieder etwas kommt
+  if (asks.length || jobs.size) return;
+  waitLogged.clear();
   if (Date.now() - prune.last > 86400000) prune();
   if (weitere) {
     const stop = new AbortController();
@@ -361,13 +414,72 @@ async function work(why) {
     try {
       // Die Minute war mitten im Holen einer Kopie der Striche um: in ein paar Sekunden weiter, nicht erst beim nächsten
       // Nachsehen (eine große Kopie wäre sonst erst nach vielen Minuten fertig)
-      if (await weitere.warm(() => again, stop.signal, recentDocs())) pollBy(Date.now() + 5000);
+      if (await weitere.warm(() => again || jobs.size > 0, stop.signal, recentDocs())) pollBy(Date.now() + 5000);
     } catch (e) {
       moreFailed("vorzeichnen", e);
     } finally {
       warmStop = null;
     }
   }
+}
+
+/// Eine Frage wartet auf ihren Claude bzw. einen freien Platz: einmal je Frage ins Protokoll
+function waiting(ask, why) {
+  if (waitLogged.has(ask.id)) return;
+  if (waitLogged.size > 500) waitLogged.clear();
+  waitLogged.add(ask.id);
+  log(ask.id, `wartet, ${why}`);
+}
+
+/// Wohin eine Frage geht (vor dem Übernehmen, nur aus ihrem Dokument) und in welcher Spur sie läuft:
+/// {lane, name, lx} ein LaTeX-Dokument eines Projekts (der Claude des Projekts), {lane, name, topic} ein übriges
+/// Dokument eines Projekt-Ordners (derselbe Claude), sonst {lane, name} (der Chat des Dokuments; Lernwörter und
+/// Vokabelfotos: die Frage allein). answer() nimmt genau diesen Weg, damit nie zwei Aufträge denselben Chat fortsetzen.
+/// lanes: alle Spuren, die die Frage belegt: dazu immer die ihres Dokuments (sein Ordner unter chats/, dokument.pdf, sein
+/// Zustand), auch wenn sie an einen Projekt-Claude geht. So laufen zwei Fragen zum selben Dokument nie gleichzeitig,
+/// selbst wenn sie verschiedene Wege nehmen (das Dokument wurde dazwischen verschoben, die Bibliothek war nicht da)
+async function routeOf(ask) {
+  if (isKid(ask)) return { lane: `frage:${ask.id}`, lanes: [`frage:${ask.id}`], name: "diese Frage" };
+  const doc = `dokument:${String(ask.doc).toUpperCase()}`;
+  let lx = null;
+  try {
+    lx = LX ? LX.findDoc(ask.doc) : null;
+  } catch (e) {
+    log(ask.id, "LaTeX-Projekt nicht bestimmt:", e.message);
+  }
+  if (lx) {
+    const lane = `projekt:${lx.project.dir}`;
+    return { lane, lanes: [lane, doc], name: `der Claude von „${lx.project.name}“`, lx };
+  }
+  const topic = await findTopic({ id: ask.id, doc: { id: ask.doc } });
+  if (topic) {
+    const lane = `projekt:${topic.dir}`;
+    return { lane, lanes: [lane, doc], name: `der Claude von „${topic.name}“`, topic };
+  }
+  return { lane: doc, lanes: [doc], name: "der Claude dieses Dokuments" };
+}
+
+/// Eine Frage beginnen; sie läuft für sich weiter. Ihr Ende gibt die Spur frei und sieht gleich wieder nach, was offen
+/// ist (die nächste Frage derselben Spur, oder eine, die auf einen freien Platz wartete)
+function start(ask, route) {
+  const job = { id: ask.id, lane: route.lane, kid: isKid(ask), claim: null, child: null, cancelled: false, konto: "haupt" };
+  jobs.set(ask.id, job);
+  for (const l of route.lanes) lanes.set(l, job);
+  waitLogged.delete(ask.id);
+  const done = () => {
+    jobs.delete(ask.id);
+    for (const l of route.lanes) if (lanes.get(l) === job) lanes.delete(l);
+  };
+  jobCtx.run(job, () => answer(ask, route)).then(() => {
+    done();
+    wake("fertig");
+  }, (e) => {
+    // Schon das Übernehmen scheiterte (etwa der Server antwortet nicht): nicht gleich wieder, sonst immer wieder dieselbe
+    // Frage. Die übrigen Aufträge laufen weiter
+    log(ask.id, "Fehler:", e.message);
+    done();
+    pollBy(Date.now() + 30000);
+  });
 }
 
 /// Pause, bis Claude Code da bzw. angemeldet ist: alle `readyCheckSeconds` nachsehen (angemeldet: `claude auth
@@ -401,10 +513,11 @@ function loggedIn(bin) {
 }
 
 function cancel(id) {
-  if (current && current.id === id) {
+  const job = jobs.get(id);
+  if (job && !job.cancelled) {
     log(id, "Markierung gelöscht, breche ab");
-    current.cancelled = true;
-    stop(current.child);
+    job.cancelled = true;
+    stop(job.child);
   }
 }
 
@@ -416,8 +529,10 @@ function stop(child) {
   }, 5000);
 }
 
-async function answer(ask) {
+/// route: wohin die Frage geht (routeOf, vor dem Übernehmen bestimmt; ihre Spur). Läuft in jobCtx mit ihrem Auftrag
+async function answer(ask, route = {}) {
   const lern = ask.effort === "lernwort", vok = ask.effort === "vokabeln";
+  const me = cur() || { id: ask.id, cancelled: false, child: null };
   const level = lern ? config.lernen : vok ? { ...DEFAULTS.vokabeln, ...(config.vokabeln || {}) }
     : ask.effort === "thorough" ? config.thorough : config.quick;
   const lease = Math.max(900, level.minutes * 60 + 300);
@@ -435,16 +550,19 @@ async function answer(ask) {
   } else {
     const title = job.doc.title || "Dokument";
     const where = job.anchor.page >= 0 ? `Seite ${job.anchor.page + 1}` : "Seite gelöscht";
+    const others = [...jobs.values()].filter((j) => j !== me && !j.kid).length;
     log(ask.id, `übernommen: „${title}“, ${where}, ${ask.effort === "thorough" ? "gründlich" : "schnell"}` +
-      (job.mode === "write" || job.mode === "annotate" ? ", schreibt ins Dokument" : ""));
+      (job.mode === "write" || job.mode === "annotate" ? ", schreibt ins Dokument" : "") +
+      (others ? `, gleichzeitig mit ${others === 1 ? "einem anderen Auftrag" : `${others} anderen Aufträgen`}` : ""));
   }
   const t0 = Date.now();
   // Frist verlängern, solange Claude arbeitet
   const renew = setInterval(() => {
     api("POST", `/api/asks/${ask.id}/claim`, { json: { lease, claim: job.claim } }).catch(() => {});
   }, 300000);
-  // konto: für wen Claude arbeitet (Nutzung je Konto, siehe nutzung)
-  current = { id: ask.id, claim: job.claim, child: null, cancelled: false, konto: job.konto || "haupt" };
+  // konto: für wen Claude arbeitet (Nutzung je Konto, siehe nutzung); claim: zum Freigeben beim Beenden (SIGTERM)
+  me.claim = job.claim;
+  me.konto = job.konto || "haupt";
   let heldDir = null;
   try {
     let result, files = null, lx = null;
@@ -473,10 +591,12 @@ async function answer(ask) {
       }
       const dir = path.join(CHATS, job.doc.id);
       files = await fetchFiles(job, dir, t0);
-      if (current.cancelled) return;
+      if (me.cancelled) return;
       log(ask.id, `Unterlagen: ${filesSummary(job, files)}`);
-      // Ein Dokument aus einem LaTeX-Projekt: der Claude des Projekts, im Projektordner (darf die Quellen ändern)
-      lx = LX ? LX.findDoc(job.doc.id) : null;
+      // Ein Dokument aus einem LaTeX-Projekt: der Claude des Projekts, im Projektordner (darf die Quellen ändern). Wohin
+      // die Frage geht, steht seit routeOf fest (ihre Spur): Hier nicht neu bestimmen, sonst könnten zwei Aufträge
+      // denselben Chat gleichzeitig fortsetzen
+      lx = LX && route.lx ? route.lx : null;
       // Annotate in einem LaTeX-Dokument: Das Projekt bleibt angehalten, bis die Tinte steht (nicht nur, solange Claude
       // arbeitet). Setzte der Helfer es dazwischen neu, stünden die Anmerkungen an der Lage von vorher
       if (lx && job.mode === "annotate") {
@@ -484,13 +604,13 @@ async function answer(ask) {
         heldDir = lx.project.dir;
       }
       // Ein Dokument aus dem Notizbuch-Ordner eines Themenordners (etwa „me“): der eine Claude dieses Themas
-      const topic = lx ? null : await findTopic(job);
+      const topic = lx ? null : route.topic || null;
       result = lx ? await latexClaude(job, dir, files, level, lx)
         // Typeset gibt es nur in LaTeX-Dokumenten (die App bietet es nur dort an)
         : job.mode === "typeset" ? { ok: true, text: "Typeset only works in LaTeX documents that are typeset on the Mac." }
         : topic ? await topicClaude(job, dir, files, level, topic, t0) : await askClaude(job, dir, files, level);
     }
-    if (current.cancelled) return;
+    if (me.cancelled) return;
     if (result.ok) {
       localPause = 0;
       // „Claude schreiben lassen“: die Notizen fürs Dokument aus der Antwort lösen
@@ -572,7 +692,7 @@ async function answer(ask) {
       }
     }
   } catch (e) {
-    if (current.cancelled) return;
+    if (me.cancelled) return;
     log(ask.id, "Fehler:", e.message);
     if (LOCAL_ERRORS.has(e.code)) {
       // Am Mac selbst klemmt es (etwa die Festplatte voll): Das liegt nicht an dieser Frage. Eine Weile nichts
@@ -603,7 +723,7 @@ async function answer(ask) {
     }
   } finally {
     clearInterval(renew);
-    current = null;
+    me.claim = null;
     if (heldDir) LX.hold(heldDir, false);
   }
   return true;
@@ -688,9 +808,10 @@ async function morePages(job, files, qdir, dir, claimed) {
   const effort = job.effort === "thorough" ? "thorough" : "quick";
   const s = config.morePagesSeconds[effort];
   const seconds = typeof s === "number" && s >= 0 ? s : DEFAULTS.morePagesSeconds[effort];
+  const me = cur();
   try {
     return await weitere.prepare(job, files, {
-      qdir, dir, deadline: claimed + seconds * 1000, isCancelled: () => Boolean(current?.cancelled),
+      qdir, dir, deadline: claimed + seconds * 1000, isCancelled: () => Boolean(me?.cancelled),
     });
   } catch (e) {
     if (LOCAL_ERRORS.has(e.code)) throw e;
@@ -749,7 +870,7 @@ async function contextPages(job, qdir, dir) {
       if (e.status === 404) return {};
       // Am Mac selbst klemmt es (etwa die Platte voll): wie bei den anderen Dateien
       if (LOCAL_ERRORS.has(e.code)) throw e;
-      if (attempt === 0 && !current?.cancelled) continue;
+      if (attempt === 0 && !cur()?.cancelled) continue;
       fs.rmSync(file, { force: true });
       log(job.id, "Nachbarseiten nicht geladen:", e.message);
       return { contextFailed: true };
@@ -1257,7 +1378,7 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
     return parsed;
   };
   let result = await runOnce(lines.join("\n"));
-  if (!result.ok || current?.cancelled) return result;
+  if (!result.ok || cur()?.cancelled) return result;
   let text = result.text;
   // Annotate ändert nichts. Hat trotzdem jemand geschrieben (ein Koautor über iCloud, ein Thread), setzt der Helfer das
   // wie jede Änderung von außen neu, ohne etwas wegzuräumen: Seine Nachricht bleibt neben Claudes Anmerkungen stehen
@@ -1279,7 +1400,7 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
     if (mine && mine.ok) { cleaned = true; erased += mine.erased || 0; }
     const bad = built.filter((b) => b.ok === false);
     if (!bad.length) break;
-    if (round >= 2 || current?.cancelled) {
+    if (round >= 2 || cur()?.cancelled) {
       text += `\n\n**LaTeX-Fehler, das PDF ist noch das alte:** ${bad.map((b) => b.file).join(", ")}`;
       break;
     }
@@ -1371,9 +1492,10 @@ async function folderDocs(job, dir, topic, claimed) {
   if (!docs.length) return out;
   const seconds = job.effort === "thorough" ? 60 : 25;
   const deadline = claimed + seconds * 1000;
+  const me = cur();
   let n = 0;
   for (const d of docs) {
-    if (current?.cancelled) break;
+    if (me?.cancelled) break;
     n++;
     const rel = path.join("fragen", job.id, "ordner", String(n));
     const sub = path.join(dir, rel);
@@ -1413,7 +1535,7 @@ async function folderDocs(job, dir, topic, claimed) {
         doc: { id: d.id, kind: d.kind, hasPDF: !!d.hasPDF, pageCount: d.pageCount, pdfVersion: d.pdfVersion },
       };
       const r = await weitere.prepare(fake, { pdf: pdfName, span: null }, {
-        qdir: sub, dir: cdir, deadline, isCancelled: () => Boolean(current?.cancelled),
+        qdir: sub, dir: cdir, deadline, isCancelled: () => Boolean(me?.cancelled),
       });
       if (r.more) entry.pages = r.more.pages;
       else if (r.moreOff) entry.off = r.moreOff;
@@ -1509,7 +1631,7 @@ async function topicClaude(job, dir, files, level, topic, claimed = Date.now()) 
       ...(level.model ? ["--model", level.model] : []),
     ];
     const parsed = parseResult(await runClaude(bin, args, topic.dir, level.minutes + 5));
-    if (!fresh && !retry && !current?.cancelled && !parsed.ok &&
+    if (!fresh && !retry && !cur()?.cancelled && !parsed.ok &&
       (/no conversation found|session.*not found/i.test(parsed.error || "") || parsed.tooBig)) {
       log(job.id, "Themen-Chat nicht mehr nutzbar, neuer Chat:", parsed.error);
       delete th.session;
@@ -1866,7 +1988,7 @@ async function askClaude(job, dir, files, level) {
     ];
     const run = await runClaude(bin, args, dir, level.minutes, null, null, stream ? onLine : null);
     got = readsOf(reads.filter((r) => !failed.has(r.id)), job, files, dir);
-    if (current?.cancelled) {
+    if (cur()?.cancelled) {
       result = { ok: false, error: "abgebrochen" };
       break;
     }
@@ -2107,7 +2229,7 @@ async function lernClaude(job, level) {
       ] } };
       const r = parseResult(await runClaude(bin, ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
         "--verbose", ...base("Read")], dir, level.minutes, JSON.stringify(msg) + "\n", (t) => lernJSON(t) != null));
-      if (r.ok || r.auth || r.setup || r.limit || r.transient || current?.cancelled) return r;
+      if (r.ok || r.auth || r.setup || r.limit || r.transient || cur()?.cancelled) return r;
       log(job.id, "Bild in der Nachricht geht nicht, wieder mit Read:", r.error);
       lernInline = false;
     }
@@ -2127,9 +2249,9 @@ async function lernClaude(job, level) {
   const png = type.includes("png");
   const file = png ? "wort.png" : "wort.jpg";
   fs.writeFileSync(path.join(dir, file), data);
-  if (current?.cancelled) return { ok: false, error: "abgebrochen" };
+  if (cur()?.cancelled) return { ok: false, error: "abgebrochen" };
   const first = await ask(lernReadPrompt(null), { data, type: png ? "image/png" : "image/jpeg", file });
-  if (current?.cancelled) return { ok: false, error: "abgebrochen" };
+  if (cur()?.cancelled) return { ok: false, error: "abgebrochen" };
   if (!first.ok) return first;
   const read = lernJSON(first.text);
   const gelesen = lernNorm(read ? read.gelesen : first.text.split("\n")[0].replace(/^["„“]+|["„“]+$/g, ""));
@@ -2211,7 +2333,7 @@ async function vokabelClaude(job, level) {
   const png = type.includes("png");
   const file = png ? "foto.png" : "foto.jpg";
   fs.writeFileSync(path.join(dir, file), data);
-  if (current?.cancelled) return { ok: false, error: "abgebrochen" };
+  if (cur()?.cancelled) return { ok: false, error: "abgebrochen" };
   const hinweis = job.karten?.hinweis || null;
   let r = null;
   if (vokInline) {
@@ -2221,7 +2343,7 @@ async function vokabelClaude(job, level) {
     ] } };
     r = parseResult(await runClaude(bin, ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
       "--verbose", ...base], dir, level.minutes, JSON.stringify(msg) + "\n", (t) => Array.isArray(lernJSON(t)?.karten)));
-    if (!r.ok && !(r.auth || r.setup || r.limit || r.transient || current?.cancelled)) {
+    if (!r.ok && !(r.auth || r.setup || r.limit || r.transient || cur()?.cancelled)) {
       log(job.id, "Foto in der Nachricht geht nicht, wieder mit Read:", r.error);
       vokInline = false;
       r = null;
@@ -2267,10 +2389,11 @@ function runClaude(bin, args, cwd, minutes, input = null, early = null, onLine =
       child.stdin.on("error", () => {});
       child.stdin.end(input);
     }
-    // track: der Lauf gehört zur Frage, die gerade dran ist (Abbrechen hält ihn an); die Listen laufen nebenher
-    if (track && current) current.child = child;
-    // Nutzung: für wen dieser Lauf zählt (die Frage, die gerade dran ist; sonst das Hauptkonto)
-    const konto = track && current?.konto ? current.konto : "haupt";
+    // track: der Lauf gehört zur Frage, für die er gestartet wird (Abbrechen hält ihn an); die Listen laufen nebenher
+    const me = track ? cur() : null;
+    if (me) me.child = child;
+    // Nutzung: für wen dieser Lauf zählt (das Konto seiner Frage; sonst das Hauptkonto)
+    const konto = me?.konto || "haupt";
     const usage = usageScanner();
     // Als Text: Ein Zeichen aus mehreren Bytes kann über zwei Stücke der Ausgabe gehen
     child.stdout.setEncoding("utf8");
@@ -2595,19 +2718,20 @@ process.on("unhandledRejection", (e) => {
   process.exit(1);
 });
 process.on("SIGTERM", async () => {
-  // Beim Neustart (Einrichten, Abmelden, Neustart des Macs): die laufende Frage gleich wieder freigeben, sonst wartet
+  // Beim Neustart (Einrichten, Abmelden, Neustart des Macs): die laufenden Fragen gleich wieder freigeben, sonst warten
   // sie bis zum Ende ihrer Frist (20 bis 50 Minuten). Höchstens 3 Sekunden, launchd wartet 20
-  const c = current;
-  if (c) {
+  const list = [...jobs.values()];
+  for (const c of list) {
     c.cancelled = true;
     stop(c.child);
   }
   log("beendet");
-  if (c?.claim) {
+  const claimed = list.filter((c) => c.claim);
+  if (claimed.length) {
     await Promise.race([
-      api("PUT", `/api/asks/${c.id}/answer`, {
+      Promise.all(claimed.map((c) => api("PUT", `/api/asks/${c.id}/answer`, {
         json: { claim: c.claim, release: true, retryAfter: 0, count: false, note: "Helfer neu gestartet" }, timeout: 3000,
-      }).catch(() => {}),
+      }).catch(() => {}))),
       new Promise((r) => setTimeout(r, 3000)),
     ]);
   }

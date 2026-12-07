@@ -141,6 +141,8 @@ if (prompt.startsWith("Liste „")) {
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "```json\n" + t + "\n```", session_id: session }) + "\n", () => process.exit(0));
 } else {
 const finish = () => {
+  // Wann der Lauf fertig war (mehrere Claudes gleichzeitig: lief ein anderer Lauf schon, bevor dieser fertig war?)
+  fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ ended: process.pid, t: Date.now() }) + "\n");
   if (mode.mode !== "error") init();
   if (mode.mode === "limit") {
     // Wie Claude Code heute: Ende in Ortszeit (hier vor zwei Minuten, also gleich wieder frei)
@@ -275,5 +277,8 @@ const finish = () => {
   // Erst beenden, wenn alles geschrieben ist: Eine lange Antwort passt nicht auf einmal in die Pipe
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, session_id: session, ...usageOf() }) + "\n", () => process.exit(0));
 };
-setTimeout(finish, mode.delayMs || 200);
+// mode.slowIf: Ein Lauf, dessen Nachricht oder Arbeitsordner diesen Text enthält (etwa die Kennung eines Dokuments),
+// braucht mode.slowMs statt delayMs (mehrere Claudes gleichzeitig: einer arbeitet lange, ein anderer ist gleich fertig)
+const slow = typeof mode.slowIf === "string" && (prompt + "\n" + process.cwd()).includes(mode.slowIf);
+setTimeout(finish, slow ? Number(mode.slowMs) || 0 : mode.delayMs || 200);
 }

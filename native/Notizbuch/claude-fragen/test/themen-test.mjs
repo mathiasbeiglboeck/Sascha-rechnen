@@ -159,6 +159,55 @@ async function main() {
 
   console.log("== LaTeX-Modus lässt den Themenordner in Ruhe");
   ok(!fs.existsSync(path.join(ME, ".notizbuch")) && !fs.existsSync(path.join(ME, ".git")), "kein .notizbuch, kein git");
+
+  // Mathias' Wunsch 7.12.: Claudes verschiedener Ordner arbeiten gleichzeitig; im selben Projekt-Ordner (ein Claude, ein
+  // Chat) bleibt es der Reihe nach, auch über Dokumente hinweg
+  console.log("== Mehrere Claudes gleichzeitig: verschiedene Ordner nebeneinander, derselbe Ordner der Reihe nach");
+  fs.writeFileSync(path.join(FAKE, "mode.json"), JSON.stringify({ mode: "ok", delayMs: 3000 }));
+  const from = calls().length;
+  const status = async (doc, id) => (await api("GET", `/api/doc/${doc}/asks`)).data.asks.find((x) => x.id === id)?.status;
+  const b1 = await createAsk(sammeln);
+  ok(await waitFor(async () => (await status(sammeln, b1)) === "claimed", 5000, 50), "Frage in me übernommen");
+  const b2 = await createAsk(todo, 1), b3 = await createAsk(skizze), b4 = await createAsk(fremd);
+  await sleep(1000);
+  ok(await status(todo, b2) === "open" && await status(skizze, b3) === "claimed" && await status(fremd, b4) === "claimed",
+    "inzwischen: SKR und das Dokument in Mathe arbeiten, die zweite Frage in me wartet offen am Server");
+  for (const [d, id] of [[sammeln, b1], [todo, b2], [skizze, b3], [fremd, b4]]) ok(await answered(d, id), "beantwortet");
+  const runs = calls().slice(from).filter((c) => c.args && c.args.includes("-p"));
+  const endOf = (c) => calls().find((x) => x.ended === c?.pid)?.t;
+  const me = runs.filter((c) => c.cwd === fs.realpathSync(ME)), skr = runs.find((c) => c.cwd === fs.realpathSync(SKR));
+  const mathe = runs.find((c) => c.cwd === path.join(HOME, "chats", fremd));
+  ok(me.length === 2 && skr && mathe && skr.t < endOf(me[0]) && mathe.t < endOf(me[0]),
+    "SKR und Mathe begannen, während der Claude von me noch arbeitete", { me: me.map((c) => [c.t, endOf(c)]), skr: skr?.t, mathe: mathe?.t });
+  ok(me.length === 2 && me[1].t >= endOf(me[0]) && arg(me[1], "--resume") && arg(me[1], "--resume") === arg(me[0], "--resume"),
+    "die Frage aus der Todo-Liste erst danach, im selben Chat", me.map((c) => [c.t, endOf(c), arg(c, "--resume")]));
+  const log = fs.readFileSync(path.join(HOME, "helfer.log"), "utf8");
+  ok(log.includes(`${b2} wartet, bis der Claude von „ME“ mit der vorigen Frage fertig ist`), "im Protokoll: worauf sie wartet");
+
+  // Zwei Fragen zum selben Dokument nie gleichzeitig, auch wenn sie verschiedene Wege nehmen: Das Dokument wandert aus
+  // dem Ordner me nach Mathe, während der Claude von me noch an seiner ersten Frage arbeitet
+  console.log("== Dasselbe Dokument nie gleichzeitig, auch wenn es inzwischen in einem anderen Ordner liegt");
+  const wandert = uuid(), neu = uuid();
+  await put(wandert, { title: "Wandert", kind: "notebook", pageCount: 1, folder: F });
+  fs.writeFileSync(path.join(FAKE, "mode.json"), JSON.stringify({ mode: "ok", slowIf: wandert, slowMs: 5000 }));
+  const from2 = calls().length;
+  const w1 = await createAsk(wandert);
+  ok(await waitFor(async () => (await status(wandert, w1)) === "claimed", 5000, 50), "erste Frage übernommen (Claude von me)");
+  await put(wandert, { title: "Wandert", kind: "notebook", pageCount: 1, folder: "Mathe", modified: now + 60 });
+  // Ein neues Dokument holt die Bibliothek frisch (sonst gälte noch 30 s der alte Ordner)
+  await put(neu, { title: "Neu", kind: "notebook", pageCount: 1, folder: "Mathe" });
+  const n1 = await createAsk(neu);
+  ok(await answered(neu, n1), "Frage im neuen Dokument beantwortet, ohne zu warten");
+  const w2 = await createAsk(wandert);
+  await sleep(800);
+  ok(await status(wandert, w2) === "open", "die zweite Frage zum gewanderten Dokument wartet");
+  ok(await answered(wandert, w1) && await answered(wandert, w2), "beide beantwortet");
+  const runs2 = calls().slice(from2).filter((c) => c.args && c.args.includes("-p"));
+  const first = runs2.find((c) => c.cwd === fs.realpathSync(ME)), second = runs2.find((c) => c.cwd === path.join(HOME, "chats", wandert));
+  ok(first && second && second.t >= endOf(first), "die zweite erst nach der ersten, jetzt im eigenen Chat des Dokuments",
+    { first: [first?.t, endOf(first)], second: second?.t, cwds: runs2.map((c) => c.cwd) });
+  ok(fs.readFileSync(path.join(HOME, "helfer.log"), "utf8").includes(`${w2} wartet, bis die vorige Frage zu diesem Dokument fertig ist`),
+    "im Protokoll: wartet aufs Dokument");
 }
 
 try {
