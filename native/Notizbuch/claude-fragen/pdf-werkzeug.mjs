@@ -803,22 +803,23 @@ function run(argv) {
   const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[1]));
   if (!doc || doc.isNil()) return JSON.stringify({ error: "PDF lässt sich nicht öffnen" });
   if (doc.isLocked && !doc.unlockWithPassword("")) return JSON.stringify({ error: "PDF ist mit einem Kennwort geschützt" });
-  const n = doc.pageCount;
+  // Zahlen aus PDFKit immer mit Number(): JXA gibt manche (etwa indexForPage) als Text zurück, dann wäre 1 + 1 = "11"
+  const n = Number(doc.pageCount);
   if (mode === "info") {
     const attrs = doc.documentAttributes;
     const get = (k) => { try { return attrs && !attrs.isNil() ? str(attrs.objectForKey(k)) : ""; } catch (e) { return ""; } };
     const outline = [];
     const walk = (node, depth) => {
       if (!node || node.isNil() || outline.length >= 150) return;
-      const count = node.numberOfChildren;
+      const count = Number(node.numberOfChildren);
       for (let i = 0; i < count && outline.length < 150; i++) {
         const c = node.childAtIndex(i);
         let page = -1;
         try {
           const d = c.destination;
-          if (d && !d.isNil()) { const p = d.page; if (p && !p.isNil()) page = doc.indexForPage(p); }
+          if (d && !d.isNil()) { const p = d.page; if (p && !p.isNil()) page = Number(doc.indexForPage(p)); }
         } catch (e) {}
-        outline.push({ t: str(c.label).slice(0, 200), s: page >= 0 ? page + 1 : null, d: depth });
+        outline.push({ t: str(c.label).slice(0, 200), s: page >= 0 && page < n ? page + 1 : null, d: depth });
         if (depth < 2) walk(c, depth + 1);
       }
     };
@@ -872,6 +873,7 @@ function jxa(args, timeout = 120000) {
           return reject(new Error("PDFKit: unerwartete Ausgabe"));
         }
         if (r?.error) return reject(new Error(r.error));
+        if (r && r.pages != null) r.pages = Number(r.pages);
         resolve(r);
       });
   });

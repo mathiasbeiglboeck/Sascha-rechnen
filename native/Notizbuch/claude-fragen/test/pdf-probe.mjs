@@ -79,6 +79,8 @@ async function teil1() {
   console.log(short(r.text, 900));
   const file = (/^Datei: (.+)$/m.exec(r.text) || [])[1];
   note(!r.error && file && fs.existsSync(file), `laden von arXiv (${r.s} s): ${r.text.split("\n")[0]}`);
+  const mha = r.text.split("\n").find((l) => /Multi-Head Attention/.test(l)) || "";
+  note(/\(S\. 4\)/.test(mha), `Inhaltsverzeichnis mit den richtigen Seiten: ${mha.trim() || "kein Eintrag „Multi-Head Attention“"} (richtig: S. 4)`);
   if (!file) return t.close();
   r = await t.tool("text", { datei: file, suche: "Multi-Head Attention" });
   console.log(short(r.text, 500));
