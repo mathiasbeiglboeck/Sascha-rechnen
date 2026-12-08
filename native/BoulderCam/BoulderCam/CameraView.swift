@@ -31,7 +31,7 @@ struct ReplayView: UIViewRepresentable {
     func updateUIView(_ view: LayerHostView, context: Context) { view.crop = crop }
 }
 
-/// The small live picture for aiming the phone.
+/// The live picture for aiming the phone (small, or big after a double tap).
 struct LiveView: UIViewRepresentable {
     let engine: CameraEngine
     let crop: CGRect
@@ -65,6 +65,9 @@ final class LayerHostView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // After a swap of the big and the small picture the layer lives in the
+        // new view; the old one must not move it any more.
+        guard hosted.superlayer === layer else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let w = bounds.width / crop.width, h = bounds.height / crop.height

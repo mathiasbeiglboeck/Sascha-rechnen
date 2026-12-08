@@ -38,6 +38,9 @@ struct ContentView: View {
     @State private var dragStart: CGPoint?
     @State private var replaySize = CGSize(width: 300, height: 400)
     @State private var viewSize = CGSize(width: 390, height: 844)
+    /// Double tap on the small picture swaps it with the big one: the live
+    /// picture fills the screen (for aiming), the replay gets small.
+    @State private var liveBig = false
     @State private var flashDelay = false
     @State private var flashToken = 0
     /// One device, or the camera / screen role of two devices.
@@ -80,14 +83,14 @@ struct ContentView: View {
                 // Wide window (Mac): the picture fills the height, controls on the left.
                 HStack(spacing: 0) {
                     sidePanel
-                    replay.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    mainPicture.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
                 VStack(spacing: 0) {
                     topBar
                     if mode == .bildschirm { peerStatus }
                     Spacer(minLength: 0)
-                    replay
+                    mainPicture
                     Spacer(minLength: 0)
                     bottomBar
                 }
@@ -200,23 +203,78 @@ struct ContentView: View {
         .foregroundStyle(.white)
     }
 
-    // MARK: Delayed picture (never mirrored: it looks like a played-back video)
+    // MARK: Pictures
+    // The delayed picture is never mirrored (it looks like a played-back video);
+    // the live picture is mirrored like a selfie camera. Usually the replay is
+    // big and the live picture small; a double tap swaps them.
 
-    private var replay: some View {
-        ReplayView(engine: cam, crop: crop)
-            .aspectRatio(cam.aspect, contentMode: .fit)
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { replaySize = g.size }
-                    .onChange(of: g.size) { _, size in replaySize = size }
-            })
-            .overlay(alignment: .topLeading) { recordingBadge.padding(10) }
-            .overlay { waitingHint }
-            .overlay { delayFlash }
-            .overlay(alignment: .bottom) { toastView.padding(.bottom, 16) }
-            .contentShape(Rectangle())
-            .gesture(zoomGesture)
-            .onTapGesture(count: 2) { resetZoom() }
+    private var mainPicture: some View {
+        Group {
+            if liveBig {
+                LiveView(engine: cam, crop: crop)
+                    .scaleEffect(x: cam.liveMirrored ? -1 : 1, y: 1)
+                    .overlay(alignment: .bottomLeading) { pictureTag("LIVE").padding(6) }
+            } else {
+                ReplayView(engine: cam, crop: crop)
+            }
+        }
+        .aspectRatio(cam.aspect, contentMode: .fit)
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { replaySize = g.size }
+                .onChange(of: g.size) { _, size in replaySize = size }
+        })
+        .overlay(alignment: .topLeading) { recordingBadge.padding(10) }
+        .overlay { waitingHint }
+        .overlay { delayFlash }
+        .overlay(alignment: .bottom) { toastView.padding(.bottom, 16) }
+        .contentShape(Rectangle())
+        .gesture(zoomGesture)
+        // Double tap: on the replay back to the whole picture, on the big live picture back to the replay.
+        .onTapGesture(count: 2) { if liveBig { swapPictures() } else { resetZoom() } }
+    }
+
+    private func swapPictures() {
+        liveBig.toggle()       // no animation: the video layers move to the other view at once
+    }
+
+    /// The small picture next to the record button (live, or the replay
+    /// after a swap). Double tap swaps.
+    private func smallPicture(width: CGFloat) -> some View {
+        Group {
+            if liveBig {
+                ReplayView(engine: cam, crop: crop)
+                    .overlay(alignment: .bottomLeading) { pictureTag("−" + Self.label(cam.delay)) }
+                    .overlay { smallCountdown }
+            } else {
+                LiveView(engine: cam, crop: crop)
+                    .scaleEffect(x: cam.liveMirrored ? -1 : 1, y: 1)
+                    .overlay(alignment: .bottomLeading) { pictureTag("LIVE") }
+            }
+        }
+        .aspectRatio(cam.aspect, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .frame(width: width, height: width / max(cam.aspect, 0.1), alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { swapPictures() }
+    }
+
+    private func pictureTag(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(.black.opacity(0.5), in: Capsule())
+            .padding(5)
+    }
+
+    /// Seconds until the replay starts, in the small replay picture.
+    @ViewBuilder private var smallCountdown: some View {
+        let remaining = Int((Double(cam.delay) - cam.bufferedSeconds).rounded(.up))
+        if remaining > 0 && (mode != .bildschirm || cam.peerName != nil) {
+            Text("\(remaining)")
+                .font(.system(size: 28, weight: .light, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white)
+        }
     }
 
     /// Two fingers zoom, one finger moves the zoomed part.
@@ -234,7 +292,9 @@ struct ContentView: View {
                 guard zoom > 1.01 else { return }
                 let start = dragStart ?? CGPoint(x: zoomX, y: zoomY)
                 dragStart = start
-                zoomX = Double(start.x) - Double(value.translation.width / max(replaySize.width, 1)) / zoom
+                // On the mirrored live picture the finger moves the other way.
+                let dx = liveBig && cam.liveMirrored ? -value.translation.width : value.translation.width
+                zoomX = Double(start.x) - Double(dx / max(replaySize.width, 1)) / zoom
                 zoomY = Double(start.y) - Double(value.translation.height / max(replaySize.height, 1)) / zoom
                 clampCenter()
             }
@@ -283,7 +343,7 @@ struct ContentView: View {
             }
             .foregroundStyle(.white)
             .padding(24)
-        } else if remaining > 0 && !flashDelay {
+        } else if remaining > 0 && !flashDelay && !liveBig {
             VStack(spacing: 6) {
                 Text("\(remaining)")
                     .font(.system(size: 64, weight: .light, design: .rounded).monospacedDigit())
@@ -361,7 +421,7 @@ struct ContentView: View {
             }
             if mode == .bildschirm { peerStatus }
             Spacer(minLength: 0)
-            liveThumb(width: width - 32)
+            smallPicture(width: width - 32)
             HStack {
                 Spacer()
                 recordButton
@@ -429,7 +489,7 @@ struct ContentView: View {
     private var bottomBar: some View {
         VStack(spacing: 8) {
             HStack(alignment: .center) {
-                liveThumb(width: liveWidth)
+                smallPicture(width: liveWidth)
                 Spacer()
                 recordButton
                 Spacer()
@@ -440,22 +500,6 @@ struct ContentView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
-    }
-
-    /// Live picture for aiming: mirrored like a normal selfie camera.
-    private func liveThumb(width: CGFloat) -> some View {
-                LiveView(engine: cam, crop: crop)
-                    .aspectRatio(cam.aspect, contentMode: .fit)
-                    .scaleEffect(x: cam.liveMirrored ? -1 : 1, y: 1)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(alignment: .bottomLeading) {
-                        Text("LIVE")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(.black.opacity(0.5), in: Capsule())
-                            .padding(5)
-                    }
-                    .frame(width: width, height: width / max(cam.aspect, 0.1), alignment: .leading)
     }
 
     private var recordButton: some View {
@@ -473,6 +517,7 @@ struct ContentView: View {
 
     private var hintText: some View {
             Text(cam.isRecording ? "Nimmt die Wiederholung auf · höchstens \(Self.label(cam.recordingLimit))"
+                                 : liveBig ? "Live-Bild groß · doppelt tippen tauscht zurück"
                                  : showsStepButtons ? "− / + ändert die Verzögerung"
                                  : "Lauter / Leiser ändert die Verzögerung")
                 .font(.footnote)
