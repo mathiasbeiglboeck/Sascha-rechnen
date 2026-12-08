@@ -23,6 +23,7 @@ if (process.argv[2] === "-e") {
   let text = "";
   try { text = fs.readFileSync(process.argv[4], "utf8"); } catch {}
   if (text.includes("// BetterNotes hintergrund v1")) background(process.argv.slice(5));
+  if (text.includes("// BetterNotes pdf v1")) pdfTool(process.argv.slice(5));
 }
 const [l, lang, script, pdf, target, from, to] = process.argv.slice(2);
 fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ osascript: { l, lang, script: path.basename(script), scriptOK: fs.readFileSync(script, "utf8").includes("insertPageAtIndex"), pdf: path.basename(pdf), from, to }, envKeys: Object.keys(process.env).filter((k) => /NOTIZBUCH|BETTERNOTES/i.test(k)) }) + "\n");
@@ -131,4 +132,50 @@ function pixel(dir, spec) {
   if (!img || x >= img.w || y >= img.h) return null;
   const k = (y * img.w + x) * 3;
   return [img.data[k], img.data[k + 1], img.data[k + 2]];
+}
+
+// pdf-werkzeug.mjs (erkannt an „// BetterNotes pdf v1“) mit -l JavaScript <script> <Art> <pdf> …: info (Seiten, Titel,
+// Autor über pdfinfo, Text der ersten Seiten über pdftotext, Inhaltsverzeichnis aus $FAKE_STATE/pdf.json "outline"),
+// seiten <pdf> <ziel> <von> <bis> (pdfseparate + pdfunite), text <pdf> <von> <bis> (pdftotext, Seiten an \f getrennt).
+// Gibt dasselbe JSON aus wie das echte Skript; jeder Aufruf steht in calls.jsonl als { pdf: { mode, file, rest } }.
+// $FAKE_STATE/pdf.json: { "fail": true } (osascript scheitert)
+function pdfTool([mode, file, ...rest]) {
+  const { execFileSync } = require("child_process");
+  const print = (x) => { process.stdout.write(JSON.stringify(x) + "\n"); process.exit(0); };
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(path.join(DIR, "pdf.json"), "utf8")); } catch {}
+  fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ pdf: { mode, file: path.basename(String(file)), rest: rest.map((r) => path.basename(String(r))) } }) + "\n");
+  if (cfg.fail) { process.stderr.write("execution error: PDFKit kaputt (-2700)\n"); process.exit(1); }
+  let info = "";
+  try { info = execFileSync("pdfinfo", [file], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { print({ error: "PDF lässt sich nicht öffnen" }); }
+  const n = Number((info.match(/^Pages:\s+(\d+)/m) || [])[1]) || 0;
+  if (!n) print({ error: "PDF lässt sich nicht öffnen" });
+  if (mode === "info") {
+    const field = (k) => ((info.match(new RegExp(`^${k}:\\s+(.*)$`, "m")) || [])[1] || "").trim();
+    let chars = 0;
+    try { chars = execFileSync("pdftotext", ["-f", "1", "-l", String(Math.min(n, 3)), file, "-"], { encoding: "utf8" }).trim().length; } catch {}
+    print({ pages: n, title: field("Title"), author: field("Author"), outline: cfg.outline || [], chars });
+  }
+  if (mode === "seiten") {
+    const [target, from, to] = rest;
+    const a = Math.max(1, Number(from)), b = Math.min(n, Number(to));
+    if (a > b) print({ error: "Keine Seiten in diesem Bereich" });
+    const tmp = fs.mkdtempSync(path.join(require("os").tmpdir(), "fake-pdf-"));
+    execFileSync("pdfseparate", ["-f", String(a), "-l", String(b), file, path.join(tmp, "p-%d.pdf")]);
+    const parts = [];
+    for (let i = a; i <= b; i++) parts.push(path.join(tmp, `p-${i}.pdf`));
+    if (parts.length === 1) fs.copyFileSync(parts[0], target);
+    else execFileSync("pdfunite", [...parts, target]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+    print({ ok: true, first: a, last: b, pages: n });
+  }
+  if (mode === "text") {
+    const [from, to] = rest;
+    const a = Math.max(1, Number(from)), b = Math.min(n, Number(to));
+    const out = execFileSync("pdftotext", ["-f", String(a), "-l", String(b), file, "-"], { encoding: "utf8", maxBuffer: 256e6 });
+    const texts = out.split("\f").slice(0, b - a + 1);
+    while (texts.length < b - a + 1) texts.push("");
+    print({ pages: n, first: a, texts });
+  }
+  print({ error: "unbekannte Art" });
 }

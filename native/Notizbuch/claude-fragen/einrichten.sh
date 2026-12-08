@@ -56,6 +56,9 @@ cp "$HERE/annotate.mjs" "$HERE/tinte.mjs" "$DEST/"
 cp "$HERE/schrift/EMSTech.svg" "$DEST/schrift/"
 mkdir -p "$DEST/tinte"
 cp "$HERE/tinte/hershey.json" "$HERE/tinte/mathjax.mjs" "$HERE/tinte/LIZENZ.txt" "$DEST/tinte/"
+# PDFs laden und in Teilen lesen (pdf-werkzeug.mjs, ein MCP-Server, den Claude Code je Frage startet); fehlt es, haben
+# die Claudes das Werkzeug nicht
+cp "$HERE/pdf-werkzeug.mjs" "$DEST/pdf-werkzeug.mjs"
 cp "$HERE/helfer.mjs" "$DEST/helfer.mjs"
 
 # macOS schützt Dokumente, Schreibtisch und Downloads: Ein Dienst im Hintergrund (launchd) darf dort ohne eigene

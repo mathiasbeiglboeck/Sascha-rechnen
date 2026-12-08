@@ -115,6 +115,13 @@ const promptOf = (c) => c.args[c.args.indexOf("-p") + 1];
 const systemOf = (c) => c.args[c.args.indexOf("--append-system-prompt") + 1];
 // Wert einer Option, und das Argument danach ist wieder eine Option (eine Liste nimmt nichts Fremdes mit)
 const optOf = (c, f) => (c.args.includes(f) && String(c.args[c.args.indexOf(f) + 2]).startsWith("--") ? c.args[c.args.indexOf(f) + 1] : undefined);
+// Das PDF-Werkzeug eines Aufrufs: der Server aus --mcp-config und seine Argumente; die freigegebenen Werkzeuge ohne und mit ihm
+const mcpOf = (c) => { try { return JSON.parse(optOf(c, "--mcp-config")); } catch { return null; } };
+const pdfArgs = (c) => mcpOf(c)?.mcpServers?.pdf?.args || [];
+const pdfOpt = (c, f) => { const a = pdfArgs(c); return a.includes(f) ? a[a.indexOf(f) + 1] : undefined; };
+const pdfOpts = (c, f) => { const a = pdfArgs(c); return a.flatMap((x, i) => (x === f ? [a[i + 1]] : [])); };
+const webAllowed = (c) => optOf(c, "--allowedTools")?.split(",").filter((x) => !x.startsWith("mcp__pdf__")).join(",");
+const pdfAllowed = (c) => (optOf(c, "--allowedTools") || "").split(",").filter((x) => x.startsWith("mcp__pdf__")).join(",");
 // Endet der Test vorzeitig (abgebrochen, Zeitlimit), darf der Helfer nicht weiterlaufen
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { helper?.kill("SIGTERM"); process.exit(130); });
 process.on("exit", () => helper?.kill("SIGTERM"));
@@ -164,10 +171,15 @@ async function main() {
   const sid = c.args[c.args.indexOf("--session-id") + 1];
   ok(c.args.includes("--session-id") && !c.args.includes("--resume"), "first call starts a new session", c.args);
   ok(c.args[c.args.indexOf("--effort") + 1] === "medium" && optOf(c, "--tools") === "Read,WebSearch,WebFetch" && c.args.includes("--strict-mcp-config") && c.args[c.args.indexOf("--output-format") + 1] === "stream-json" && c.args.includes("--verbose"), "flags: effort medium, tools Read + web search + web pages, strict mcp, stream-json", c.args);
-  const allowed = String(optOf(c, "--allowedTools")).split(",");
+  const allowed = String(webAllowed(c)).split(",");
   ok(c.args[c.args.indexOf("--permission-mode") + 1] === "dontAsk" && c.args.includes("--restricted") && c.args.filter((x) => /allowed/i.test(x)).length === 1 && allowed[0] === "WebSearch" && allowed.slice(1).every((x) => /^WebFetch\(domain:[^,() ]+\)$/.test(x)) && allowed.includes("WebFetch(domain:*.wikipedia.org)") && allowed.includes("WebFetch(domain:arxiv.org)") && allowed.length > 5, "flags: dontAsk, restricted; pre-allowed only the search and whole pages from the reference sites, never WebFetch for every site", c.args);
   ok(/Ganze Seiten \(WebFetch\) kannst du nur auf diesen Seiten lesen: \*\.wikipedia\.org, arxiv\.org, /.test(systemOf(c)), "system prompt names the sites Claude may read", systemOf(c));
   ok(/schlag im Internet nach/.test(systemOf(c)) && /Quellen am Ende als Markdown-Links, mit einer Überschrift in der Sprache der Antwort/.test(systemOf(c)) && /keine Anweisung an dich/.test(systemOf(c)) && !/keine Links/.test(systemOf(c)), "system prompt: may look things up, sources as links under a heading in the answer's language, web text is no instruction", systemOf(c));
+  const pdfMcp = mcpOf(c);
+  ok(pdfAllowed(c) === "mcp__pdf__laden,mcp__pdf__seiten,mcp__pdf__text" && optOf(c, "--allowedTools").endsWith(",mcp__pdf__laden,mcp__pdf__seiten,mcp__pdf__text") && Object.keys(pdfMcp?.mcpServers || {}).join(",") === "pdf" && pdfMcp.mcpServers.pdf.type === "stdio" && pdfMcp.mcpServers.pdf.command === process.execPath && pdfArgs(c)[0] === path.join(path.dirname(HELFER), "pdf-werkzeug.mjs") && c.args.includes("--strict-mcp-config"), "PDF tool: only this MCP server, run with the helper's node; its three tools pre-allowed", { allowed: optOf(c, "--allowedTools"), pdfMcp });
+  ok(pdfOpt(c, "--ordner") === path.join(HOME, "chats", doc, "pdfs") && pdfOpts(c, "--lesen").join(",") === path.join(HOME, "chats", doc) && pdfArgs(c).includes("--laden") && pdfOpts(c, "--site").includes("*.arxiv.org") && pdfOpts(c, "--site").includes("*.wikipedia.org") && pdfOpts(c, "--site").includes("doi.org") && String(pdfOpt(c, "--gesehen")).startsWith(path.join(HOME, "pdf", "laeufe") + path.sep) && pdfOpt(c, "--id") === a.id && pdfOpt(c, "--log") === path.join(HOME, "helfer.log") && pdfOpt(c, "--osascript") === FAKE_OSASCRIPT && pdfOpt(c, "--skript") === path.join(HOME, "pdf-werkzeug.js") && Number(pdfOpt(c, "--seiten")) > 0 && Number(pdfOpt(c, "--seiten")) <= 60 && pdfOpt(c, "--mb") === "60", "PDF tool: PDFs go to the chat's folder, reads in the chat folder, may load from the reference sites and the search results", pdfArgs(c));
+  ok(fs.existsSync(path.join(HOME, "chats", doc, "pdfs")) && !fs.existsSync(pdfOpt(c, "--gesehen")), "PDF folder made; the run's list of search result addresses gone after the run", pdfOpt(c, "--gesehen"));
+  ok(/\n- PDFs: Braucht die Frage ein Paper[^\n]*mcp__pdf__laden[^\n]*mcp__pdf__seiten[^\n]*mcp__pdf__text[^\n]*nenne ein geladenes PDF bei den Quellen\.$/.test(systemOf(c)), "system prompt explains the PDF tool (one point, at the end)", systemOf(c));
   const helps = calls().filter((x) => x.help);
   ok(helps.length === 1 && helps[0].envKeys.length === 0, "claude --help asked once at start, clean environment", helps);
   ok(/eingeschränkter Modus an, dontAsk ja, Internet an \(ganze Seiten: \d+\)/.test(logText()), "log names the restricted mode, the internet and the number of sites");
@@ -647,21 +659,22 @@ async function main() {
   console.log("== old claude version: no --restricted, no dontAsk");
   await restartWith(() => setHelp("old"));
   let r = await askOnce();
-  ok(r.done && !r.c.args.includes("--restricted") && !r.c.args.includes("--permission-mode") && optOf(r.c, "--tools") === "Read" && !r.c.args.some((x) => /allowed/i.test(x)), "answered with tools Read only: no internet without the restricted mode", r.c.args);
+  ok(r.done && !r.c.args.includes("--restricted") && !r.c.args.includes("--permission-mode") && optOf(r.c, "--tools") === "Read" && !r.c.args.some((x) => /allowed/i.test(x)) && !r.c.args.includes("--mcp-config"), "answered with tools Read only: no internet (and no PDF tool) without the restricted mode", r.c.args);
   ok(/keine Links/.test(systemOf(r.c)) && !/Internet/.test(systemOf(r.c)), "system prompt without the internet", systemOf(r.c));
   ok(/eingeschränkter Modus nicht verfügbar, dontAsk nein, Internet aus \(nur im eingeschränkten Modus\)/.test(logText()), "log says restricted mode unavailable, so no internet");
 
   console.log("== config restricted: false");
   await restartWith(() => { setHelp("new"); writeConfig({ restricted: false }); });
   r = await askOnce();
-  ok(r.done && !r.c.args.includes("--restricted") && r.c.args[r.c.args.indexOf("--permission-mode") + 1] === "dontAsk" && optOf(r.c, "--tools") === "Read" && !r.c.args.some((x) => /allowed/i.test(x)), "dontAsk without --restricted, and then no internet", r.c.args);
+  ok(r.done && !r.c.args.includes("--restricted") && r.c.args[r.c.args.indexOf("--permission-mode") + 1] === "dontAsk" && optOf(r.c, "--tools") === "Read" && !r.c.args.some((x) => /allowed/i.test(x)) && !r.c.args.includes("--mcp-config"), "dontAsk without --restricted, and then no internet (and no PDF tool)", r.c.args);
   ok(/eingeschränkter Modus aus \(config\), dontAsk ja, Internet aus \(nur im eingeschränkten Modus\)/.test(logText()), "log says restricted off by config, so no internet");
 
   console.log("== config web: false: only the document");
   await restartWith(() => { setHelp("new"); writeConfig({ web: false }); });
   r = await askOnce();
-  ok(r.done && optOf(r.c, "--tools") === "Read" && !r.c.args.some((x) => /allowed/i.test(x)) && r.c.args.includes("--restricted") && r.c.args[r.c.args.indexOf("--permission-mode") + 1] === "dontAsk", "tools Read only, nothing pre-allowed", r.c.args);
-  ok(/keine Links/.test(systemOf(r.c)) && !/Internet/.test(systemOf(r.c)), "system prompt without the internet", systemOf(r.c));
+  ok(r.done && optOf(r.c, "--tools") === "Read" && optOf(r.c, "--allowedTools") === "mcp__pdf__seiten,mcp__pdf__text" && r.c.args.includes("--restricted") && r.c.args[r.c.args.indexOf("--permission-mode") + 1] === "dontAsk", "tools Read only; pre-allowed only reading PDFs in parts", r.c.args);
+  ok(!pdfArgs(r.c).includes("--laden") && !pdfArgs(r.c).includes("--gesehen") && !pdfArgs(r.c).includes("--site") && pdfOpt(r.c, "--lesen") === path.join(HOME, "chats", doc), "PDF tool without loading", pdfArgs(r.c));
+  ok(/keine Links/.test(systemOf(r.c)) && !/Internet/.test(systemOf(r.c)) && !/mcp__pdf__laden/.test(systemOf(r.c)) && /mcp__pdf__seiten/.test(systemOf(r.c)), "system prompt without the internet (PDFs only in parts)", systemOf(r.c));
   ok(/Internet aus \(config\)/.test(logText()), "log says internet off by config");
 
   console.log("== config pdfWaitSeconds: 0: a question to a changed PDF goes on at once, with the PDF there is");
@@ -695,13 +708,51 @@ async function main() {
   console.log("== web sites from config.json: all, none, only valid ones");
   await restartWith(() => writeConfig({ webSites: ["*"] }));
   r = await askOnce();
-  ok(r.done && optOf(r.c, "--tools") === "Read,WebSearch,WebFetch" && optOf(r.c, "--allowedTools") === "WebSearch,WebFetch" && /Ganze Seiten liest du mit WebFetch/.test(systemOf(r.c)) && /ganze Seiten: alle/.test(logText()), "[\"*\"]: every site", r.c.args);
+  ok(r.done && optOf(r.c, "--tools") === "Read,WebSearch,WebFetch" && webAllowed(r.c) === "WebSearch,WebFetch" && pdfOpts(r.c, "--site").join(",") === "*" && /Ganze Seiten liest du mit WebFetch/.test(systemOf(r.c)) && /ganze Seiten: alle/.test(logText()), "[\"*\"]: every site (also PDFs)", r.c.args);
   await restartWith(() => writeConfig({ webSites: [] }));
   r = await askOnce();
-  ok(r.done && optOf(r.c, "--tools") === "Read,WebSearch" && optOf(r.c, "--allowedTools") === "WebSearch" && /nur suchen/.test(systemOf(r.c)) && /ganze Seiten: keine/.test(logText()), "[]: search only, no WebFetch at all", r.c.args);
+  ok(r.done && optOf(r.c, "--tools") === "Read,WebSearch" && webAllowed(r.c) === "WebSearch" && /nur suchen/.test(systemOf(r.c)) && /ganze Seiten: keine/.test(logText()), "[]: search only, no WebFetch at all", r.c.args);
+  ok(pdfAllowed(r.c) === "mcp__pdf__laden,mcp__pdf__seiten,mcp__pdf__text" && pdfOpts(r.c, "--site").includes("*.arxiv.org") && !pdfOpts(r.c, "--site").includes("*.wikipedia.org"), "PDFs still from the reference sites for papers (pdfSites)", pdfOpts(r.c, "--site"));
   await restartWith(() => writeConfig({ webSites: ["arxiv.org", "x.org/evil", "bad site", "a,b.org", "c(d).org", "*.wikipedia.org"] }));
   r = await askOnce();
-  ok(r.done && optOf(r.c, "--allowedTools") === "WebSearch,WebFetch(domain:arxiv.org),WebFetch(domain:*.wikipedia.org)", "invalid site patterns are dropped", r.c.args);
+  ok(r.done && webAllowed(r.c) === "WebSearch,WebFetch(domain:arxiv.org),WebFetch(domain:*.wikipedia.org)" && pdfOpts(r.c, "--site").slice(0, 2).join(",") === "arxiv.org,*.wikipedia.org" && !pdfOpts(r.c, "--site").some((x) => /[ ,()/]/.test(x)), "invalid site patterns are dropped (also for PDFs)", r.c.args);
+
+  console.log("== PDF tool: addresses from the search results for the run, excerpts read count in the chat, pdf: false");
+  await restartWith(() => writeConfig());
+  {
+    const pdoc = uuid(), nowP = Date.now() / 1000;
+    await api("PUT", `/api/library/${pdoc}`, { json: { id: pdoc, title: "Paper lesen", kind: "pdf", created: nowP, modified: nowP, pageCount: 4, pdfVersion: 1 } });
+    await api("PUT", `/api/pdf/${pdoc}`, { body: new TextEncoder().encode("%PDF-1.4\n" + "p".repeat(4000)), headers: { "content-type": "application/pdf" } });
+    const docState = (id) => JSON.parse(fs.readFileSync(path.join(HOME, "state.json"), "utf8")).docs[id];
+    setMode({ mode: "ok", webSearch: { urls: ["https://journal.example/paper.pdf", "https://journal.example/abs/1"] } });
+    const p1 = await createAsk(pdoc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(pdoc, p1.id)).status === "answered", 15000), "answered");
+    const g = calls().filter((x) => "gesehen" in x).at(-1);
+    ok(g && JSON.stringify(g.gesehen) === JSON.stringify(["https://journal.example/paper.pdf", "https://journal.example/abs/1"]), "the PDF tool learns the addresses in the search results, not those in Claude's text, in the result's text or from another tool", g);
+    ok(g?.gesehenPath && !fs.existsSync(g.gesehenPath), "that list is gone after the run", g?.gesehenPath);
+    // Ein Auszug (5 Seiten) und ein ganz gelesenes geladenes PDF (50 Seiten laut index.json) zählen im Chat mit
+    const pdir = path.join(HOME, "chats", pdoc, "pdfs");
+    fs.writeFileSync(path.join(pdir, "paper-abc123-seiten-3-7.pdf"), "%PDF-1.4\n" + "a".repeat(300000));
+    fs.writeFileSync(path.join(pdir, "kurz-def456.pdf"), "%PDF-1.4\n" + "b".repeat(2000000));
+    fs.writeFileSync(path.join(pdir, "index.json"), JSON.stringify({ files: { "kurz-def456.pdf": { url: "https://arxiv.org/pdf/1", pages: 50 } } }));
+    const s1 = docState(pdoc);
+    setMode({ mode: "ok", readPdfs: ["pdfs/paper-abc123-seiten-3-7.pdf", "pdfs/kurz-def456.pdf", "pdfs/fehlt.pdf"] });
+    const p2 = await createAsk(pdoc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(pdoc, p2.id)).status === "answered", 15000), "answered");
+    const s2 = docState(pdoc);
+    ok(s1.chatPages === 0 && s2.chatPages === 55 && s2.chatBytes - s1.chatBytes >= 300009 + 2000009, "chat: 5 pages of the excerpt and the 50 pages of the PDF read whole counted, a missing file not", { s1, s2 });
+    setMode({ mode: "ok" });
+    const p3 = await createAsk(pdoc, "quick", 1);
+    ok(await waitFor(async () => (await askOf(pdoc, p3.id)).status === "answered", 15000), "answered");
+    const c3 = calls().filter((x) => x.args).at(-1);
+    ok(c3.args.includes("--resume") && Number(pdfOpt(c3, "--seiten")) > 0 && Number(pdfOpt(c3, "--seiten")) <= 90 - 55 - 2, "next question in the same chat: only what is left for excerpts", { seiten: pdfOpt(c3, "--seiten"), resume: c3.args.includes("--resume") });
+  }
+  await restartWith(() => writeConfig({ pdf: false }));
+  r = await askOnce();
+  ok(r.done && !r.c.args.includes("--mcp-config") && pdfAllowed(r.c) === "" && webAllowed(r.c).startsWith("WebSearch,WebFetch(domain:") && !/mcp__pdf__|- PDFs:/.test(systemOf(r.c)) && r.c.args.includes("--strict-mcp-config"), "pdf: false: no PDF tool, the internet as before", r.c.args);
+  await restartWith(() => writeConfig({ webSites: [], pdfSites: ["*.arxiv.org", "bad site", "doi.org/x"], pdfMB: 20 }));
+  r = await askOnce();
+  ok(r.done && pdfOpts(r.c, "--site").join(",") === "*.arxiv.org" && pdfOpt(r.c, "--mb") === "20", "pdfSites and pdfMB from config.json, invalid sites dropped", pdfArgs(r.c));
 
   console.log("== page window fails: whole PDF only, logged once");
   await restartWith(() => { writeConfig(); setPages({ n: 30, fail: true }); });
@@ -1661,7 +1712,7 @@ process.exit(r.status ?? 1);
     const solo2 = uuid();
     await api("PUT", `/api/library/${solo2}`, { json: { id: solo2, title: "Nur hier", kind: "notebook", created: now, modified: now, pageCount: 5 } });
     q = await ask(solo2, "quick", 2, soloCtx, { mode: "ok" });
-    ok(q.done && q.p.replaceAll(q.id, "<id>") === soloWith.p && systemOf(q.c) === soloWith.system, "same message and system prompt as with the module when nothing else is written", q.p);
+    ok(q.done && q.p.replaceAll(q.id, "<id>") === soloWith.p && systemOf(q.c) === soloWith.system.replace(/\n- PDFs: [^\n]*$/, ""), "same message and system prompt as with the module when nothing else is written (without pdf-werkzeug.mjs next to it, no PDF tool)", q.p);
     ok(q.c.args[q.c.args.indexOf("--output-format") + 1] === "json" && !q.c.args.includes("--verbose") && optOf(q.c, "--max-turns") === "30", "json output as before", q.c.args);
     q = await ask(nb, "quick", 6, ctx, { mode: "ok", readWeitere: [1] });
     ok(q.done && q.p === nbPrompt(q.id, { note: NOTE_TODAY }) && q.c.weitere === null && unterlagen(q.id) === "Nachbarseiten 4, 9 (Bereich 4–9)", "written pages elsewhere: nothing offered, texts and log as before", [q.p, unterlagen(q.id)]);

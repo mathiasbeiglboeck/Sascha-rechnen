@@ -25,6 +25,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const HOME = process.env.BETTERNOTES_HELFER_HOME ||
   path.join(os.homedir(), "Library", "Application Support", "BetterNotes-Helfer");
@@ -72,6 +73,25 @@ const DEFAULTS = {
   webSites: ["*.wikipedia.org", "arxiv.org", "mathoverflow.net", "ncatlab.org",
     "encyclopediaofmath.org", "mathworld.wolfram.com", "planetmath.org", "proofwiki.org", "zbmath.org", "oeis.org",
     "stacks.math.columbia.edu", "dlmf.nist.gov"],
+  // PDFs (pdf-werkzeug.mjs, Mathias' Wunsch 8.12.): Jeder Claude des Helfers darf PDFs aus dem Internet laden (nur mit
+  // "web") und lange PDFs in Teilen von höchstens 10 Seiten lesen, auch die in seinen Ordnern. false: aus
+  pdf: true,
+  // PDFs laden darf Claude von Adressen aus seinen Suchergebnissen und, ohne Suche, von diesen Seiten und den Seiten in
+  // webSites („*.“ heißt samt Subdomains, sonst die Seite und www.; ["*"]: alle Seiten). Fachzeitschriften, Archive,
+  // Preprint-Server
+  pdfSites: ["*.arxiv.org", "doi.org", "*.semanticscholar.org", "*.core.ac.uk", "*.hal.science",
+    "*.archives-ouvertes.fr", "*.numdam.org", "*.eudml.org", "*.emis.de", "*.msp.org", "*.projecteuclid.org",
+    "*.ams.org", "*.ems.press", "*.ems-ph.org", "*.mathnet.ru", "*.imstat.org", "*.bernoulli-society.org",
+    "*.springer.com", "*.springeropen.com", "*.biomedcentral.com", "*.nature.com", "*.sciencedirect.com",
+    "*.elsevier.com", "*.wiley.com", "*.tandfonline.com", "*.cambridge.org", "*.oup.com", "*.degruyter.com",
+    "*.degruyterbrill.com", "*.siam.org", "*.worldscientific.com", "*.iop.org", "*.aps.org", "*.pnas.org",
+    "*.science.org", "*.royalsocietypublishing.org", "*.sagepub.com", "*.apa.org", "*.jstor.org", "*.ssrn.com",
+    "*.nber.org", "*.repec.org", "*.ncbi.nlm.nih.gov", "*.europepmc.org", "*.plos.org", "*.frontiersin.org",
+    "*.mdpi.com", "*.biorxiv.org", "*.medrxiv.org", "*.osf.io", "*.psyarxiv.com", "*.openreview.net", "*.mlr.press",
+    "*.jmlr.org", "*.neurips.cc", "*.nips.cc", "*.aclanthology.org", "*.acm.org", "*.ieee.org", "*.zenodo.org",
+    "*.philpapers.org", "*.univie.ac.at"],
+  // Höchstens so groß (MB) darf ein geladenes PDF sein
+  pdfMB: 60,
   // Weitere beschriebene Seiten zum Nachlesen (weitere-seiten.mjs): Claude bekommt die übrigen beschriebenen Seiten des
   // Dokuments als eigene Dateien angeboten und liest davon höchstens so viele je Frage. 0: keine anbieten
   morePages: { quick: 6, thorough: 20 },
@@ -1365,22 +1385,34 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   lines.push("", job.effort === "thorough" ? "Arbeite gründlich." : "Arbeite zügig.");
   const tools = [...(annotate ? ["Read", "Glob", "Grep"] : ["Read", "Edit", "Write", "Glob", "Grep"]),
     ...(config.web !== false ? ["WebSearch"] : [])].join(",");
+  // PDFs (pdf-werkzeug.mjs): geladene PDFs und Auszüge im PDF-Ordner des Projekts (unter dem Helfer, nicht im
+  // Projektordner: kein git, kein iCloud), PDFs aus dem Projektordner (etwa Literatur) und den Unterlagen in Teilen
+  const pdfDir = pdfFolder(project.dir);
   const runOnce = async (text) => {
     const fresh = !proj.session;
     const session = proj.session || randomUUID();
+    const pdf = pdfTool(job, { ordner: pdfDir, lesen: [project.dir, qdir], laden: config.web !== false, seiten: PDF_PAGES });
+    // stream-json nur fürs PDF-Werkzeug (die Links der Suchergebnisse); sonst wie bisher
+    const stream = Boolean(pdf?.laden) && caps.streamJson;
     const args = [
-      "-p", text, "--output-format", "json",
-      "--tools", tools, "--allowedTools", tools,
+      "-p", text, ...(stream ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]),
+      "--tools", tools, "--allowedTools", [tools, ...(pdf ? pdf.allowed : [])].join(","),
       "--permission-mode", "acceptEdits",
       "--add-dir", qdir,
+      ...(pdf ? ["--add-dir", pdfDir, ...pdf.args] : []),
       "--strict-mcp-config",
-      "--append-system-prompt", LATEX_SYSTEM(project),
+      "--append-system-prompt", LATEX_SYSTEM(project) + pdfPrompt(pdf),
       "--max-turns", "80",
       ...(fresh ? ["--session-id", session] : ["--resume", session]),
       ...(level.effort ? ["--effort", level.effort] : []),
       ...(level.model ? ["--model", level.model] : []),
     ];
-    const parsed = parseResult(await runClaude(bin, args, project.dir, level.minutes + 10));
+    let parsed;
+    try {
+      parsed = parseResult(await runClaude(bin, args, project.dir, level.minutes + 10, null, null, stream ? pdf.onLine : null));
+    } finally {
+      pdf?.done();
+    }
     if (!fresh && !parsed.ok && (/no conversation found|session.*not found/i.test(parsed.error || "") || parsed.tooBig)) {
       log(job.id, "Projekt-Chat nicht mehr nutzbar, neuer Chat:", parsed.error);
       delete proj.session;
@@ -1631,22 +1663,35 @@ async function topicClaude(job, dir, files, level, topic, claimed = Date.now()) 
     folderNote(others, topic),
   ].join("\n");
   const tools = ["Read", "Edit", "Write", "Glob", "Grep", ...(config.web !== false ? ["WebSearch"] : [])].join(",");
+  const caps = await claudeCaps(bin);
+  // PDFs (pdf-werkzeug.mjs): geladene PDFs und Auszüge im PDF-Ordner des Themas (unter dem Helfer, nicht in seinem
+  // Ordner), PDFs aus dem Themenordner und den Unterlagen der Frage in Teilen
+  const pdfDir = pdfFolder(topic.dir);
   const runOnce = async (retry) => {
     const fresh = !th.session;
     const session = th.session || randomUUID();
+    const pdf = pdfTool(job, { ordner: pdfDir, lesen: [topic.dir, dir], laden: config.web !== false, seiten: PDF_PAGES });
+    // stream-json nur fürs PDF-Werkzeug (die Links der Suchergebnisse); sonst wie bisher
+    const stream = Boolean(pdf?.laden) && caps.streamJson;
     const args = [
-      "-p", text, "--output-format", "json",
-      "--tools", tools, "--allowedTools", tools,
+      "-p", text, ...(stream ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]),
+      "--tools", tools, "--allowedTools", [tools, ...(pdf ? pdf.allowed : [])].join(","),
       "--permission-mode", "acceptEdits",
       "--add-dir", dir,
+      ...(pdf ? ["--add-dir", pdfDir, ...pdf.args] : []),
       "--strict-mcp-config",
-      "--append-system-prompt", TOPIC_SYSTEM(topic),
+      "--append-system-prompt", TOPIC_SYSTEM(topic) + pdfPrompt(pdf),
       "--max-turns", "60",
       ...(fresh ? ["--session-id", session] : ["--resume", session]),
       ...(level.effort ? ["--effort", level.effort] : []),
       ...(level.model ? ["--model", level.model] : []),
     ];
-    const parsed = parseResult(await runClaude(bin, args, topic.dir, level.minutes + 5));
+    let parsed;
+    try {
+      parsed = parseResult(await runClaude(bin, args, topic.dir, level.minutes + 5, null, null, stream ? pdf.onLine : null));
+    } finally {
+      pdf?.done();
+    }
     if (!fresh && !retry && !cur()?.cancelled && !parsed.ok &&
       (/no conversation found|session.*not found/i.test(parsed.error || "") || parsed.tooBig)) {
       log(job.id, "Themen-Chat nicht mehr nutzbar, neuer Chat:", parsed.error);
@@ -1955,9 +2000,12 @@ async function askClaude(job, dir, files, level) {
     }
   }
   const more = offered(files);
-  // stream-json: Der Helfer sieht, was Claude liest (weitere Seiten, Seiten aus dokument.pdf), und zählt es zum Chat.
-  // Ohne weitere-seiten.mjs wie bisher
-  const stream = Boolean(weitere) && caps.streamJson;
+  // PDFs laden (nur mit dem Internet) und in Teilen lesen: nur im eingeschränkten Modus, wie das Internet
+  const pdfOn = restricted && config.pdf !== false && fs.existsSync(PDF_SCRIPT);
+  // stream-json: Der Helfer sieht, was Claude liest (weitere Seiten, Seiten aus dokument.pdf, Auszüge aus PDFs), und
+  // zählt es zum Chat; dazu die Links der Suchergebnisse fürs PDF-Werkzeug. Ohne weitere-seiten.mjs und ohne das
+  // PDF-Werkzeug wie bisher
+  const stream = (Boolean(weitere) || pdfOn) && caps.streamJson;
   let result = { ok: false, error: "Chat konnte nicht fortgesetzt werden" }, got = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const fresh = !doc.session;
@@ -1984,25 +2032,40 @@ async function askClaude(job, dir, files, level) {
         }
       }
     };
+    // Das PDF-Werkzeug: PDFs in chats/<Dokument>/pdfs (im Chat-Ordner, dort darf Read lesen), PDFs aus dem Chat-Ordner
+    // (etwa dokument.pdf) in Teilen; Auszüge höchstens so viele Seiten, wie neben dem, was die Frage mitbringt und Claude
+    // an weiteren Seiten lesen darf, im Chat noch Platz haben (höchstens 90 PDF-Seiten und Bilder, siehe readCap)
+    const own = 2 + (files.contextFile ? files.context.length : 0) + (files.window ? files.last - files.first + 1 : 0);
+    const pdf = pdfOn ? pdfTool(job, {
+      ordner: path.join(dir, "pdfs"), lesen: [dir], laden: web,
+      seiten: Math.min(60, 90 - (fresh ? 0 : doc.chatPages || 0) - own - (more ? more.cap : 0)),
+    }) : null;
+    const allow = [...(web ? ["WebSearch", ...(sites.all ? ["WebFetch"] : sites.list.map((d) => `WebFetch(domain:${d})`))] : []),
+      ...(pdf ? pdf.allowed : [])];
     const args = [
       "-p", prompt(job, files, fresh),
       ...(stream ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]),
       // Read nur im Chat-Ordner: Lesen anderswo bräuchte eine Erlaubnis, und dontAsk lehnt alles ab, was fragen müsste
-      // (ohne diese Einstellung fragt -p nicht und lehnt ebenso ab). Vorab erlaubt: die Suche und ganze Seiten nur von
-      // den Seiten in webSites. Jede Liste als ein Wert, damit sie nicht das nächste Argument mitnimmt
+      // (ohne diese Einstellung fragt -p nicht und lehnt ebenso ab). Vorab erlaubt: die Suche, ganze Seiten nur von
+      // den Seiten in webSites und das PDF-Werkzeug. Jede Liste als ein Wert, damit sie nicht das nächste Argument mitnimmt
       "--tools", !web ? "Read" : sites.all || sites.list.length ? "Read,WebSearch,WebFetch" : "Read,WebSearch",
-      ...(web ? ["--allowedTools", ["WebSearch", ...(sites.all ? ["WebFetch"] : sites.list.map((d) => `WebFetch(domain:${d})`))].join(",")] : []),
+      ...(allow.length ? ["--allowedTools", allow.join(",")] : []),
       ...(caps.dontAsk ? ["--permission-mode", "dontAsk"] : []),
       ...(restricted ? ["--restricted"] : []),
+      ...(pdf ? pdf.args : []),
       "--strict-mcp-config",
-      "--append-system-prompt", systemPrompt(web, sites),
+      "--append-system-prompt", systemPrompt(web, sites) + pdfPrompt(pdf),
       // Weitere Seiten liest Claude in eigenen Schritten
       "--max-turns", more ? "40" : "30",
       ...(fresh ? ["--session-id", session] : ["--resume", session]),
       ...(level.effort ? ["--effort", level.effort] : []),
       ...(level.model ? ["--model", level.model] : []),
     ];
-    const run = await runClaude(bin, args, dir, level.minutes, null, null, stream ? onLine : null);
+    const run = await runClaude(bin, args, dir, level.minutes, null, null, stream ? (l) => {
+      onLine(l);
+      pdf?.onLine(l);
+    } : null);
+    pdf?.done();
     got = readsOf(reads.filter((r) => !failed.has(r.id)), job, files, dir);
     if (cur()?.cancelled) {
       result = { ok: false, error: "abgebrochen" };
@@ -2115,6 +2178,11 @@ function readsOf(reads, job, files, dir) {
     } else if (rel === "dokument.pdf" && n) {
       got.bytes += n * 150000;
       got.pages += n;
+    } else if (/^pdfs\/[^/]+\.pdf$/i.test(rel)) {
+      // Aus dem PDF-Werkzeug: ein Auszug (<Name>-seiten-<von>-<bis>.pdf) oder ein geladenes PDF (Seiten in index.json)
+      const win = /-seiten-(\d+)-(\d+)\.pdf$/i.exec(rel);
+      got.bytes += n ? Math.min(size, n * 150000) : size;
+      got.pages += n || (win ? Number(win[2]) - Number(win[1]) + 1 : pdfPages(dir, rel) || 1);
     } else if (/\.(png|jpe?g|gif|webp)$/i.test(rel)) {
       got.pages += 1;
     } else if (/\.pdf$/i.test(rel)) {
@@ -2125,6 +2193,16 @@ function readsOf(reads, job, files, dir) {
   }
   got.weitere.sort((a, b) => a - b);
   return got;
+}
+
+/// Seitenzahl eines geladenen PDFs (pdfs/index.json des PDF-Werkzeugs), sonst 0
+function pdfPages(dir, rel) {
+  try {
+    const ix = JSON.parse(fs.readFileSync(path.join(dir, "pdfs", "index.json"), "utf8"));
+    return Number(ix?.files?.[path.basename(rel)]?.pages) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 /// Größe einer Datei, null, wenn es sie nicht gibt
@@ -2717,10 +2795,51 @@ function prune() {
       }
     }
   } catch {}
+  // PDFs des PDF-Werkzeugs: je Ordner, was 30 Tage nicht gebraucht wurde, und höchstens 500 MB; Listen der
+  // Suchergebnisse, die ein abgebrochener Lauf liegen ließ, nach einem Tag
+  try {
+    for (const doc of listDir(CHATS)) prunePdfDir(path.join(CHATS, doc, "pdfs"));
+    for (const d of listDir(path.join(HOME, "pdf", "ordner"))) prunePdfDir(path.join(HOME, "pdf", "ordner", d));
+    const runs = path.join(HOME, "pdf", "laeufe");
+    for (const name of listDir(runs)) {
+      const p = path.join(runs, name);
+      if (fs.statSync(p).mtimeMs < Date.now() - 86400000) fs.rmSync(p, { force: true });
+    }
+  } catch {}
   if (state.failures && Object.keys(state.failures).length > 200) {
     state.failures = {};
     saveState(state);
   }
+}
+
+/// Ein PDF-Ordner (pdf-werkzeug.mjs): weg, was 30 Tage nicht gebraucht wurde (geladene PDFs: letzter Gebrauch aus
+/// index.json, sonst die Zeit der Datei), und das Älteste, solange der Ordner über 500 MB hat
+function prunePdfDir(d) {
+  if (!fs.existsSync(d)) return;
+  let ix = null;
+  try {
+    ix = JSON.parse(fs.readFileSync(path.join(d, "index.json"), "utf8"));
+  } catch {}
+  const files = [];
+  for (const name of listDir(d)) {
+    if (name === "index.json") continue;
+    try {
+      const st = fs.statSync(path.join(d, name));
+      if (st.isFile()) files.push({ name, size: st.size, used: Math.max(st.mtimeMs, Number(ix?.files?.[name]?.at) || 0) });
+    } catch {}
+  }
+  let total = files.reduce((a, f) => a + f.size, 0), changed = false;
+  const old = Date.now() - 30 * 86400000;
+  for (const f of files.sort((a, b) => a.used - b.used)) {
+    if (f.used >= old && total <= 500e6) continue;
+    fs.rmSync(path.join(d, f.name), { force: true });
+    total -= f.size;
+    if (ix?.files?.[f.name]) {
+      delete ix.files[f.name];
+      changed = true;
+    }
+  }
+  if (changed) fs.writeFileSync(path.join(d, "index.json"), JSON.stringify(ix, null, 1));
 }
 
 // ---------- Start ----------
@@ -2830,6 +2949,125 @@ function fetchSites() {
   const raw = Array.isArray(config.webSites) ? config.webSites.map(String) : [];
   if (raw.includes("*")) return { all: true, list: [] };
   return { all: false, list: raw.filter((d) => /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(d)) };
+}
+
+// ---------- PDFs (pdf-werkzeug.mjs) ----------
+//
+// Mathias' Wunsch 8.12.: Die Claudes des Helfers sollen PDFs aus dem Internet laden und lesen können. Das Werkzeug ist
+// ein kleiner MCP-Server (pdf-werkzeug.mjs neben diesem Skript), den Claude Code je Lauf selbst startet; was es laden
+// darf und wie, steht dort. Hier: der PDF-Ordner des Chats, welche Ordner es lesen darf, wie viele Seiten noch in den
+// Chat passen, und die Links der Suchergebnisse dieses Laufs (aus dem stream-json), denn außer von Fachseiten lädt es
+// nur Adressen, die wörtlich in einem Suchergebnis standen.
+
+const PDF_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "pdf-werkzeug.mjs");
+const PDF_TOOLS = ["mcp__pdf__laden", "mcp__pdf__seiten", "mcp__pdf__text"];
+// Seiten aus PDFs je Lauf in den Chats ohne Zählung (Themen, LaTeX-Projekte): Claude nimmt je Anfrage höchstens 100
+const PDF_PAGES = 40;
+
+/// Seiten, von denen das Werkzeug ohne Suche laden darf: webSites und pdfSites (gültige Muster); ["*"] heißt alle
+function pdfSites() {
+  const list = [...(Array.isArray(config.webSites) ? config.webSites : []),
+    ...(Array.isArray(config.pdfSites) ? config.pdfSites : [])].map((s) => String(s).trim().toLowerCase());
+  if (list.includes("*")) return ["*"];
+  return [...new Set(list.filter((d) => /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)))];
+}
+
+/// Das PDF-Werkzeug für einen Lauf von claude -p, oder null (aus, oder pdf-werkzeug.mjs fehlt). ordner: der PDF-Ordner
+/// des Chats (Claude muss dort mit Read lesen dürfen); lesen: Ordner, aus denen Claude PDFs in Teilen lesen darf; laden:
+/// ob es aus dem Internet laden darf; seiten: so viele Seiten Auszüge passen in diesem Lauf noch in den Chat.
+/// Antwort: args (--mcp-config …), allowed (für --allowedTools), onLine (für den stream-json: merkt sich die Links der
+/// Suchergebnisse), laden, done (räumt nach dem Lauf auf)
+function pdfTool(job, { ordner, lesen, laden, seiten }) {
+  if (config.pdf === false || !fs.existsSync(PDF_SCRIPT)) return null;
+  let seen = null;
+  try {
+    fs.mkdirSync(ordner, { recursive: true });
+    if (laden) {
+      seen = path.join(HOME, "pdf", "laeufe", `${randomUUID()}.json`);
+      fs.mkdirSync(path.dirname(seen), { recursive: true });
+      fs.writeFileSync(seen, "[]");
+    }
+  } catch (e) {
+    log(job.id, "PDF-Werkzeug aus:", e.message);
+    return null;
+  }
+  const mb = Number(config.pdfMB) > 0 ? Number(config.pdfMB) : DEFAULTS.pdfMB;
+  const args = [PDF_SCRIPT, "--ordner", ordner, ...lesen.filter(Boolean).flatMap((d) => ["--lesen", d]),
+    "--seiten", String(Math.max(0, Math.floor(seiten))), "--mb", String(mb), "--osascript", OSASCRIPT,
+    "--skript", path.join(HOME, "pdf-werkzeug.js"), "--log", LOG_FILE, "--id", String(job.id),
+    ...(laden ? ["--laden", ...pdfSites().flatMap((s) => ["--site", s]), "--gesehen", seen] : [])];
+  const mcp = { mcpServers: { pdf: { type: "stdio", command: process.execPath, args } } };
+  const urls = new Set(), searches = new Set();
+  const onLine = (line) => {
+    if (!seen || line.length > 4e6 || (!line.includes('"WebSearch"') && !line.includes('"tool_use_result"'))) return;
+    let m = null;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const content = Array.isArray(m?.message?.content) ? m.message.content : [];
+    if (m.type === "assistant") {
+      for (const c of content) if (c?.type === "tool_use" && c.name === "WebSearch" && typeof c.id === "string") searches.add(c.id);
+      return;
+    }
+    // Nur die Liste der Treffer (tool_use_result.results[].content[].url), nie Text: Den schreibt ein Modell, und Claude
+    // könnte ihm mit der Suchanfrage eine Adresse vorsagen
+    const results = m.type === "user" ? content.filter((c) => c?.type === "tool_result") : [];
+    if (results.length !== 1 || !searches.has(results[0].tool_use_id)) return;
+    const before = urls.size;
+    for (const r of Array.isArray(m.tool_use_result?.results) ? m.tool_use_result.results : []) {
+      for (const hit of Array.isArray(r?.content) ? r.content : []) {
+        if (typeof hit?.url === "string" && /^https?:\/\//i.test(hit.url) && hit.url.length < 2000 && urls.size < 2000) {
+          urls.add(hit.url);
+        }
+      }
+    }
+    if (urls.size === before) return;
+    try {
+      fs.writeFileSync(seen + ".tmp", JSON.stringify([...urls]));
+      fs.renameSync(seen + ".tmp", seen);
+    } catch {}
+  };
+  return {
+    args: ["--mcp-config", JSON.stringify(mcp)],
+    allowed: laden ? PDF_TOOLS : PDF_TOOLS.slice(1),
+    onLine, laden,
+    done: () => {
+      if (seen) fs.rmSync(seen, { force: true });
+    },
+  };
+}
+
+/// Was Claude über das PDF-Werkzeug wissen muss (ein Punkt für den Systemhinweis), "" ohne Werkzeug
+function pdfPrompt(pdf) {
+  if (!pdf) return "";
+  return `
+- PDFs: ${pdf.laden ? "Braucht die Frage ein Paper oder ein anderes PDF aus dem Internet, lade es mit mcp__pdf__laden: \
+von Fachseiten wie arXiv oder mit einer Adresse aus deinen Suchergebnissen (eine selbst zusammengesetzte Adresse auf \
+einer anderen Seite lehnt es ab; such dann nach dem PDF). " : ""}Ein PDF mit höchstens 10 Seiten liest du ganz mit Read, \
+ein längeres in Teilen: mcp__pdf__seiten macht dir einen Auszug von höchstens 10 Seiten, den du danach mit Read liest; \
+mit mcp__pdf__text und suche findest du die richtigen Seiten. Das geht auch mit langen PDFs in deinen Ordnern. Lies \
+gezielt, was die Frage braucht${pdf.laden ? ", und nenne ein geladenes PDF bei den Quellen" : ""}.`;
+}
+
+/// PDF-Ordner eines Themen- oder Projekt-Ordners, unter dem Helfer: derselbe für den Themen-Claude und den LaTeX-Claude
+/// eines Ordners (sie setzen denselben Chat fort)
+function pdfFolder(dir) {
+  let real = dir;
+  try {
+    real = fs.realpathSync(dir);
+  } catch {}
+  return path.join(HOME, "pdf", "ordner", pdfKey(real));
+}
+
+/// Ordnername für den PDF-Ordner eines Themas oder Projekts: lesbarer Name und ein kurzer Hash des Pfads
+function pdfKey(dir) {
+  const name = path.basename(dir).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "").slice(0, 40) || "ordner";
+  let h = 0;
+  for (const ch of dir) h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
+  return `${name}-${h.toString(16).padStart(8, "0")}`;
 }
 
 /// Was diese Version von Claude Code kann (aus claude --help, einmal je Programm)

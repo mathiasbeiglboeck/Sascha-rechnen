@@ -156,6 +156,13 @@ async function main() {
   const call = calls().filter((c) => c.args?.includes("-p")).at(-1);
   const tools = call?.args[call.args.indexOf("--tools") + 1];
   ok(tools && !/Edit|Write/.test(tools) && /Read/.test(tools), "Claude darf nur lesen", tools);
+  const opt = (f) => { const i = call?.args.indexOf(f) ?? -1; return i >= 0 ? call.args[i + 1] : undefined; };
+  let pdfArgs = [];
+  try { pdfArgs = JSON.parse(opt("--mcp-config")).mcpServers.pdf.args; } catch {}
+  const pdfOrdner = pdfArgs[pdfArgs.indexOf("--ordner") + 1] || "";
+  ok(/,mcp__pdf__laden,mcp__pdf__seiten,mcp__pdf__text$/.test(opt("--allowedTools") || "") && path.dirname(pdfOrdner) === path.join(HOME, "pdf", "ordner") &&
+    call.args[call.args.lastIndexOf("--add-dir") + 1] === pdfOrdner && /mcp__pdf__seiten/.test(opt("--append-system-prompt") || ""),
+    "PDF-Werkzeug auch beim Projekt-Claude (PDF-Ordner unter dem Helfer, Read darf dort lesen)", pdfArgs);
   const prompt = call?.args[call.args.indexOf("-p") + 1] || "";
   const spotLine = prompt.match(/liegt main\.tex, Zeilen? (\d+)(?: bis (\d+))?/);
   ok(/Annotate/.test(prompt) && /```notizen/.test(prompt) && /Sprache des Dokuments/.test(prompt) && spotLine &&

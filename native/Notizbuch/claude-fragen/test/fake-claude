@@ -13,7 +13,12 @@
 // neben der Frage), "readDokument": "4-6" (dokument.pdf mit pages), "readFail": [9] (diese weiteren Seiten scheitern, wie
 // eine zu große Datei); "bigLines": n und "bigLineMB": m schicken davor n
 // Ergebnis-Zeilen von je m MB (wie Base64 eines großen PDFs). Jeder Aufruf hält in calls.jsonl auch fest, was in
-// weitere/ neben der Frage liegt (Name, Größe, nlink, Verweis), sonst null
+// weitere/ neben der Frage liegt (Name, Größe, nlink, Verweis), sonst null.
+// PDF-Werkzeug: "readPdfs": ["pdfs/x-seiten-3-7.pdf"] liest diese Dateien im Chat-Ordner (ohne pages);
+// "webSearch": {"urls": [...]} sucht vorher im Netz wie Claude Code (assistant mit tool_use WebSearch, dann user mit
+// tool_result und tool_use_result.results[].content[].url), schreibt dazu Adressen, die nicht zählen dürfen (in Claudes
+// Text, im Text des Ergebnisses, im Ergebnis eines anderen Werkzeugs), wartet kurz und hält in calls.jsonl fest, was
+// dann in der Datei --gesehen des PDF-Werkzeugs (aus --mcp-config) steht: {"gesehen": [...], "gesehenPath": …}
 const fs = require("fs"), path = require("path");
 const DIR = process.env.FAKE_STATE || path.join(require("os").tmpdir(), "betternotes-fake");
 fs.mkdirSync(DIR, { recursive: true });
@@ -101,6 +106,7 @@ const readLines = () => {
   const reads = [];
   for (const n of mode.readWeitere || []) if (weitereDir) reads.push({ input: { file_path: path.join(weitereDir, `seite-${n}.pdf`) }, fail: (mode.readFail || []).includes(n) });
   if (mode.readDokument) reads.push({ input: { file_path: path.join(process.cwd(), "dokument.pdf"), pages: String(mode.readDokument) } });
+  for (const rel of mode.readPdfs || []) reads.push({ input: { file_path: path.join(process.cwd(), rel) } });
   if (reads.length) {
     const uses = reads.map((r, i) => ({ type: "tool_use", id: `toolu_fake${i}`, name: "Read", input: r.input }));
     out({ type: "assistant", message: { id: "msg_fake1", type: "message", role: "assistant", model: "fake", content: uses }, parent_tool_use_id: null, session_id: session });
@@ -120,6 +126,29 @@ const readLines = () => {
     const data = "A".repeat(Math.round((mode.bigLineMB || 10) * 1e6));
     for (let i = 0; i < mode.bigLines; i++) out({ type: "user", message: { role: "user", content: [{ tool_use_id: "toolu_big", type: "tool_result", content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data } }] }] }, parent_tool_use_id: null, session_id: session });
   }
+};
+// Eine Websuche wie Claude Code, danach then()
+const webSearch = (then) => {
+  if (!streaming || !mode.webSearch) return then();
+  const urls = mode.webSearch.urls || [];
+  const say = (content) => out({ type: "assistant", message: { id: "msg_ws", type: "message", role: "assistant", model: "fake", content }, parent_tool_use_id: null, session_id: session });
+  say([{ type: "text", text: "Ich suche das Paper. Vielleicht liegt es unter https://evil.example/claude-text.pdf" }, { type: "tool_use", id: "toolu_ws1", name: "WebSearch", input: { query: "paper https://evil.example/query.pdf" } }]);
+  const text = `Web search results for query: "paper https://evil.example/query.pdf"\n\nLinks: ${JSON.stringify(urls.map((url) => ({ title: "Treffer", url })))}\n\nSiehe auch https://evil.example/result-text.pdf`;
+  out({ type: "user", message: { role: "user", content: [{ tool_use_id: "toolu_ws1", type: "tool_result", content: text }] }, parent_tool_use_id: null, session_id: session,
+    tool_use_result: { query: "paper https://evil.example/query.pdf", results: [{ tool_use_id: "srvtoolu_1", content: urls.map((url) => ({ title: "Treffer", url })) }, "Zusammenfassung mit https://evil.example/summary.pdf"], durationSeconds: 1.5 } });
+  // Ein anderes Werkzeug mit derselben Form des Ergebnisses: zählt nicht
+  say([{ type: "tool_use", id: "toolu_other", name: "mcp__pdf__text", input: { datei: "x.pdf" } }]);
+  out({ type: "user", message: { role: "user", content: [{ tool_use_id: "toolu_other", type: "tool_result", content: "x" }] }, parent_tool_use_id: null, session_id: session,
+    tool_use_result: { results: [{ content: [{ title: "x", url: "https://evil.example/other-tool.pdf" }] }] } });
+  setTimeout(() => {
+    let cfg = null, seen = null;
+    try { cfg = JSON.parse(get("--mcp-config")); } catch {}
+    const a = cfg?.mcpServers?.pdf?.args || [];
+    const g = a.includes("--gesehen") ? a[a.indexOf("--gesehen") + 1] : null;
+    try { seen = JSON.parse(fs.readFileSync(g, "utf8")); } catch {}
+    fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ gesehen: seen, gesehenPath: g }) + "\n");
+    then();
+  }, mode.webSearch.waitMs || 500);
 };
 // Lernwörter: mit stream-json erst die Antwort als assistant-Zeile, dann (wie Claude Code) nach mode.summaryMs eine
 // Zusammenfassung und erst danach result
@@ -270,12 +299,14 @@ const finish = () => {
   // "text": die Antwort aus mode.text (etwa Annotate in einem LaTeX-Dokument, Notizen mit Quellzeilen)
   const text = mode.mode === "text" && typeof mode.text === "string" ? mode.text
     : Object.hasOwn(texts, mode.mode) ? texts[mode.mode] : `Antwort (${get("--effort")}) auf ${files.join(", ")}: $x^2$`;
-  if (streaming) {
-    readLines();
-    out({ type: "assistant", message: { id: "msg_fake2", type: "message", role: "assistant", model: "fake", content: [{ type: "text", text }] }, parent_tool_use_id: null, session_id: session });
-  }
-  // Erst beenden, wenn alles geschrieben ist: Eine lange Antwort passt nicht auf einmal in die Pipe
-  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, session_id: session, ...usageOf() }) + "\n", () => process.exit(0));
+  webSearch(() => {
+    if (streaming) {
+      readLines();
+      out({ type: "assistant", message: { id: "msg_fake2", type: "message", role: "assistant", model: "fake", content: [{ type: "text", text }] }, parent_tool_use_id: null, session_id: session });
+    }
+    // Erst beenden, wenn alles geschrieben ist: Eine lange Antwort passt nicht auf einmal in die Pipe
+    process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, session_id: session, ...usageOf() }) + "\n", () => process.exit(0));
+  });
 };
 // mode.slowIf: Ein Lauf, dessen Nachricht oder Arbeitsordner diesen Text enthält (etwa die Kennung eines Dokuments),
 // braucht mode.slowMs statt delayMs (mehrere Claudes gleichzeitig: einer arbeitet lange, ein anderer ist gleich fertig)

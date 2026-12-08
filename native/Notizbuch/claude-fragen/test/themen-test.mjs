@@ -27,6 +27,10 @@ const uuid = () => crypto.randomUUID().toUpperCase();
 const calls = () => { try { return fs.readFileSync(path.join(FAKE, "calls.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const asks = () => calls().filter((c) => c.args && c.args.includes("-p"));
 const arg = (c, f) => { const i = c.args.indexOf(f); return i >= 0 ? c.args[i + 1] : undefined; };
+// Das PDF-Werkzeug eines Aufrufs (Argumente des Servers aus --mcp-config)
+const pdfArgs = (c) => { try { return JSON.parse(arg(c, "--mcp-config")).mcpServers.pdf.args; } catch { return []; } };
+const pdfOpt = (c, f) => { const a = pdfArgs(c); return a.includes(f) ? a[a.indexOf(f) + 1] : undefined; };
+const pdfOpts = (c, f) => { const a = pdfArgs(c); return a.flatMap((x, i) => (x === f ? [a[i + 1]] : [])); };
 
 async function api(method, p, { json, body, headers } = {}) {
   const h = { Authorization: `Bearer ${KEY}`, ...(headers || {}) };
@@ -135,6 +139,13 @@ async function main() {
     !fs.existsSync(path.join(od, "1", "weitere", "seite-2.pdf")), "Todo-Seiten gezeichnet (nur beschriebene)");
   ok(fs.existsSync(path.join(od, "2", "dokument.pdf")), "PDF des Lesestoffs liegt da");
   const session = arg(c1, "--session-id");
+  const pdir1 = pdfOpt(c1, "--ordner") || "";
+  ok(c1 && /,mcp__pdf__laden,mcp__pdf__seiten,mcp__pdf__text$/.test(arg(c1, "--allowedTools")) && /WebSearch/.test(arg(c1, "--tools")) &&
+    path.dirname(pdir1) === path.join(HOME, "pdf", "ordner") && /^ME-[0-9a-f]{8}$/.test(path.basename(pdir1)) && fs.existsSync(pdir1) &&
+    pdfOpts(c1, "--lesen").length === 2 && fs.realpathSync(pdfOpts(c1, "--lesen")[0]) === fs.realpathSync(ME) && pdfOpts(c1, "--lesen")[1] === qdir &&
+    pdfArgs(c1).includes("--laden") && c1.args.filter((x) => x === "--add-dir").length === 2 && c1.args[c1.args.lastIndexOf("--add-dir") + 1] === pdir1 &&
+    arg(c1, "--output-format") === "stream-json" && c1.args.includes("--strict-mcp-config") && /mcp__pdf__laden/.test(arg(c1, "--append-system-prompt")),
+    "PDF-Werkzeug: PDFs im Ordner des Themas beim Helfer (Read darf dort lesen), liest im Themenordner und im Chat-Ordner, lädt aus dem Netz", c1?.args.filter((a) => a.length < 2000));
 
   console.log("== Frage in der Todo-Liste: derselbe Chat");
   const a2 = await createAsk(todo, 2);
@@ -156,6 +167,11 @@ async function main() {
   const c4 = asks().at(-1);
   ok(c4 && c4.cwd === fs.realpathSync(SKR), "läuft im Projekt-Ordner", c4?.cwd);
   ok(c4 && asks().some((c) => c.cwd === fs.realpathSync(SKR) && arg(c, "--resume") === altChat), "setzt den Chat aus dem LaTeX-Modus fort", c4?.args.filter((a) => a.length < 80));
+  const pdir4 = pdfOpt(c4, "--ordner") || "";
+  ok(c4 && /,mcp__pdf__laden,mcp__pdf__seiten,mcp__pdf__text$/.test(arg(c4, "--allowedTools")) && path.dirname(pdir4) === path.join(HOME, "pdf", "ordner") &&
+    /^SKR-[0-9a-f]{8}$/.test(path.basename(pdir4)) && fs.realpathSync(pdfOpts(c4, "--lesen")[0]) === fs.realpathSync(SKR) &&
+    c4.args[c4.args.lastIndexOf("--add-dir") + 1] === pdir4 && /mcp__pdf__seiten/.test(arg(c4, "--append-system-prompt")),
+    "PDF-Werkzeug auch für den Projekt-Claude, mit eigenem PDF-Ordner", c4?.args.filter((a) => a.length < 2000));
 
   console.log("== LaTeX-Modus lässt den Themenordner in Ruhe");
   ok(!fs.existsSync(path.join(ME, ".notizbuch")) && !fs.existsSync(path.join(ME, ".git")), "kein .notizbuch, kein git");
