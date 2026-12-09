@@ -170,9 +170,8 @@ struct AnswerCard: View {
         let when = Calendar.current.isDateInToday(time)
             ? time.formatted(date: .omitted, time: .shortened)
             : time.formatted(date: .abbreviated, time: .shortened)
-        let effort = ask.isWrite ? (ask.isThorough ? "written thoroughly" : "written")
-            : ask.mode == "suggest" ? (ask.isThorough ? "suggested thoroughly" : "suggested")
-            : (ask.isThorough ? "asked thoroughly" : "asked")
+        let how = ask.isThorough ? " thoroughly" : ask.isFast ? " quickly" : ""
+        let effort = (ask.isWrite ? "written" : ask.mode == "suggest" ? "suggested" : "asked") + how
         return "\(effort) \(when)" + (ask.from.map { $0.isEmpty ? "" : " on \($0)" } ?? "")
     }
 

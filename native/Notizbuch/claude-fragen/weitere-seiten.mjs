@@ -21,11 +21,11 @@ export const LAYOUT = { W: 768, GAP: 6, A4H: 768 * 297 / 210, GRID: 768 / 30, BA
 export const RENDER_VERSION = 1;
 // Einstellungen in config.json (helfer.mjs mischt sie mit diesen)
 export const DEFAULTS_WEITERE = {
-  // Höchstens so viele weitere Seiten liest Claude je Frage; 0: aus
-  morePages: { quick: 6, thorough: 20 },
+  // Höchstens so viele weitere Seiten liest Claude je Frage; 0: aus. fast: die Stufe „−“ (eilig, seit 9.12.)
+  morePages: { quick: 6, thorough: 20, fast: 0 },
   // So lange (Sekunden ab dem Übernehmen der Frage) darf das Vorbereiten dauern; was bis dahin nicht gezeichnet ist,
   // gibt es zu dieser Frage nicht
-  morePagesSeconds: { quick: 15, thorough: 40 },
+  morePagesSeconds: { quick: 15, thorough: 40, fast: 0 },
   // Höchstens so viele gelesene Zeilen am Server je Tag (UTC) für den Spiegel; der Gratis-Tarif erlaubt 5 Millionen
   // für alles zusammen
   mirrorRowsPerDay: 250000,
@@ -694,7 +694,8 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
     const pick = (v, d) => (isNum(v) && v >= 0 ? v : d);
     const D = DEFAULTS_WEITERE;
     return {
-      morePages: { quick: pick(c.morePages?.quick, D.morePages.quick), thorough: pick(c.morePages?.thorough, D.morePages.thorough) },
+      morePages: { quick: pick(c.morePages?.quick, D.morePages.quick), thorough: pick(c.morePages?.thorough, D.morePages.thorough),
+        fast: pick(c.morePages?.fast, D.morePages.fast) },
       mirrorRowsPerDay: pick(c.mirrorRowsPerDay, D.mirrorRowsPerDay),
     };
   }
@@ -1251,7 +1252,7 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
   async function prepareInner(job, files, { dir, out, deadline, isCancelled }) {
     const off = (why) => ({ moreOff: why });
     const cfg = config();
-    const effort = job.effort === "thorough" ? "thorough" : "quick";
+    const effort = job.effort === "thorough" || job.effort === "fast" ? job.effort : "quick";
     if (!(cfg.morePages[effort] > 0)) return off("aus");
     const q = job.anchor?.page;
     if (!Number.isInteger(q) || q < 0) return off("Seite der Frage gelöscht");

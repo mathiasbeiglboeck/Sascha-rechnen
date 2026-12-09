@@ -36,9 +36,15 @@ const CHATS = path.join(HOME, "chats");
 const OSASCRIPT = process.env.BETTERNOTES_HELFER_OSASCRIPT || "/usr/bin/osascript";
 
 const DEFAULTS = {
-  // Aufwand je Menüpunkt: „Claude fragen“ = quick, „Claude gründlich fragen“ = thorough
+  // Aufwand je Stufe im Lasso-Menü: „Ask“ = quick, „Ask+“ = thorough, „Ask−“ = fast (ebenso Edit, Suggestion,
+  // Annotate). model: was Claude Code mit --model nimmt ("sonnet", "haiku", "opus" oder ein voller Name); null: das
+  // Modell, das am Mac eingestellt ist. Eilig (Mathias' Wunsch 9.12.: „− Versionen, die schneller gehen“): ein
+  // schnelleres Modell mit wenig Nachdenken, keine weiteren Seiten (morePages), weniger Seiten um die Frage, und die
+  // Nachricht bittet um eine kurze Antwort ohne Umwege. In config.json etwa "fast": {"model": null} für das eingestellte
+  // Modell, nur mit wenig Nachdenken
   quick: { effort: "medium", model: null, minutes: 15 },
   thorough: { effort: "max", model: null, minutes: 45 },
+  fast: { effort: "low", model: "sonnet", minutes: 8 },
   // Lernwörter für Sascha: Wort lesen (und bei einem Fehler einen Hinweis geben). Schnell, ein Kind wartet
   lernen: { effort: "low", model: null, minutes: 3 },
   // Vokabelfotos aus Mios Lernkarten-App: Liste lesen, Karten mit Beispielsätzen schreiben
@@ -94,10 +100,10 @@ const DEFAULTS = {
   pdfMB: 60,
   // Weitere beschriebene Seiten zum Nachlesen (weitere-seiten.mjs): Claude bekommt die übrigen beschriebenen Seiten des
   // Dokuments als eigene Dateien angeboten und liest davon höchstens so viele je Frage. 0: keine anbieten
-  morePages: { quick: 6, thorough: 20 },
+  morePages: { quick: 6, thorough: 20, fast: 0 },
   // So lange (Sekunden ab dem Übernehmen der Frage) darf das Vorbereiten dauern; was bis dahin nicht gezeichnet ist,
   // gibt es zu dieser Frage nicht
-  morePagesSeconds: { quick: 15, thorough: 40 },
+  morePagesSeconds: { quick: 15, thorough: 40, fast: 0 },
   // Höchstens so viele gelesene Zeilen je Tag (UTC) am Server für die Kopie der Striche (der Gratis-Tarif erlaubt
   // 5 Millionen am Tag für alles zusammen)
   mirrorRowsPerDay: 250000,
@@ -140,7 +146,7 @@ function log(...parts) {
 function loadConfig() {
   const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
   if (!raw.url || !raw.key) throw new Error("config.json braucht url und key");
-  // Je Menüpunkt {quick, thorough}; eine Zahl gilt für beide
+  // Je Stufe {quick, thorough, fast}; eine Zahl gilt für quick und thorough (fast behält seine Vorgabe)
   const each = (name) => ({
     ...DEFAULTS[name],
     ...(typeof raw[name] === "number" ? { quick: raw[name], thorough: raw[name] }
@@ -152,6 +158,7 @@ function loadConfig() {
     url: String(raw.url).replace(/\/+$/, ""),
     quick: { ...DEFAULTS.quick, ...(raw.quick || {}) },
     thorough: { ...DEFAULTS.thorough, ...(raw.thorough || {}) },
+    fast: { ...DEFAULTS.fast, ...(raw.fast || {}) },
     lernen: { ...DEFAULTS.lernen, ...(raw.lernen || {}) },
     morePages: each("morePages"),
     morePagesSeconds: each("morePagesSeconds"),
@@ -344,6 +351,14 @@ let warmStop = null; // solange weitere.warm() läuft: bricht es mitten im Schri
 
 /// Lernwörter und Vokabelfotos: ein Kind wartet, jede Frage ein neuer Chat
 const isKid = (ask) => ask.effort === "lernwort" || ask.effort === "vokabeln";
+
+/// Stufe einer Frage aus dem Lasso-Menü: "thorough" (+), "fast" (−, seit 9.12.) oder "quick" (ohne Zeichen, auch alles
+/// Unbekannte)
+const effortOf = (job) => (job?.effort === "thorough" || job?.effort === "fast" ? job.effort : "quick");
+/// Das Zeichen der Stufe hinter dem Namen im Menü (Edit, Edit+, Edit−)
+const effortMark = (job) => ({ thorough: "+", fast: "−" })[effortOf(job)] || "";
+/// Die Stufe fürs Protokoll
+const effortWord = (job) => ({ thorough: "gründlich", fast: "eilig (−)" })[effortOf(job)] || "schnell";
 
 /// Wie viele Aufträge höchstens gleichzeitig (config.parallel, ganze Zahl ab 1)
 function parallelMax() {
@@ -554,7 +569,7 @@ async function answer(ask, route = {}) {
   const lern = ask.effort === "lernwort", vok = ask.effort === "vokabeln";
   const me = cur() || { id: ask.id, cancelled: false, child: null };
   const level = lern ? config.lernen : vok ? { ...DEFAULTS.vokabeln, ...(config.vokabeln || {}) }
-    : ask.effort === "thorough" ? config.thorough : config.quick;
+    : config[effortOf(ask)];
   const lease = Math.max(900, level.minutes * 60 + 300);
   let job;
   try {
@@ -571,7 +586,7 @@ async function answer(ask, route = {}) {
     const title = job.doc.title || "Dokument";
     const where = job.anchor.page >= 0 ? `Seite ${job.anchor.page + 1}` : "Seite gelöscht";
     const others = [...jobs.values()].filter((j) => j !== me && !j.kid).length;
-    log(ask.id, `übernommen: „${title}“, ${where}, ${ask.effort === "thorough" ? "gründlich" : "schnell"}` +
+    log(ask.id, `übernommen: „${title}“, ${where}, ${effortWord(ask)}` +
       (job.mode === "write" || job.mode === "annotate" ? ", schreibt ins Dokument" : "") +
       (others ? `, gleichzeitig mit ${others === 1 ? "einem anderen Auftrag" : `${others} anderen Aufträgen`}` : ""));
   }
@@ -825,7 +840,7 @@ async function morePages(job, files, qdir, dir, claimed) {
     fs.rmSync(path.join(qdir, "weitere"), { recursive: true, force: true });
     return { moreOff: "Claude Code zu alt" };
   }
-  const effort = job.effort === "thorough" ? "thorough" : "quick";
+  const effort = effortOf(job);
   const s = config.morePagesSeconds[effort];
   const seconds = typeof s === "number" && s >= 0 ? s : DEFAULTS.morePagesSeconds[effort];
   const me = cur();
@@ -899,12 +914,12 @@ async function contextPages(job, qdir, dir) {
 }
 
 /// Die Seiten um die Frage als eigenes kleines PDF: „Claude fragen“ zwei bis drei Seiten davor und eine danach,
-/// „gründlich“ bis zu sieben davor und zwei danach. Gibt { window, first, last, total } (Seiten ab 1) zurück; ist
+/// „gründlich“ bis zu sieben davor und zwei danach, „eilig“ (−) eine davor und eine danach. Gibt { window, first, last, total } (Seiten ab 1) zurück; ist
 /// das ganze PDF klein (höchstens 10 Seiten), nur { total }, dann liest Claude es ganz. Ohne macOS oder wenn PDFKit
 /// scheitert: {} (Claude bekommt dann nur das ganze PDF)
 async function pageWindow(job, pdf, qdir, dir) {
   const q = job.anchor.page;
-  const [before, after] = job.effort === "thorough" ? [7, 2] : [3, 1];
+  const [before, after] = ({ thorough: [7, 2], fast: [1, 1] })[effortOf(job)] || [3, 1];
   const target = path.join(qdir, "seiten.pdf");
   const script = path.join(HOME, "seiten.js");
   try {
@@ -1183,16 +1198,18 @@ function prompt(job, files, fresh) {
     // Beim PDF zählt nur das PDF selbst (wie lastNotePage): Ohne PDFKit keine Zahl, statt einer geratenen
     lines.push(WRITE_PROMPT(job.doc.kind === "pdf" && !files.pdfOld ? files.total || 0 : count));
     lines.push("");
-    lines.push(job.effort === "thorough"
-      ? "Arbeite gründlich: prüf sorgfältig, rechne nach und lies dafür die Seiten, die der Auftrag braucht."
-      : "Arbeite zügig: das Wesentliche, knapp formuliert.");
+    lines.push(({
+      thorough: "Arbeite gründlich: prüf sorgfältig, rechne nach und lies dafür die Seiten, die der Auftrag braucht.",
+      fast: "Arbeite eilig (er hat die schnellste Stufe gewählt): lies nur die Bilder dieses Auftrags und was du " +
+        "unbedingt brauchst, such nicht im Internet, wenn es ohne geht, und schreib wenige, kurze Notizen.",
+    })[effortOf(job)] || "Arbeite zügig: das Wesentliche, knapp formuliert.");
     return lines.join("\n");
   }
-  lines.push(
-    job.effort === "thorough"
-      ? "Antworte gründlich: mit Begründung oder Beweisskizze und, wo es hilft, einem Beispiel."
-      : "Antworte knapp: das Wesentliche in wenigen Sätzen.",
-  );
+  lines.push(({
+    thorough: "Antworte gründlich: mit Begründung oder Beweisskizze und, wo es hilft, einem Beispiel.",
+    fast: "Antworte eilig (er hat die schnellste Stufe gewählt): in ein bis drei Sätzen, ohne Herleitung. Lies nur " +
+      "die Bilder dieser Frage und was du für die Antwort unbedingt brauchst, und such nicht im Internet, wenn es ohne geht.",
+  })[effortOf(job)] || "Antworte knapp: das Wesentliche in wenigen Sätzen.");
   return lines.join("\n");
 }
 
@@ -1234,7 +1251,8 @@ der App aus; meldet LaTeX einen Fehler, bekommst du ihn in diesem Chat und beheb
 im Stil des Dokuments, und lass die Präambel in Ruhe, wenn es nicht nötig ist.
 - oder eine Frage (etwa „stimmt das?“, „was sagt der alte Antrag dazu?“): Dann antwortest du nur und änderst nichts.
 Im Zweifel: Ein Imperativ ist ein Auftrag, ein Fragezeichen eine Frage. Hat er im Menü ausdrücklich gewählt, steht das \
-in der Nachricht: Edit/Edit+ (ändern) oder Suggestion/Suggestion+ (nur einen Vorschlag schreiben), siehe unten.
+in der Nachricht: Edit, Edit+ oder Edit− (ändern) oder Suggestion, Suggestion+ oder Suggestion− (nur einen Vorschlag \
+schreiben), siehe unten; „+“ heißt gründlich, „−“ eilig.
 
 Vorschläge (Suggestion, Suggestion+): Den bestehenden Text änderst du dann NICHT. Du schreibst deinen Ersetzungsvorschlag in die \
 Quelle, direkt nach dem Absatz (bzw. der Umgebung) der markierten Stelle, als \\nbSuggestion{…} – im Stil des \
@@ -1290,7 +1308,7 @@ function unionAnchor(a, b) {
 
 /// Annotate in einem LaTeX-Dokument (Mathias' Wunsch 6.12.: Annotate in allen Dokumenten): Claude liest nur und nennt
 /// zu jeder Anmerkung die Quellzeile; der Helfer schreibt sie als Tinte in den Rand daneben (latexAnnotate, annotate.mjs)
-const LATEX_ANNOTATE = (thorough) => `Er hat ${thorough ? "Annotate+" : "Annotate"} gewählt: Diesmal änderst du KEINE \
+const LATEX_ANNOTATE = (name) => `Er hat ${name} gewählt: Diesmal änderst du KEINE \
 Datei (auch nicht CLAUDE.md oder AUFTRAEGE.md; du hast nur Werkzeuge zum Lesen). Seine markierte Nachricht bittet dich, \
 etwas im Dokument anzumerken (etwa „finde Fehler und markiere sie am Rand“ oder „stimmt diese Abschätzung?“). Deine \
 Anmerkungen schreibt der Helfer als Tinte in kleiner Handschrift (Formeln gesetzt, ebenfalls als Striche) in den Rand \
@@ -1350,7 +1368,7 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   ];
   const suggest = job.mode === "suggest";
   if (job.mode === "write") {
-    lines.push(`Er hat ${job.effort === "thorough" ? "Edit+" : "Edit"} gewählt: Es ist ein Auftrag, ändere die Quelle. ` +
+    lines.push(`Er hat Edit${effortMark(job)} gewählt: Es ist ein Auftrag, ändere die Quelle. ` +
       "Ein Hakerl (✓) neben einem grünen Vorschlag heißt übernehmen, ein X daneben verwerfen (siehe Systemhinweis).");
   }
   // „Accept Suggestion“ und „Discard Suggestion“ (CLA, CLX) hatten nur Apps bis 245; seither Edit mit Hakerl oder X
@@ -1375,14 +1393,18 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
       "Satz, was du eingefügt hast.");
   }
   if (suggest) {
-    lines.push(`Er hat ${job.effort === "thorough" ? "Suggestion+" : "Suggestion"} gewählt: Ändere den bestehenden ` +
+    lines.push(`Er hat Suggestion${effortMark(job)} gewählt: Ändere den bestehenden ` +
       "Text nicht, sondern schreib deinen Ersetzungsvorschlag als \\nbSuggestion{…} direkt unter den Absatz der markierten " +
       "Stelle (siehe Systemhinweis). In der Antwort ein Satz, wo der Vorschlag steht.");
   }
   // Annotate: nur lesen, Anmerkungen mit Quellzeilen; der Helfer schreibt sie danach als Tinte in den Rand (answer)
   const annotate = job.mode === "annotate";
-  if (annotate) lines.push("", LATEX_ANNOTATE(job.effort === "thorough"));
-  lines.push("", job.effort === "thorough" ? "Arbeite gründlich." : "Arbeite zügig.");
+  if (annotate) lines.push("", LATEX_ANNOTATE(`Annotate${effortMark(job)}`));
+  lines.push("", ({
+    thorough: "Arbeite gründlich.",
+    fast: "Arbeite eilig (er hat die schnellste Stufe gewählt): lies nur die Stelle und was du dafür unbedingt " +
+      "brauchst, ohne Recherche, und antworte in einem Satz.",
+  })[effortOf(job)] || "Arbeite zügig.");
   const tools = [...(annotate ? ["Read", "Glob", "Grep"] : ["Read", "Edit", "Write", "Glob", "Grep"]),
     ...(config.web !== false ? ["WebSearch"] : [])].join(",");
   // PDFs (pdf-werkzeug.mjs): geladene PDFs und Auszüge im PDF-Ordner des Projekts (unter dem Helfer, nicht im
@@ -1538,7 +1560,8 @@ async function folderDocs(job, dir, topic, claimed) {
     typeof d.folder === "string" && d.folder.trim().toLocaleLowerCase("de") === folder)
     .sort((a, b) => (Number(b.modified) || 0) - (Number(a.modified) || 0)).slice(0, 15);
   if (!docs.length) return out;
-  const seconds = job.effort === "thorough" ? 60 : 25;
+  // Eilig (−): nur, was schnell da ist (meist schon gezeichnet)
+  const seconds = ({ thorough: 60, fast: 8 })[effortOf(job)] || 25;
   const deadline = claimed + seconds * 1000;
   const me = cur();
   let n = 0;
@@ -2112,7 +2135,7 @@ async function askClaude(job, dir, files, level) {
 /// Dort gilt fürs Nachlesen das Budget der Vorgabe
 function readCap(job, dir, files, doc, budget, fresh) {
   const more = offered(files);
-  const effort = job.effort === "thorough" ? "thorough" : "quick";
+  const effort = effortOf(job);
   const m = config.morePages[effort];
   const most = typeof m === "number" && m >= 0 ? Math.floor(m) : DEFAULTS.morePages[effort];
   const sizes = more.pages.map((n) => more.files[n]?.bytes || 0).sort((a, b) => a - b);

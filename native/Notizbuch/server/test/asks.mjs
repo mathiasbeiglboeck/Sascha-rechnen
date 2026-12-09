@@ -121,6 +121,16 @@ async function main() {
   ok(r.status === 200 && !r.data.asks.some((a) => a.id === metaFile), "delete open ask", r.data);
   r = await api("GET", `/api/asks/${metaFile}/question`);
   ok(r.status === 404, "deleted ask's image gone", r.status);
+  // Stufe − im Lasso-Menü (Ask−, Edit− …, seit 9.12.): bleibt "fast"; eine unbekannte Stufe wird "quick"
+  const fastAsk = uuid(), oddAsk = uuid();
+  r = await createAsk(doc, fastAsk, { anchor: anchor(1), pv: 0, effort: "fast" });
+  ok(r.status === 200 && r.data.asks.some((a) => a.id === fastAsk && a.effort === "fast"), "effort fast (Ask−) kept", r.data);
+  r = await createAsk(doc, oddAsk, { anchor: anchor(1), pv: 0, effort: "turbo" });
+  ok(r.status === 200 && r.data.asks.some((a) => a.id === oddAsk && a.effort === "quick"), "unknown effort becomes quick", r.data);
+  for (const id of [fastAsk, oddAsk]) {
+    r = await api("DELETE", `/api/doc/${doc}/asks/${id}`);
+    ok(r.status === 200 && !r.data.asks.some((a) => a.id === id), "fast/odd test ask deleted again", r.data);
+  }
 
   console.log("== helper: open, claim, images");
   r = await api("GET", "/api/asks/open");

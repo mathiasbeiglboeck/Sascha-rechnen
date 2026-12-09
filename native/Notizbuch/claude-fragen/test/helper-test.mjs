@@ -211,6 +211,20 @@ async function main() {
   ok(/seiten-1-3\.pdf: die Seiten 1 bis 3/.test(promptOf(c)) && calls().filter((x) => x.osascript).at(-1).osascript.from === "-7", "thorough window: up to 7 pages before, 2 after", promptOf(c));
   ok(fs.statSync(path.join(HOME, "chats", doc, "dokument.pdf")).mtimeMs === pdfMtime, "PDF cached");
 
+  console.log("== third question (fast, Ask−, 9.12.): same chat, little thinking with the faster model, small window, short answer");
+  a = await createAsk(doc, "fast", 2);
+  const ansFast = await waitFor(async () => { const x = await askOf(doc, a.id); return x.status === "answered" ? x : null; }, 15000);
+  ok(ansFast && ansFast.effort === "fast" && ansFast.answer.startsWith("Antwort (low)"), "answered, stays fast", ansFast);
+  c = calls().filter((x) => x.args).at(-1);
+  const argOf = (x, f) => (x.args.includes(f) ? x.args[x.args.indexOf(f) + 1] : undefined);
+  ok(argOf(c, "--resume") === sid && argOf(c, "--effort") === "low" && argOf(c, "--model") === "sonnet", "fast: same chat resumed, effort low, model sonnet", c.args);
+  ok(/eilig/.test(promptOf(c)) && /in ein bis drei Sätzen/.test(promptOf(c)) && !/Antworte knapp/.test(promptOf(c)) && !/Antworte gründlich/.test(promptOf(c)), "fast: the message asks for a short answer without detours", promptOf(c));
+  const osaFast = calls().filter((x) => x.osascript).at(-1)?.osascript;
+  ok(osaFast?.from === "1" && osaFast?.to === "3", "fast window: one page before the question, one after", osaFast);
+  ok(logText().includes(`${a.id} übernommen: „Analysis 2 – Blatt 3“, Seite 3, eilig (−)`), "log names the fast level", logText().split("\n").filter((l) => l.includes(a.id)));
+  const plainRuns = calls().filter((x) => x.args && ["medium", "max"].includes(argOf(x, "--effort")));
+  ok(plainRuns.length >= 2 && plainRuns.every((x) => !x.args.includes("--model")), "quick and thorough keep the model set on the Mac (no --model)", plainRuns.map((x) => x.args));
+
   console.log("== usage: tokens and cost per account and day, the weekly limit from unifiedWindows (as on the Pro, 6.12.)");
   {
     const nutzung = () => { try { return JSON.parse(fs.readFileSync(path.join(HOME, "nutzung.json"), "utf8")); } catch { return null; } };

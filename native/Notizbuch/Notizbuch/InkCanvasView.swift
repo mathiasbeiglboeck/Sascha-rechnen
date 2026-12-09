@@ -67,8 +67,11 @@ final class InkCanvasView: PKCanvasView {
     private var panelAnchor: (point: CGPoint, area: CGRect, touchArea: CGRect)?
     /// Zählt jedes Öffnen und Schließen: Eine Liste, die noch auf ihre Runde wartet, geht danach nicht mehr auf
     private var panelRequest = 0
-    /// Eine Berührung auf der Auswahl hat die Liste geschlossen: wann, und an welcher Auswahl (siehe presentSelectionPanel)
-    private var panelClosedByTouch: (time: Date, source: CGPoint)?
+    /// Eine Berührung auf der Auswahl hat die Liste geschlossen: wann, an welcher Auswahl (Quelle in PencilKits innerer
+    /// Fläche) und wo eine Berührung als auf ihr zählte (Koordinaten dieser Fläche), siehe presentSelectionPanel
+    private var panelClosedByTouch: (time: Date, source: CGPoint, area: CGRect)?
+    /// Das Menü, das gleich nach einem Lasso von selbst aufgehen soll (openSelectionMenu), bis PencilKit dazu gefragt ist
+    private var autoMenu: AutoMenuRequest?
     /// Bemerkt Berührungen im Fenster, solange die Liste offen ist
     private var panelWatcher: PanelTouchWatcher?
     /// Die Auswahl der zuletzt gezeigten Liste ohne Zoom: Mitte oben und ungefähre Fläche. Verschiebt man die Auswahl,
@@ -159,11 +162,15 @@ final class InkCanvasView: PKCanvasView {
         }
         // Tippen auf die Auswahl, während die Liste offen war: Die Berührung hat sie geschlossen, PencilKit fragt nach
         // dem Tippen nach seinem Menü (etwas später, wenn es auf ein zweites Tippen wartet). Es bleibt zu, wie
-        // PencilKits eigenes Menü beim Tippen auf die Auswahl
+        // PencilKits eigenes Menü beim Tippen auf die Auswahl. Dieselbe Auswahl: dieselbe Quelle, oder die Quelle liegt
+        // dort, wo eine Berührung als auf ihr zählte. Ging die Liste nach dem Lasso von selbst auf (openSelectionMenu),
+        // lag ihre Quelle mitten auf dem Lasso, PencilKits eigene liegt ein paar Punkte daneben
         if let closed = panelClosedByTouch {
             panelClosedByTouch = nil
+            let here = space.convert(source, to: self)
             if Date().timeIntervalSince(closed.time) < 1,
-               hypot(source.x - closed.source.x, source.y - closed.source.y) < 4 {
+               hypot(source.x - closed.source.x, source.y - closed.source.y) < 4
+                || (!closed.area.isNull && closed.area.insetBy(dx: -8, dy: -8).contains(here)) {
                 Self.debugLog("Menü mit allen Einträgen: eben erst zu, bleibt zu")
                 return handled()
             }
@@ -171,9 +178,11 @@ final class InkCanvasView: PKCanvasView {
         // Schon offen für dieselbe Auswahl
         if panel != nil, let shown = panelSource, hypot(source.x - shown.x, source.y - shown.y) < 1 { return handled() }
         let region = visibleRegion(in: host)
-        // Höchstens 520 breit: Mit üblicher Schrift ist das eine Reihe, mit großer Schrift oder am schmalen iPhone brechen
-        // die Abschnitte um (siehe SelectionMenuPanel)
-        let list = SelectionMenuPanel(sections: sections, maxWidth: min(520, max(region.width, 0)),
+        // Höchstens 520 breit, am iPad 720: Jede Art von Auftrag (Edit, Suggestion, Annotate, Ask) ist ein Abschnitt mit
+        // ihren Stufen −, ohne Zeichen und +. Mit üblicher Schrift sind das am iPad zwei Reihen (in Dokumenten ohne LaTeX
+        // eine), mit großer Schrift oder am schmalen iPhone brechen die Abschnitte öfter um (siehe SelectionMenuPanel)
+        let widest: CGFloat = host.traitCollection.userInterfaceIdiom == .pad ? 720 : 520
+        let list = SelectionMenuPanel(sections: sections, maxWidth: min(widest, max(region.width, 0)),
                                       scale: host.traitCollection.displayScale)
         guard list.bounds.width <= region.width, list.bounds.height <= region.height else {
             Self.debugLog("Menü mit allen Einträgen passt nicht (\(list.bounds.size) in \(region.size)), "
@@ -505,11 +514,13 @@ final class InkCanvasView: PKCanvasView {
     /// zu, siehe presentSelectionPanel. Neben der Auswahl (ein neues Lasso, Tippen ins Leere) darf gleich wieder ein Menü
     /// kommen. Ist nicht bekannt, wo die Auswahl liegt, zählt jede Berührung als auf ihr
     private func closeByTouch(at point: CGPoint) {
-        let onSelection = panelAnchor.map { anchor in
-            let area = anchor.touchArea
-            return area.width < 1 || area.height < 1 || area.insetBy(dx: -24, dy: -24).contains(point)
+        let area = panelAnchor?.touchArea
+        let onSelection = area.map { area in
+            area.width < 1 || area.height < 1 || area.insetBy(dx: -24, dy: -24).contains(point)
         } ?? true
-        panelClosedByTouch = onSelection ? panelSource.map { (time: Date(), source: $0) } : nil
+        // Ohne brauchbare Fläche zählt nur die Quelle (wie bis 9.12.)
+        let known = area.flatMap { $0.width < 1 || $0.height < 1 ? nil : $0 } ?? .null
+        panelClosedByTouch = onSelection ? panelSource.map { (time: Date(), source: $0, area: known) } : nil
         closePanel(animated: false, reason: onSelection ? "Berührung auf der Auswahl" : "Berührung neben der Liste")
     }
 
@@ -545,6 +556,55 @@ final class InkCanvasView: PKCanvasView {
         closePanel(animated: false, reason: reason)
     }
 
+    // MARK: Menü gleich nach dem Lasso
+
+    /// Öffnet das Menü einer Auswahl, ohne dass er auf sie tippt (Wunsch 9.12.: „dass sich nach dem Markieren mit Lasso
+    /// gleich das Menü öffnet“). Fragt PencilKit über die UIEditMenuInteraction seiner inneren Fläche nach seinem Menü,
+    /// wie beim Antippen der Auswahl: Ist es das Menü einer Auswahl, geht die Liste auf (presentSelectionPanel), passt
+    /// sie nicht, UIKits Bearbeiten-Menü. Hat PencilKit (noch) keine Auswahl, erscheint nichts, auch nicht „Einsetzen“
+    /// (siehe installMenuFilter). `point`: Mitte oben der Auswahl, Koordinaten dieser Fläche. `done` meldet genau einmal,
+    /// ob ein Menü aufging; false auch, wenn gerade keins aufgehen darf (Nur-Sehen, kein Lasso, nach einem ∞, schon offen)
+    func openSelectionMenu(at point: CGPoint, done: @escaping (Bool) -> Void) {
+        guard window != nil, editingAllowed, tool is PKLassoTool, panel == nil, Date() >= menuBlockedUntil,
+              let menu = pencilKitEditMenu(), let space = menu.view
+        else { return done(false) }
+        let request = AutoMenuRequest(source: convert(point, to: space), space: space, done: done)
+        autoMenu?.finish(false, "abgelöst")
+        autoMenu = request
+        Self.debugLog("Menü nach dem Lasso: frage PencilKit bei \(request.source)")
+        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: request.source))
+        // Fragt UIKit PencilKit gar nicht, ist die Anfrage nach einer halben Sekunde vorbei
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak request] in
+            guard let request else { return }
+            if self?.autoMenu === request { self?.autoMenu = nil }
+            request.finish(false, "PencilKit nicht gefragt")
+        }
+    }
+
+    /// Gehört das Menü, nach dem UIKit gerade fragt (Quelle `point` in `space`), zu openSelectionMenu? Dann die Anfrage
+    /// dazu. Sie bleibt bis zu ihrem Ende gültig, falls UIKit mehrmals fragt
+    fileprivate func autoMenuRequest(at point: CGPoint, in space: UIView?) -> AutoMenuRequest? {
+        guard let request = autoMenu, let space, request.space === space,
+              hypot(point.x - request.source.x, point.y - request.source.y) < 0.5 else { return nil }
+        return request
+    }
+
+    /// Die UIEditMenuInteraction, deren Delegate PencilKits innere Fläche (PKTiledView) ist: über sie zeigt PencilKit das
+    /// Menü einer Auswahl, und dort ist es umgeleitet (installMenuFilter). Gesucht an dieser Fläche, an der inneren und an
+    /// deren Ansichten
+    private func pencilKitEditMenu() -> UIEditMenuInteraction? {
+        guard let cls = NSClassFromString("PKTiledView") else { return nil }
+        let tiled = subviews.filter { $0.isKind(of: cls) }
+        let views: [UIView] = [self] + tiled + tiled.flatMap { $0.subviews }
+        let menus = views.flatMap { $0.interactions }
+            .compactMap { $0 as? UIEditMenuInteraction }
+        guard let menu = menus.first(where: { $0.delegate?.isKind(of: cls) == true }) else {
+            Self.debugLog("Menü nach dem Lasso: keine UIEditMenuInteraction von PencilKit (\(menus.count) andere)")
+            return nil
+        }
+        return menu
+    }
+
     /// Einmal beim ersten Erzeugen, vor dem ersten Menü
     private static let menuHook: Void = installMenuFilter()
 
@@ -573,16 +633,25 @@ final class InkCanvasView: PKCanvasView {
             let result = original(me, sel, interaction, configuration, suggested)
             let canvas = enclosingCanvas(of: me)
             let lasso = lassoIsActive(canvas)
+            let space = (interaction as? UIEditMenuInteraction)?.view ?? (me as? UIView)
+            let point = (configuration as? UIEditMenuConfiguration)?.sourcePoint ?? .zero
+            // Gleich nach einem Lasso von selbst angefordert (openSelectionMenu), nicht durch Antippen
+            let auto = (canvas as? InkCanvasView)?.autoMenuRequest(at: point, in: space)
             #if DEBUG
-            NSLog("InkCanvasView: Menü für %@ über %@, Lasso: %@", "\(type(of: me))",
-                  interaction.map { "\(type(of: $0))" } ?? "nil", lasso ? "ja" : "nein")
+            NSLog("InkCanvasView: Menü für %@ über %@, Lasso: %@%@", "\(type(of: me))",
+                  interaction.map { "\(type(of: $0))" } ?? "nil", lasso ? "ja" : "nein",
+                  auto != nil ? ", von selbst nach dem Lasso" : "")
             #endif
             // Außerhalb des Lasso-Modus gehört ein langer Finger zum Scrollen: kein Menü
-            guard lasso else { return UIMenu(children: []) }
+            guard lasso else {
+                auto?.finish(false, "kein Lasso")
+                return UIMenu(children: [])
+            }
             // Gleich nach einem ∞ auch nicht (PencilKit hat seines oben trotzdem gebaut, sein Zustand ist wie sonst). Das
             // leere Menü gleich schließen, sonst schlösse das nächste Tippen auf die Auswahl nur dieses (siehe
             // presentSelectionPanel)
             if let ink = canvas as? InkCanvasView, Date() < ink.menuBlockedUntil {
+                auto?.finish(false, "gesperrt nach ∞")
                 dismissSoon(interaction as? UIEditMenuInteraction)
                 return UIMenu(children: [])
             }
@@ -593,8 +662,6 @@ final class InkCanvasView: PKCanvasView {
             // Menü einer Auswahl (nicht nur „Einsetzen“ auf einer leeren Stelle): vorn „Claude fragen“. Das gilt auch,
             // wenn PencilKit kein eigenes Menü baut und UIKit seine Vorschläge zeigt
             var extra: [UIMenuElement] = []
-            let space = (interaction as? UIEditMenuInteraction)?.view ?? (me as? UIView)
-            let point = (configuration as? UIEditMenuConfiguration)?.sourcePoint ?? .zero
             // UIKit prüft seine Vorschläge an der Stelle des Menüs: ab der Ansicht dort (sie liegt in PencilKits Fläche)
             let checked = space?.hitTest(point, with: nil) ?? space
             if let ink = canvas as? InkCanvasView, let make = ink.selectionMenuItems, isSelectionMenu(kept, shownFrom: checked) {
@@ -609,11 +676,21 @@ final class InkCanvasView: PKCanvasView {
                 if !extra.isEmpty, let space,
                    ink.presentSelectionPanel(claude: extra, pencilKit: kept, space: space, source: point, menu: menu,
                                              target: targetRect(of: menu, for: configuration)) {
+                    auto?.finish(true, "Liste")
+                    return UIMenu(children: [])
+                }
+                // Von selbst nach dem Lasso, aber PencilKit hat (noch) keine Auswahl: gar kein Menü, auch nicht
+                // „Einsetzen“, und die Striche seit dem Lasso zählen weiter (kein editMenuWillShow)
+                if let auto, extra.isEmpty {
+                    auto.finish(false, "keine Auswahl")
+                    dismissSoon(menu)
                     return UIMenu(children: [])
                 }
                 // Sonst kommt ein Menü von UIKit oder keins: keine Liste einer anderen Auswahl daneben
                 ink.editMenuWillShow(selection: !extra.isEmpty)
             }
+            // Von selbst nach dem Lasso, die Liste passt nicht: UIKits Bearbeiten-Menü mit allen Einträgen
+            auto?.finish(true, "Bearbeiten-Menü")
             // Nichts geändert: PencilKits Menü wie es ist (oder nil: UIKit zeigt seine Vorschläge)
             if removed == nil, extra.isEmpty { return result }
             if result == nil { debugLog("PencilKit gab kein Menü zurück") }
@@ -783,6 +860,30 @@ final class InkCanvasView: PKCanvasView {
         #if DEBUG
         NSLog("InkCanvasView: %@", text)
         #endif
+    }
+}
+
+/// Ein Menü, das gleich nach einem Lasso von selbst aufgehen soll (InkCanvasView.openSelectionMenu): wohin UIKit dafür
+/// fragt (Quelle in `space`, der Ansicht von PencilKits UIEditMenuInteraction), und wem es meldet, ob es aufging
+private final class AutoMenuRequest {
+    let source: CGPoint
+    weak var space: UIView?
+    private var done: ((Bool) -> Void)?
+
+    init(source: CGPoint, space: UIView, done: @escaping (Bool) -> Void) {
+        self.source = source
+        self.space = space
+        self.done = done
+    }
+
+    /// Meldet einmal, ob ein Menü aufging (`why` fürs Protokoll); weitere Aufrufe tun nichts
+    func finish(_ opened: Bool, _ why: String) {
+        guard let done else { return }
+        self.done = nil
+        #if DEBUG
+        NSLog("InkCanvasView: Menü nach dem Lasso: %@ (%@)", opened ? "geht auf" : "keins", why)
+        #endif
+        done(opened)
     }
 }
 

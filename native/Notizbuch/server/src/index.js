@@ -44,7 +44,9 @@ const MAX_CONTEXT_PAGES = 12;
 const MAX_ANSWER_CHARS = 200000;
 // Markdown im Eingang (die App setzt es auf A4-Seiten): höchstens so groß
 const MAX_MARKDOWN_BYTES = 512 * 1024;
-const EFFORTS = ["quick", "thorough"];
+// Stufen im Lasso-Menü: quick (ohne Zeichen, Vorgabe), thorough (+, gründlich), fast (−, eilig; seit 9.12.). Was der Helfer
+// daraus macht, steht in helfer.mjs (DEFAULTS); unbekannte Stufen werden quick
+const EFFORTS = ["quick", "thorough", "fast"];
 // „Claude schreiben lassen“: Claude antwortet mit Notizen, die die App gedruckt auf die Seiten setzt (siehe cleanNotes)
 const MODES = ["write", "suggest", "approve", "discard", "annotate", "typeset"]; // annotate: Annotate, Annotate+ in LaTeX-Dokumenten (Notizen wie write, ohne die Quelle zu ändern; sonst schickt die App dafür write). LaTeX-Modus: suggest = Vorschlag (Suggestion, Suggestion+), approve = übernehmen (CLA), discard = verwerfen (CLX); approve und discard schicken nur Apps bis 245
 // typeset: Typeset (Lasso-Menü oder Knopf an einer Lücke): die Handschrift als LaTeX genau an dieser Stelle in die Quelle

@@ -2554,8 +2554,9 @@ extension CanvasController {
 
 // MARK: Claude fragen: Frage mit dem Lasso markieren, Antwort an ihrer Markierung lesen
 
-/// Ein Eintrag Claudes im Menü einer Auswahl: schnell oder gründlich (`effort`), die Art des Auftrags (`mode`, nil: Frage),
-/// der volle Titel (Bedienungshilfen), das Kürzel in der Liste und ein Symbol (UIKits Menü)
+/// Ein Eintrag Claudes im Menü einer Auswahl: eilig, schnell oder gründlich (`effort` "fast", "quick", "thorough"), die
+/// Art des Auftrags (`mode`, nil: Frage), der volle Titel (Bedienungshilfen), das Kürzel in der Liste und ein Symbol
+/// (UIKits Menü)
 fileprivate typealias AskMenuEntry = (effort: String, mode: String?, title: String, short: String, symbol: String)
 
 extension CanvasController: UIGestureRecognizerDelegate {
@@ -2572,49 +2573,58 @@ extension CanvasController: UIGestureRecognizerDelegate {
     ///   Server und Helfer kennen sie noch)
     /// - überall Annotate, Annotate+ (früher CS, „Claude schreiben lassen“: Die markierte Schrift ist ein Auftrag, Claude
     ///   schreibt ins Dokument; in LaTeX-Dokumenten als „annotate“, weil „write“ dort Edit ist) und Ask, Ask+ (fragen)
+    /// - zu jedem Eintrag mit „+“ einer mit „−“ davor (Wunsch 9.12.: „zusätzlich zu den + Versionen auch − Versionen, die
+    ///   schneller gehen“): Edit−, Suggestion−, Annotate−, Ask− (effort "fast"; was der Mac daraus macht, steht in
+    ///   helfer.mjs bei DEFAULTS.fast). Ein Server ohne "fast" nimmt sie wie die Einträge ohne Zeichen
+    /// Jede Gruppe ist ein eigener Abschnitt der Liste: Sie bricht nur zwischen den Gruppen um, die Stufen eines
+    /// Auftrags bleiben beisammen
     private func askMenuItems(_ context: SelectionMenuContext) -> [UIMenuElement] {
-        askEntries().map { entry in
-            UIAction(title: entry.title, image: UIImage(systemName: entry.symbol),
-                     identifier: InkCanvasView.shortTitleIdentifier(entry.short)) { [weak self] _ in
-                if entry.mode == "space" {
-                    self?.spaceBelowSelection(from: context)
-                } else {
-                    self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
+        askGroups().map { group in
+            UIMenu(title: "", options: .displayInline, children: group.map { entry in
+                UIAction(title: entry.title, image: UIImage(systemName: entry.symbol),
+                         identifier: InkCanvasView.shortTitleIdentifier(entry.short)) { [weak self] _ in
+                    if entry.mode == "space" {
+                        self?.spaceBelowSelection(from: context)
+                    } else {
+                        self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
+                    }
                 }
-            }
+            })
         }
     }
 
-    /// Die Einträge von askMenuItems, in ihrer Reihenfolge: Ask, Ask+ immer zuletzt, direkt vor der Schere. In
-    /// LaTeX-Dokumenten vorn Typeset (die markierte Handschrift an dieser Stelle in die .tex setzen) und + Space (Platz
-    /// unter der Auswahl schaffen; sonst zieht man dafür eine gerade Linie mit dem Lasso), Wunsch 6.12. Walters App
-    /// (Edition.isWalter): Typeset, + Space, Edit, Edit+, Annotate, Annotate+, Ask, Ask+ (keine Suggestions; Annotate seit
-    /// Mathias' Wahl am 6.12. abends überall, wie in seiner App)
-    private func askEntries() -> [AskMenuEntry] {
+    /// Die Einträge von askMenuItems, in Gruppen und in ihrer Reihenfolge: Ask−, Ask, Ask+ immer zuletzt, direkt vor
+    /// der Schere. In LaTeX-Dokumenten vorn Typeset (die markierte Handschrift an dieser Stelle in die .tex setzen) und
+    /// + Space (Platz unter der Auswahl schaffen; sonst zieht man dafür eine gerade Linie mit dem Lasso), Wunsch 6.12.
+    /// Walters App (Edition.isWalter): Typeset, + Space, Edit, Edit+, Annotate, Annotate+, Ask, Ask+ (keine Suggestions
+    /// und keine Stufe −; Annotate seit Mathias' Wahl am 6.12. abends überall, wie in seiner App)
+    private func askGroups() -> [[AskMenuEntry]] {
         let latex = isLaTeXDocument
-        let typeset: [AskMenuEntry] = latex ? [
-            ("quick", "typeset", "Typeset Handwriting into LaTeX", "Typeset", "text.badge.checkmark"),
-            ("quick", "space", "Make Space Below", "+ Space", "arrow.up.and.down.text.horizontal"),
-        ] : []
-        var edit: [AskMenuEntry] = latex ? [
-            ("quick", "write", "Edit LaTeX", "Edit", "doc.text"),
-            ("thorough", "write", "Edit LaTeX Thoroughly", "Edit+", "doc.text.magnifyingglass"),
-        ] : []
-        if latex && !Edition.isWalter {
-            edit += [
-                ("quick", "suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus"),
-                ("thorough", "suggest", "Write LaTeX Suggestion Thoroughly", "Suggestion+", "doc.richtext"),
-            ]
+        let walter = Edition.isWalter
+        /// Die Stufen eines Auftrags: − (eilig, nicht in Walters App), ohne Zeichen (schnell), + (gründlich). „−“ ist das
+        /// Minuszeichen U+2212, so breit wie „+“
+        func levels(_ mode: String?, _ title: String, _ short: String, _ symbol: String,
+                    _ thoroughSymbol: String) -> [AskMenuEntry] {
+            var list: [AskMenuEntry] = walter ? [] : [("fast", mode, "\(title) Quickly", "\(short)\u{2212}", "hare")]
+            list.append(("quick", mode, title, short, symbol))
+            list.append(("thorough", mode, "\(title) Thoroughly", "\(short)+", thoroughSymbol))
+            return list
         }
-        let annotate: [AskMenuEntry] = [
-            ("quick", latex ? "annotate" : "write", "Let Claude Annotate", "Annotate", "pencil.line"),
-            ("thorough", latex ? "annotate" : "write", "Let Claude Annotate Thoroughly", "Annotate+", "square.and.pencil"),
-        ]
-        let ask: [AskMenuEntry] = [
-            ("quick", nil, "Ask Claude", "Ask", "questionmark.bubble"),
-            ("thorough", nil, "Ask Claude Thoroughly", "Ask+", "text.bubble"),
-        ]
-        return typeset + edit + annotate + ask
+        var groups: [[AskMenuEntry]] = []
+        if latex {
+            groups.append([
+                ("quick", "typeset", "Typeset Handwriting into LaTeX", "Typeset", "text.badge.checkmark"),
+                ("quick", "space", "Make Space Below", "+ Space", "arrow.up.and.down.text.horizontal"),
+            ])
+            groups.append(levels("write", "Edit LaTeX", "Edit", "doc.text", "doc.text.magnifyingglass"))
+            if !walter {
+                groups.append(levels("suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus", "doc.richtext"))
+            }
+        }
+        groups.append(levels(latex ? "annotate" : "write", "Let Claude Annotate", "Annotate", "pencil.line",
+                             "square.and.pencil"))
+        groups.append(levels(nil, "Ask Claude", "Ask", "questionmark.bubble", "text.bubble"))
+        return groups
     }
 
     /// Rechteck des zuletzt gezogenen Lassos auf der Leinwand (nil: keins): Das Menü der Auswahl geht daneben auf. Dazu,
@@ -2745,6 +2755,62 @@ extension CanvasController: UIGestureRecognizerDelegate {
         // Die Liste einer früheren Auswahl taugt nicht mehr als Schätzung, wo die Auswahl liegt (außer der Weg begann auf
         // ihr und hat sie nur verschoben)
         canvas.forgetSelection(unlessStartingAt: pagesView.convert(points[0], to: canvas))
+        // Gleich das Menü der neuen Auswahl, ohne Antippen (Wunsch 9.12.)
+        openMenuAfterLasso(path: lassoPaths, start: start)
+    }
+
+    /// Wunsch 9.12. („dass sich nach dem Markieren mit Lasso gleich das Menü öffnet, das mich auswählen lässt, was ich
+    /// damit tun will“): Nach einem Lasso um Striche geht das Menü der Auswahl von selbst auf, wie nach dem Antippen der
+    /// Auswahl (InkCanvasView.openSelectionMenu). Erst wenn PencilKit fertig ist und die Auswahl steht: kurz nach dem
+    /// Ende des Wegs, sonst noch einmal etwas später, bis gut eine Sekunde danach. Nicht, wenn inzwischen ein neuer Weg
+    /// begann oder endete, das Werkzeug wechselte, ein Fenster darüber liegt (etwa eine Antwort), schon eine Liste offen
+    /// ist, nach einem ∞, im Nur-Sehen-Modus, wenn das Lasso keine Striche umschließt, oder wenn der Weg eine Auswahl
+    /// verschoben hat (er begann auf ihr; ein Zug mit etwas Bogen hat auch eine Fläche): Dann liegt Tinte anders als beim
+    /// Aufsetzen (`start`, siehe strokesMoved) oder unter dem Lasso anders als bei seinem Ende (inkPrint). `path`: der
+    /// Weg (lassoPaths), `attempt`: der wievielte Versuch
+    private func openMenuAfterLasso(path: Int, start: (drawing: PKDrawing, k: CGFloat)?, attempt: Int = 0) {
+        let delays: [TimeInterval] = [0.12, 0.15, 0.25, 0.4, 0.4]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
+            guard let self, !self.left, !self.detached, !self.viewOnly, self.k > 0, path == self.lassoPaths,
+                  let lasso = self.lassoPath, self.canvas.tool is PKLassoTool, self.presentedViewController == nil,
+                  !self.canvas.isShowingSelectionPanel, Date() >= self.canvas.menuBlockedUntil
+            else { return }
+            func again(_ why: String) {
+                guard attempt + 1 < delays.count else {
+                    #if DEBUG
+                    NSLog("Asks-Debug: Menü nach dem Lasso: aufgegeben (%@)", why)
+                    #endif
+                    return
+                }
+                self.openMenuAfterLasso(path: path, start: start, attempt: attempt + 1)
+            }
+            // Ein neuer Weg (oder Antippen) läuft, oder PencilKit meldet sein Werkzeug noch: etwas später
+            if self.lassoTracker.isTracking || self.usingTool { return again("Werkzeug noch beschäftigt") }
+            if self.inkPrint(near: lasso.bounds) != lasso.inkPrint
+                || start.map({ Self.strokesMoved(before: $0.drawing, kBefore: $0.k, now: self.canvas.drawing, k: self.k) })
+                    == true {
+                #if DEBUG
+                NSLog("Asks-Debug: Menü nach dem Lasso: keins, der Weg hat Striche verschoben")
+                #endif
+                return
+            }
+            guard !self.strokesInLasso(lasso, self.canvas.drawing.strokes).isEmpty else {
+                #if DEBUG
+                NSLog("Asks-Debug: Menü nach dem Lasso: keins, keine Striche im Lasso")
+                #endif
+                return
+            }
+            // Mitte oben des Lassos: Dort zeigt PencilKit das Menü der Auswahl auch nach dem Antippen
+            let top = self.pagesView.convert(CGPoint(x: lasso.bounds.midX, y: lasso.bounds.minY), to: self.canvas)
+            #if DEBUG
+            NSLog("Asks-Debug: Menü nach dem Lasso: Versuch %ld, %.2f s nach dem Weg", attempt + 1,
+                  Date().timeIntervalSince(self.lastLassoEnd))
+            #endif
+            self.canvas.openSelectionMenu(at: top) { [weak self] opened in
+                guard let self, !opened, path == self.lassoPaths else { return }
+                again("PencilKit ohne Auswahl")
+            }
+        }
     }
 
     /// Kennzahl der Tinte, die `box` (Seitenpunkte) berührt, in Seitenpunkten gerechnet (übersteht Drehen). Mit der
@@ -2792,6 +2858,19 @@ extension CanvasController: UIGestureRecognizerDelegate {
         sendAsk(lasso, effort: effort, mode: mode)
     }
 
+    /// Die Striche aus `strokes` (Leinwandpunkte), die zu `lasso` (Seitenpunkte) gehören: die mindestens zur Hälfte darin
+    /// liegen, sonst die, deren Mitte darin liegt
+    private func strokesInLasso(_ lasso: LassoPath, _ strokes: [PKStroke]) -> [PKStroke] {
+        guard k > 0 else { return [] }
+        let toCanvas = CGAffineTransform(scaleX: k, y: k)
+        let polygon = lasso.points.map { $0.applying(toCanvas) }
+        let area = lasso.bounds.applying(toCanvas)
+        let near = strokes.filter { $0.renderBounds.intersects(area) }
+        let picked = near.filter { LassoGeometry.mostlyInside($0, polygon) }
+        if !picked.isEmpty { return picked }
+        return near.filter { LassoGeometry.contains(polygon, CGPoint(x: $0.renderBounds.midX, y: $0.renderBounds.midY)) }
+    }
+
     /// Die Frage (der Auftrag) zu den Strichen in `lasso` (Seitenpunkte), nach askClaude oder vom Knopf „Typeset“ an einer
     /// Lücke (`gap`: deren Kennung; dann ist das Lasso die Lücke selbst)
     private func sendAsk(_ lasso: LassoPath, effort: String, mode: String?, gap: String? = nil) {
@@ -2800,16 +2879,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
             onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
             return
         }
-        // Striche, die mindestens zur Hälfte im Lasso liegen (sonst die, deren Mitte darin liegt)
         let toCanvas = CGAffineTransform(scaleX: k, y: k)
-        let polygon = lasso.points.map { $0.applying(toCanvas) }
-        let area = lasso.bounds.applying(toCanvas)
         let strokes = canvas.drawing.strokes
-        let near = strokes.filter { $0.renderBounds.intersects(area) }
-        var picked = near.filter { LassoGeometry.mostlyInside($0, polygon) }
-        if picked.isEmpty {
-            picked = near.filter { LassoGeometry.contains(polygon, CGPoint(x: $0.renderBounds.midX, y: $0.renderBounds.midY)) }
-        }
+        let picked = strokesInLasso(lasso, strokes)
         guard !picked.isEmpty else {
             onFlashTimed("There is no writing in the lasso", 2)
             return
@@ -2874,7 +2946,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
                     : mode == "typeset" ? "Typeset request"
                     : mode == "write" && isLaTeXDocument ? "Edit request"
                     : mode == "write" || mode == "annotate" ? "Annotation request" : "Question"
-                flash(effort == "thorough" ? "\(what) sent to Claude (thorough)" : "\(what) sent to Claude", 2)
+                let level = effort == "thorough" ? " (thorough)" : effort == "fast" ? " (fast)" : ""
+                flash("\(what) sent to Claude\(level)", 2)
             } catch {
                 flash("Could not prepare the question: \(error.localizedDescription)", 3)
                 return
@@ -3751,7 +3824,8 @@ extension CanvasController {
         case "/menu":
             // Die Claude-Einträge im Menü einer Auswahl (Edit, Suggestion nur in LaTeX-Dokumenten)
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "
-                       + askEntries().map { $0.short }.joined(separator: ", "))
+                       + askGroups().map { group in group.map { entry in entry.short }.joined(separator: " ") }
+                           .joined(separator: " | "))
         case "/pen":
             // Wie dick die fünf Stufen hier eingestellt werden: PencilKit begrenzt die Breite je Tinte
             let pen = PKInkingTool.InkType.pen.validWidthRange

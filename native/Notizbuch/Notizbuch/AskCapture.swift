@@ -151,16 +151,16 @@ extension PageExport {
 
 extension PageExport {
     /// Bereich der Seiten um eine Frage auf Seite `page`, die Claude mitbekommt (wie der Helfer beim PDF): „gründlich“
-    /// bis zu sieben davor und zwei danach, sonst drei davor und eine danach
+    /// bis zu sieben davor und zwei danach, „eilig“ (−) eine davor, sonst drei davor und eine danach
     static func contextSpan(around page: Int, count: Int, effort: String) -> ClosedRange<Int> {
-        let (before, after) = effort == "thorough" ? (7, 2) : (3, 1)
+        let (before, after) = effort == "thorough" ? (7, 2) : effort == "fast" ? (1, 0) : (3, 1)
         let last = max(count - 1, 0), q = min(max(page, 0), last)
         return max(q - before, 0)...min(q + after, last)
     }
 
     /// Schreibt die Seiten um die Frage auf Seite `q` neben ihre Bilder in `folder`, erst pages.pdf, dann pages.json
     /// (AskContext), im Hintergrund. Legt den Ordner nicht an: Ist die Frage inzwischen gelöscht oder schon oben,
-    /// bleibt nichts liegen. Scheitert es, geht die Frage ohne die Seiten. „Schnell“ höchstens 1,5 MB, „gründlich“ 3:
+    /// bleibt nichts liegen. Scheitert es, geht die Frage ohne die Seiten. „Eilig“ höchstens 1 MB, „schnell“ 1,5, „gründlich“ 3:
     /// Die Frage soll auch bei schwachem Netz rasch oben sein, und während der Server sie schreibt, warten Antworten
     /// an die anderen Geräte, die gerade dann hinausgehen
     static func writeContext(_ export: PageExport, span: ClosedRange<Int>, question q: Int, pv: Int, effort: String,
@@ -168,7 +168,7 @@ extension PageExport {
         do {
             try await run { () throws -> Void in
                 let started = Date()
-                let maxBytes = effort == "thorough" ? 3_000_000 : 1_500_000
+                let maxBytes = effort == "thorough" ? 3_000_000 : effort == "fast" ? 1_000_000 : 1_500_000
                 guard let made = export.indexed().contextPDF(span: span, question: q, maxBytes: maxBytes) else {
                     #if DEBUG
                     NSLog("Asks-Debug: Nachbarseiten %@: PDF zu groß, ohne sie", folder.lastPathComponent)

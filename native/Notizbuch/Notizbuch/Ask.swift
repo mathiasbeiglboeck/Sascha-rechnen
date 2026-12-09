@@ -49,7 +49,7 @@ struct Ask: Codable, Identifiable, Equatable {
     var anchor: AskAnchor
     /// Seitenstand des Dokuments (pagesVersion), auf den sich `anchor` bezieht
     var pv: Int
-    /// "quick" oder "thorough"
+    /// "quick" (ohne Zeichen), "thorough" (+) oder "fast" (−, seit 9.12.; ein Server ohne "fast" macht daraus "quick")
     var effort: String
     /// Sekunden seit 1970
     var created: Double
@@ -95,6 +95,8 @@ struct Ask: Codable, Identifiable, Equatable {
     var isFailed: Bool { status == "failed" }
     var isWaiting: Bool { !isAnswered && !isFailed }
     var isThorough: Bool { effort == "thorough" }
+    /// Eilig (Ask−, Edit−, Suggestion−, Annotate−)
+    var isFast: Bool { effort == "fast" }
     var isWrite: Bool { mode == "write" || mode == "annotate" }
     /// Die Notizen, die auf den Seiten stehen (nicht mit ihrer Seite gelöscht)
     var shownNotes: [(index: Int, note: AskNote)] {
