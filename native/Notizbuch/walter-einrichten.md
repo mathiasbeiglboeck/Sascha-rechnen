@@ -91,6 +91,7 @@ Drücken › „Make iCloud Project“ zum Projekt).
 Gebaut mit `BN_EDITION=walter BN_URL_SCHEME=notizbuch-walter` (Edition.swift): Lasso-Menü Typeset, + Space, Edit,
 Edit+, Annotate, Annotate+, Ask, Ask+ und Cut, Copy, Delete (keine Suggestions, kein Duplicate; Annotate seit Mathias'
 Wahl am 6.12. abends überall, wie bei ihm); Live-Teilen per Link ja (seit 6.12. abends); kein „Send to
-Claude/ChatGPT“, kein Zeigestift, keine Lernwörter; jeder neue Ordner ist ein Projekt am Mac in seinem iCloud-Ordner. Er sieht nur seine
+Claude/ChatGPT“, kein Zeigestift, keine Lernwörter; die Leiste bleibt immer eingeblendet (seit 9.12.: Drücken am Pencil Pro
+und Antippen des Datums blenden nichts aus, kein Einklappen); jeder neue Ordner ist ein Projekt am Mac in seinem iCloud-Ordner. Er sieht nur seine
 eigenen Ordner und die, die Mathias mit ihm teilt; der Nutzungszähler zeigt ihm nur seine eigene Woche, Mathias
 beide.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Notizbuch – Anleitung für Walter</title>
-<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 6.12.2026, rev 13).
+<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 9.12.2026, rev 17).
      PDF: node native/Notizbuch/walter-anleitung/pdf.mjs -->
 <style>
   @page { size: A4; margin: 18mm 18mm 20mm 18mm; }
@@ -32,7 +32,7 @@
 <body>
 
 <h1>Notizbuch – Anleitung für Walter</h1>
-<p class="byline">6. Dezember 2026 · Mathias Beiglböck</p>
+<p class="byline">9. Dezember 2026 · Mathias Beiglböck</p>
 
 <h2>Was das Notizbuch für dich tut</h2>
 <p>Du schreibst mit dem Apple Pencil direkt in dein Paper, und Claude setzt deine Handschrift als LaTeX-Text an genau diese Stelle. Jedes Dokument ist eine LaTeX-Datei, die das Notizbuch als A4-Seiten untereinander zeigt. Die Arbeit im Hintergrund macht ein Mac von Mathias: Er setzt die Dateien, und dort arbeitet auch Claude.</p>
@@ -160,9 +160,24 @@
     <tr><td>The space can't get smaller than the writing in it</td><td>Kleiner geht es nur, wenn du vorher etwas radierst.</td></tr>
     <tr><td>LaTeX error: the space appears once the document typesets again.</td><td>Die .tex-Datei hat einen Fehler. <span class="ui">Edit</span> kann ihn beheben, sonst Mathias fragen.</td></tr>
     <tr><td>Der Einrichtungslink lässt sich nicht antippen</td><td>Den Link kopieren, im Notizbuch links oben auf das Zahnrad tippen, unter <span class="ui">Setup Link</span> auf <span class="ui">Paste</span> und dann auf <span class="ui">Apply</span>. Oder den Link in Safari in die Adresszeile einfügen und bei der Rückfrage auf <span class="ui">Öffnen</span> tippen.</td></tr>
+    <tr><td>Typeset only works in LaTeX documents that are typeset on the Mac.</td><td>Dieses Dokument kommt nicht (mehr) aus einer .tex-Datei: etwa ein PDF wie diese Anleitung, oder seine .tex wurde in einen anderen Ordner verschoben. Dann das Dokument im neuen Ordner nehmen und dieses löschen. Neue .tex-Dateien am besten gleich in den richtigen Ordner legen.</td></tr>
     <tr><td>Etwas anderes</td><td>Mathias schreiben, am besten mit einem Bildschirmfoto.</td></tr>
   </tbody>
 </table>
+</div>
+
+<div class="keep">
+<h2>Wenn iCloud nicht synchronisiert</h2>
+<p>Deine Dateien am Mac kommen über iCloud zu Mathias' Mac, der sie setzt, und das PDF kommt auf demselben Weg zurück. Das dauert meist ein, zwei Minuten. Das Notizbuch am iPad hängt nicht an iCloud.</p>
+<p>Dauert es länger, probier der Reihe nach:</p>
+<ol>
+  <li><strong>Im Finder nachsehen:</strong> In der Seitenleiste <span class="ui">iCloud Drive</span> öffnen. Eine Wolke neben einer Datei heißt, dass sie noch nicht auf dem Mac ist, ein kleiner Kreis, dass sie gerade lädt. Rechtsklick › <span class="ui">Download Now</span> (deutsch: Jetzt laden) holt sie sofort. In der Dateien-App am iPad genügt Antippen.</li>
+  <li><strong>Den Ordner prüfen:</strong> Deine Dateien gehören in einen Ordner in <strong>Walter</strong>, dem Ordner, den Mathias mit dir teilt, etwa Walter › lectures. Fehlt der Ordner Walter ganz, hast du die Einladung vielleicht noch nicht angenommen: den Link aus Mathias' Mail noch einmal öffnen.</li>
+  <li><strong>iCloud Drive einschalten:</strong> <span class="ui">System Settings</span> › dein Name › <span class="ui">iCloud</span> › <span class="ui">Drive</span>: <span class="ui">Sync this Mac</span> muss an sein (deutsch: Systemeinstellungen, Diesen Mac synchronisieren). Damit deine Dateien immer auf dem Mac bleiben, in den iCloud-Einstellungen <span class="ui">Optimize Mac Storage</span> ausschalten (deutsch: Mac-Speicher optimieren).</li>
+  <li><strong>Anstoßen:</strong> Abmelden ist meist nicht nötig. Oft hilft schon, das WLAN aus- und wieder einzuschalten oder den Mac neu zu starten.</li>
+  <li><strong>Speicher prüfen:</strong> Ist der iCloud-Speicher voll, bei dir oder bei Mathias, dem der Ordner gehört, synchronisiert nichts mehr. Wie voll deiner ist, steht in den iCloud-Einstellungen.</li>
+</ol>
+<p>Hängt es dann immer noch, schick Mathias ein Bildschirmfoto vom Finder.</p>
 </div>
 
 </body>
