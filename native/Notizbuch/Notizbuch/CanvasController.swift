@@ -3515,6 +3515,37 @@ extension CanvasController {
         }
     }
 
+    /// debug/lassoall: Lasso um alle Striche ohne Finger. PencilKit wählt sie selbst aus, wenn die Leinwand (oder ihre
+    /// PKTiledView) selectAll: kann; der Weg ist ein Rechteck 20 pt um alle Striche. Dann wie lassoEnded nach einem Weg
+    /// mit Fläche: Menü von selbst (openMenuAfterLasso)
+    private func debugLassoAll() {
+        let log: (String) -> Void = { NSLog("Asks-Debug: lassoall: %@", $0) }
+        guard k > 0, !viewOnly, canvas.tool is PKLassoTool else { return log("erst debug/tool?mode=lasso&edit") }
+        let strokes = canvas.drawing.strokes
+        guard !strokes.isEmpty else { return log("keine Striche (erst debug/fingerlasso?ink)") }
+        let selectAll = #selector(UIResponderStandardEditActions.selectAll(_:))
+        var views: [UIView] = [canvas]
+        if let cls = NSClassFromString("PKTiledView") { views += canvas.subviews.filter { $0.isKind(of: cls) } }
+        var who = "keiner kann selectAll:"
+        for view in views where view.responds(to: selectAll) && view.canPerformAction(selectAll, withSender: nil) {
+            _ = view.perform(selectAll, with: nil)
+            who = "selectAll: von \(type(of: view))"
+            break
+        }
+        let box = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+            .applying(CGAffineTransform(scaleX: 1 / k, y: 1 / k)).insetBy(dx: -20, dy: -20)
+        let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+                       CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)]
+        lastLassoEnd = Date()
+        lassoPaths += 1
+        canvas.menuBlockedUntil = .distantPast
+        lassoPath = LassoPath(points: corners, bounds: box, inkPrint: inkPrint(near: box))
+        lassoDrawing = (canvas.drawing, k)
+        movedLasso = nil
+        log("\(who), \(strokes.count) Striche, Weg um x \(Int(box.minX))…\(Int(box.maxX)), y \(Int(box.minY))…\(Int(box.maxY)) (Seitenpunkte)")
+        openMenuAfterLasso(path: lassoPaths, start: nil)
+    }
+
     /// Befehle über Links, etwa `xcrun simctl openurl booted "notizbuch://debug/ask?page=1"`:
     /// - `debug/ask?page=N&effort=quick|thorough[&mode=write]`: Frage zu Seite N wie mit dem Lasso (steht dort nichts, erst
     ///   Probeschrift); mit mode=write wie „Claude schreiben lassen“
@@ -3538,6 +3569,9 @@ extension CanvasController {
     /// - `debug/fingerlasso[?ink]`: Lasso auch mit dem Finger, um das Menü einer Auswahl im Simulator zu prüfen
     ///   (Protokoll „Asks-Debug: fingerlasso …“ mit der Zahl der Striche, das Menü selbst „InkCanvasView: Menü mit allen
     ///   Einträgen …“)
+    /// - `debug/lassoall`: wie ein Lasso um alle Striche, für ein Werkzeug, das nur gerade Linien zieht: PencilKit wählt
+    ///   alles aus (selectAll:, wenn es das kann), dann dasselbe wie nach einem echten Lasso (Menü geht von selbst auf).
+    ///   Protokoll „Asks-Debug: lassoall: …“, danach „Asks-Debug: Menü nach dem Lasso: …“
     /// - `debug/menu`: die Claude-Einträge des Auswahl-Menüs mit an/aus („Asks-Debug: menu: …“)
     /// - `debug/gaps`: Stand der Lücken („Lücken-Debug: …“: Server, eigene Aufträge, was zu sehen ist, Knöpfe)
     /// - `debug/gapline?y0=&y1=[&x=]`: wie eine gerade Linie des Lassos von y0 nach y1 (Seitenpunkte, alle Seiten
@@ -3821,6 +3855,8 @@ extension CanvasController {
             canvas.drawing.strokes.append(contentsOf: strokes)
             return NSLog("Lücken-Debug: gapink: %ld Striche in %@ (y %.0f, h %.0f)", strokes.count, hit.gap.id,
                          Double(r.minY), Double(r.height))
+        case "/lassoall":
+            return debugLassoAll()
         case "/menu":
             // Die Claude-Einträge im Menü einer Auswahl (Edit, Suggestion nur in LaTeX-Dokumenten)
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "
