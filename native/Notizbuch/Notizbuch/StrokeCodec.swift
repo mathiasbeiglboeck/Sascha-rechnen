@@ -13,6 +13,7 @@ import UIKit
 /// dx, dy: Verschiebung, die der Browser per Lasso angebracht hat (pk selbst kann er nicht ändern).
 /// alias: Die ID stammt aus einem Alias (siehe `StrokeCodec.apply`), nicht aus PencilKits Werten; Empfänger prüfen
 /// sie wie bei einem Strich aus dem Browser. Ältere Apps übergehen das Feld.
+/// by: "claude" für Claudes Tinte (siehe `ClaudeInk`); die ID hängt nicht daran. Ältere Apps übergehen das Feld.
 struct WireStroke: Codable {
     var ink: String
     var c: [Double]
@@ -21,6 +22,24 @@ struct WireStroke: Codable {
     var dx: Double?
     var dy: Double?
     var alias: Bool?
+    var by: String?
+}
+
+/// Claudes Tinte (Wunsch 9.12.: „dass ich dir am Ende sagen kann, bitte lösch deine Kommentare wieder raus“): Was der
+/// Helfer als Claudes Notizen ins Dokument schreibt (Annotate), trägt im JSON "by":"claude". Hier merkt sich der Strich
+/// das in seinem Entstehungsdatum: Es liegt vor 1970, was kein geschriebener Strich je hat (die App, PencilKit und
+/// Striche aus dem Browser nehmen die Zeit des Schreibens bzw. Ankommens). PencilKit speichert das Datum mit, in der
+/// Datei wie im Original pk, und lässt es beim Verschieben mit dem Lasso stehen. Lädt die App so einen Strich hoch
+/// (verschoben, nach einer Seitenänderung), steht "by":"claude" wieder dabei. Ältere Apps verlieren das Kennzeichen,
+/// wenn sie einen Strich aus Punkten bauen (sie nehmen die Zeit des Ankommens)
+enum ClaudeInk {
+    /// Entstehungsdatum von Claudes Tinte: 1.1.1970 0:00 UTC minus eine Stunde
+    static let date = Date(timeIntervalSince1970: -3600)
+    /// Bis hierher gilt ein Strich als Claudes Tinte (auch wenn PencilKit das Datum gröber speichern sollte)
+    private static let limit = Date(timeIntervalSince1970: 0)
+    static let author = "claude"
+
+    static func isClaude(_ stroke: PKStroke) -> Bool { stroke.path.creationDate < limit }
 }
 
 /// Entfernte Änderungen an einem Dokument: neue Striche (in Server-Reihenfolge) und gelöschte IDs
@@ -209,7 +228,8 @@ enum StrokeCodec {
             .getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let color = [red, green, blue, alpha].map { r(Double($0), 1000) }
         let pk = withPK ? PKDrawing(strokes: [stroke]).dataRepresentation().base64EncodedString() : nil
-        return WireStroke(ink: stroke.ink.inkType.rawValue, c: color, p: points, pk: pk)
+        return WireStroke(ink: stroke.ink.inkType.rawValue, c: color, p: points, pk: pk,
+                          by: ClaudeInk.isClaude(stroke) ? ClaudeInk.author : nil)
     }
 
     /// JSON eines Strichs für den Server (mit PencilKit-Original); nur für Striche, die hochgeladen werden.
@@ -258,6 +278,11 @@ enum StrokeCodec {
                                                      c: CGFloat(Float(t.c)), d: CGFloat(Float(t.d)),
                                                      tx: CGFloat(Float(t.tx)), ty: CGFloat(Float(t.ty)))
             }
+            // Claudes Tinte, deren Original das Kennzeichen nicht trägt (etwa von einem Gerät, dessen PencilKit das
+            // Datum anders speichert): das Datum hier setzen. Die ID hängt nicht daran
+            if w.by == ClaudeInk.author, !ClaudeInk.isClaude(stroke) {
+                stroke.path = PKStrokePath(controlPoints: Array(stroke.path), creationDate: ClaudeInk.date)
+            }
             return (stroke, moved || w.alias == true)
         }
         let points = w.p.compactMap { a -> PKStrokePoint? in
@@ -284,8 +309,10 @@ enum StrokeCodec {
         let c = w.c.count >= 4 ? w.c : [0, 0, 0, 1]
         let color = UIColor(red: c[0], green: c[1], blue: c[2], alpha: c[3])
         let type = inkTypes.first { $0.rawValue == w.ink } ?? .pen
+        // Claudes Tinte merkt sich das im Entstehungsdatum (siehe ClaudeInk)
+        let created = w.by == ClaudeInk.author ? ClaudeInk.date : Date()
         let stroke = PKStroke(ink: PKInk(type, color: color),
-                              path: PKStrokePath(controlPoints: points, creationDate: Date()),
+                              path: PKStrokePath(controlPoints: points, creationDate: created),
                               transform: .identity, mask: nil)
         return (stroke, true)
     }

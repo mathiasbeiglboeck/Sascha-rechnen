@@ -209,6 +209,39 @@ async function main() {
     Math.abs(w2.p[0][0] - w.p[0][0]) < 0.01 && Math.abs(w2.p[0][1] - w.p[0][1] - dy) < 1.5));
   const moved = await waitFor(async () => movedAll(await allStrokes(doc)), 60000);
   ok(dy > 10 && moved, "Anmerkung zu Satz 20 rückt um die neue Zeilenlage mit", { dy });
+
+  console.log("== „lösch deine Kommentare“ (Wunsch 9.12.): Claudes Anmerkungen weg, seine Schrift bleibt");
+  {
+    const cur = await allStrokes(doc);
+    const claudes = [...cur.values()].filter((w) => w.by === "claude"), others = cur.size - claudes.length;
+    ok(claudes.length === added.length && others === his.length, "nach dem Neusetzen tragen Claudes Striche das Kennzeichen noch", { claudes: claudes.length, added: added.length, others });
+    fs.writeFileSync(path.join(FAKE, "mode.json"), JSON.stringify({ mode: "text",
+      text: "Ich entferne meine Anmerkungen.\n\n```entfernen\n{\"alle\": true}\n```" }));
+    const meta2 = (await api("GET", "/api/library")).data.docs.find((d) => d.id === doc);
+    const id2 = crypto.randomUUID().toUpperCase();
+    const f2 = new FormData();
+    f2.append("meta", JSON.stringify({ anchor: { page: 0, x: 120, y: 200, w: 300, h: 40 }, pv: Number(meta2?.pagesVersion) || 0,
+      effort: "quick", created: Date.now() / 1000, from: "iPad", mode: "write" }));
+    const png2 = new Uint8Array(1000); png2.set([0x89, 0x50, 0x4e, 0x47]);
+    const jpg2 = new Uint8Array(3000); jpg2.set([0xff, 0xd8, 0xff, 0xe0]);
+    f2.append("question", new Blob([png2], { type: "image/png" }), "question.png");
+    f2.append("page", new Blob([jpg2], { type: "image/jpeg" }), "page.jpg");
+    ok((await api("PUT", `/api/doc/${doc}/asks/${id2}`, { body: f2 })).status === 200, "Edit: „lösch deine Kommentare“ gestellt");
+    const a2 = await waitFor(async () => {
+      const x = (await api("GET", `/api/doc/${doc}/asks`)).data.asks.find((q) => q.id === id2);
+      return x && x.status === "answered" && x;
+    }, 90000);
+    const left = await allStrokes(doc);
+    ok(a2 && a2.answer.startsWith("Ich entferne meine Anmerkungen.") && a2.answer.includes(`entfernt: ${claudes.length} Striche`) && !a2.answer.includes("```"),
+      "Sprechblase: ohne Block, mit der Zahl", a2?.answer);
+    ok(left.size === others && [...left.values()].every((w) => w.by !== "claude"), "nur Claudes Striche weg, seine bleiben", { left: left.size, others });
+    ok(fs.readFileSync(path.join(PROJ, "main.tex"), "utf8") === src2, "Quelle unverändert");
+    const c2 = calls().filter((c) => c.args?.includes("-p")).at(-1);
+    const p2 = c2?.args[c2.args.indexOf("-p") + 1] || "", sys2 = c2?.args[c2.args.indexOf("--append-system-prompt") + 1] || "";
+    ok(/Im Notizbuch steht die Stelle auf Seite 1\./.test(p2) && sys2.includes("```entfernen") && sys2.includes("grünen Vorschläge"),
+      "Nachricht nennt die Seite, Systemhinweis erklärt das Entfernen (ohne die grünen Vorschläge)", p2.slice(0, 600));
+    ok(/Claudes Tinte entfernt: \d+ von \d+ Strichen/.test(helferLog()), "Protokoll: entfernt");
+  }
 }
 
 try {

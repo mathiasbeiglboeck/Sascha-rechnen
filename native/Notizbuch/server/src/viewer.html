@@ -29,6 +29,8 @@ html,body { margin:0; background:var(--bg); color:var(--text); font-family:var(-
 .w { width:22px; height:26px; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
 .w span { background:var(--text); opacity:.3; border-radius:50%; display:block; }
 .w.on span { opacity:.9; }
+/* Beim Radieren stehen die Dicken für seine Größe (wie in der App): als Ringe */
+body.erasing .w span { background:none; box-shadow:inset 0 0 0 1.5px var(--text); }
 #tools button.icon { width:30px; height:28px; padding:0; border:0; border-radius:7px; background:none; color:var(--text);
   display:inline-grid; place-items:center; cursor:pointer; }
 .icon svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
@@ -299,7 +301,10 @@ const COLORS = [[0.1,0.1,0.11],[0.66,0.66,0.68],[0.021,0.275,0.56],[0.46,0.008,0
 // PencilKit zeichnet dünne Striche am iPhone fast unsichtbar: unter etwa 3 Seitenpunkten werden sie blass
 // Die beiden dünnsten wirken am iPhone (PencilKit, kleiner Maßstab) blass, am iPad und im Browser normal
 const WIDTHS = [1.8, 2.5, 3.2, 4.2, 6.5];
-const ERASER_PX = 8;      // Radius am Bildschirm, wie in der App: auch mit zwei Fingern gezoomt gleich groß
+// Radius des Radierers am Bildschirm je Dicke, wie in der App (ToolState.eraserRadii, Wunsch 9.12.: die eingestellte
+// Dicke gilt auch für den Radierer): auch mit zwei Fingern gezoomt gleich groß. Die mittlere ist der Radierer von früher
+const ERASER_RADII = [3, 5, 8, 16, 32];
+const eraserPx = () => ERASER_RADII[width] ?? 8;
 const zoom = () => window.visualViewport?.scale || 1;
 let color = 3, width = 2, follow = true, erasing = false, lassoing = false, pointing = false, texting = false; // Gäste beginnen mit Rot
 // Telefon: Finger ist der Hauptzeiger, und der Bildschirm ist schmaler als jedes iPad (iPad mini: 744). Dort zeichnet wie in
@@ -338,7 +343,8 @@ COLORS.forEach((c, i) => {
 WIDTHS.forEach((w, i) => {
   const b = document.createElement("span");
   b.className = "w"; b.innerHTML = `<span style="width:${4 + i * 3}px;height:${4 + i * 3}px"></span>`;
-  b.onclick = () => { width = i; erasing = lassoing = pointing = false; tools(); textChanged(); };
+  // Beim Radieren bleibt der Radierer an und bekommt diese Größe; sonst wie bisher zum Stift
+  b.onclick = () => { width = i; if (!erasing) lassoing = pointing = false; tools(); textChanged(); };
   widthsEl.appendChild(b);
 });
 function tools() {
@@ -395,7 +401,7 @@ addEventListener("keydown", (e) => {
 const cursorEl = document.getElementById("eraser-cursor");
 addEventListener("pointermove", (e) => {
   if (!erasing || e.pointerType === "touch") return;
-  const d = ERASER_PX * 2 / zoom();
+  const d = eraserPx() * 2 / zoom();
   cursorEl.style.width = cursorEl.style.height = d + "px";
   cursorEl.style.left = e.clientX + "px"; cursorEl.style.top = e.clientY + "px";
   cursorEl.classList.toggle("show", !!e.target.closest?.(".page"));
@@ -662,7 +668,7 @@ function hits(st, x, y, r) {
   return false;
 }
 function eraseAt(x, y, erased) {
-  const r = ERASER_PX / scale / zoom();
+  const r = eraserPx() / scale / zoom();
   for (const id of [...order]) {
     const st = strokes.get(id);
     if (!st || !hits(st, x, y, r)) continue;
@@ -1177,7 +1183,7 @@ function attachDrawing(el) {
       rub.go?.();
       // Zwischenschritte, damit schnelle Bewegungen keine Striche überspringen
       const [x, y] = pt(e), [lx, ly] = rub.last;
-      const step = Math.max(1, ERASER_PX / scale / zoom() / 2), n = Math.ceil(Math.hypot(x - lx, y - ly) / step);
+      const step = Math.max(1, eraserPx() / scale / zoom() / 2), n = Math.ceil(Math.hypot(x - lx, y - ly) / step);
       for (let i = 1; i <= n; i++) eraseAt(lx + (x - lx) * i / n, ly + (y - ly) * i / n, rub.erased);
       rub.last = [x, y];
       return;

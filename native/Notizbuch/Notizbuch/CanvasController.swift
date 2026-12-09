@@ -130,8 +130,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private let eraserCursor = UIView()
     private var eraseStart: PKDrawing?
     private var lastErasePoint: CGPoint?
-    /// Radius des Radierers in Bildschirmpunkten
-    private static let eraserRadius: CGFloat = 8
+    /// Radius des Radierers in Bildschirmpunkten: je nach eingestellter Dicke (ToolState.eraserRadii, Wunsch 9.12.), am
+    /// Anfang so groß wie bis dahin immer
+    private var eraserRadius: CGFloat = 8
     /// Links im PDF, die an eine Stelle im Dokument führen, je Seite (nil: noch nicht gelesen)
     private var linkSpots: [[LinkSpot]]?
     private var linkScan: Task<Void, Never>?
@@ -291,9 +292,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         canvas.addGestureRecognizer(hover)
         appHover = hover
 
-        let d = Self.eraserRadius * 2
-        eraserCursor.frame = CGRect(x: 0, y: 0, width: d, height: d)
-        eraserCursor.layer.cornerRadius = Self.eraserRadius
+        sizeEraserCursor()
         eraserCursor.layer.borderWidth = 1.5
         eraserCursor.layer.borderColor = UIColor(white: 0.35, alpha: 0.9).cgColor
         eraserCursor.backgroundColor = UIColor(white: 1, alpha: 0.35)
@@ -1057,7 +1056,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
 
     // MARK: Werkzeuge
 
-    func apply(color: UIColor, width: CGFloat, fine: Bool = false, mode: ToolMode, viewOnly: Bool = false) {
+    func apply(color: UIColor, width: CGFloat, fine: Bool = false, eraserRadius: CGFloat = 8, mode: ToolMode,
+               viewOnly: Bool = false) {
         // Radierer wird abgewählt, während der Pencil weg ist (etwa mit dem Finger über die Leiste): das Neuzeichnen
         // nach dem Radieren gleich erledigen. Nach dem Doppeltippen schwebt er meist noch; dann wartet es, bis er weg
         // ist (siehe redrawInkSoon)
@@ -1066,6 +1066,10 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         inkColor = color
         inkWidth = width
         inkFine = fine
+        if eraserRadius != self.eraserRadius {
+            self.eraserRadius = eraserRadius
+            sizeEraserCursor()
+        }
         erasing = mode == .eraser
         lasso = mode == .lasso
         pointing = mode == .pointer
@@ -1316,11 +1320,33 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         canvas.drawing = drawing
     }
 
+    /// Entfernt auf einmal alles, was Claude als Tinte ins Dokument geschrieben hat (ClaudeInk, Wunsch 9.12.: „bitte
+    /// lösch deine Kommentare wieder raus“); seine eigenen Striche bleiben. Rückgängig holt es zurück, der Abgleich
+    /// entfernt es auch am Server und auf den anderen Geräten. Gibt die Zahl der entfernten Striche zurück
+    @discardableResult
+    func removeClaudeInk() -> Int {
+        guard !viewOnly, k > 0, !toolBusy else { return 0 }
+        // Was gerade noch ankommt, zuerst einfügen: Sonst bliebe Tinte stehen, die Claude eben erst geschickt hat (nicht,
+        // solange die IDs beim Öffnen noch berechnet werden; dann wartet es wie sonst)
+        if idWarmup == nil { applyPending() }
+        let strokes = canvas.drawing.strokes
+        let kept = strokes.filter { !ClaudeInk.isClaude($0) }
+        let removed = strokes.count - kept.count
+        guard removed > 0 else { return 0 }
+        toolUsedSinceSave = true
+        canvas.dismissSelectionMenu()
+        replaceDrawingUndoably(with: PKDrawing(strokes: kept))
+        // Wie nach dem Radieren: PencilKit lässt beim Entfernen manchmal einen feinen Rest stehen
+        redrawInkSoon(waitForPencil: true)
+        Log.ink.info("Claudes Tinte entfernt: \(removed) Striche")
+        return removed
+    }
+
     /// `p` in Scroll-Koordinaten; die Zeichnung liegt in Koordinaten ohne Zoom
     private func erase(at p: CGPoint) {
         let z = canvas.zoomScale
         let center = CGPoint(x: p.x / z, y: p.y / z)
-        let r = Self.eraserRadius / z
+        let r = eraserRadius / z
         // Bei schneller Bewegung die Strecke dazwischen mit abtasten
         var samples = [center]
         if let last = lastErasePoint {
@@ -2376,7 +2402,7 @@ extension CanvasController {
         guard spots.indices.contains(i), !spots[i].isEmpty, layout.frames.indices.contains(i) else { return nil }
         let frame = layout.frames[i]
         return LinkPreview.goal(at: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY), in: spots[i],
-                                tolerance: Self.eraserRadius / s)
+                                tolerance: eraserRadius / s)
     }
 
     /// Der Kreis erscheint; zugleich werden die Bilder der Vorschau einer Stelle im PDF im Hintergrund gezeichnet. Eine
@@ -2516,10 +2542,19 @@ extension CanvasController {
         host.dismiss(animated: animated)
     }
 
-    private func setUpHoldRing() {
-        let r = Self.eraserRadius
+    /// Kreis des Radierers (und der Ring darum, der sich bis zur Vorschau eines Links füllt) in der Größe des Radierers;
+    /// die Mitte bleibt, wo sie ist
+    private func sizeEraserCursor() {
+        let r = eraserRadius, center = eraserCursor.center
+        eraserCursor.bounds = CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r)
+        eraserCursor.center = center
+        eraserCursor.layer.cornerRadius = r
         holdRing.path = UIBezierPath(arcCenter: CGPoint(x: r, y: r), radius: r + 5, startAngle: -.pi / 2,
                                      endAngle: 1.5 * .pi, clockwise: true).cgPath
+    }
+
+    private func setUpHoldRing() {
+        sizeEraserCursor()
         holdRing.fillColor = nil
         holdRing.strokeColor = Palette.blue.cgColor
         holdRing.lineWidth = 2.5
@@ -3515,6 +3550,132 @@ extension CanvasController {
         }
     }
 
+    /// debug/erasertest: misst den Radierer (Wunsch 9.12.: Größe nach der Dicke). Legt auf Seite 1 vierzig feine
+    /// senkrechte Striche im Abstand 1, 2, … 40 Bildschirmpunkte rechts neben einen Punkt, radiert dort einmal wie ein
+    /// Antippen und meldet, wie viele weg sind („Radierer-Debug: …“): so viele Punkte reicht er. Danach ist alles wie
+    /// vorher (nichts davon wird gespeichert oder abgeglichen)
+    private func debugEraserTest() {
+        let log: (String) -> Void = { NSLog("Radierer-Debug: %@", $0) }
+        guard k > 0, let frame = layout.frames.first else { return log("keine Seite") }
+        let z = canvas.zoomScale, s = k * z
+        let center = CGPoint(x: frame.minX + 200, y: frame.minY + 300)
+        let toCanvas = CGAffineTransform(scaleX: k, y: k)
+        let test = (1...40).map { d -> PKStroke in
+            let x = center.x + CGFloat(d) / s
+            let points = (0...4).map { i -> PKStrokePoint in
+                PKStrokePoint(location: CGPoint(x: x, y: center.y - 20 + CGFloat(i) * 10).applying(toCanvas),
+                              timeOffset: Double(i) * 0.01, size: CGSize(width: 0.1, height: 0.1), opacity: 1, force: 1,
+                              azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date()))
+        }
+        let before = canvas.drawing
+        settingDrawing = true
+        canvas.drawing = PKDrawing(strokes: before.strokes + test)
+        let n0 = canvas.drawing.strokes.count
+        lastErasePoint = nil
+        erase(at: center.applying(CGAffineTransform(scaleX: s, y: s)))
+        let gone = n0 - canvas.drawing.strokes.count
+        lastErasePoint = nil
+        canvas.drawing = before
+        settingDrawing = false
+        log(String(format: "Radius %.0f pt, Kreis %.0f pt breit (Zoom %.2f, k %.3f): %ld von 40 Strichen weg",
+                   eraserRadius, eraserCursor.bounds.width, z, k, gone))
+    }
+
+    /// debug/claudeink: Claudes Tinte (ClaudeInk, Wunsch 9.12.). Protokoll „Claude-Tinte: …“
+    /// - `&test`: Selbsttest ohne Leinwand und Server: ein Strich wie vom Helfer (Punkte, "by":"claude") und derselbe
+    ///   ohne Kennzeichen; erkannt nach dem Ankommen, nach Speichern und Laden, verschoben (Lage wie nach dem Lasso),
+    ///   in der Leinwand (Maßstab), hochgeladen (by im JSON, sonst nicht) und auf einem anderen Gerät (aus pk); die ID
+    ///   hängt nicht am Kennzeichen
+    /// - `&inject=N`: N Striche wie Claudes Tinte und N gewöhnliche auf Seite 1, eingefügt wie fremde Striche (mit
+    ///   Server gehen sie hinauf wie jede Änderung)
+    /// - `&remove`: wie „Remove Claude's Notes“; `&undo`: eine Sekunde danach Rückgängig. Zählt davor und danach
+    private func debugClaudeInk(_ items: [URLQueryItem]) {
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        func has(_ name: String) -> Bool { items.contains { $0.name == name } }
+        let say: (String) -> Void = { NSLog("Claude-Tinte: %@", $0) }
+        let count: (CanvasController) -> String = { c in
+            let all = c.canvas.drawing.strokes
+            return "\(all.count) Striche, davon Claude \(all.filter { ClaudeInk.isClaude($0) }.count)"
+        }
+        if has("test") {
+            let points = (0...10).map { j -> [Double] in [100 + Double(j) * 8, 300, Double(j) * 0.01, 0.8, 0.8, 1, 1, 0, 1.571] }
+            var marked = WireStroke(ink: PKInk.InkType.pen.rawValue, c: [0.021, 0.275, 0.56, 1], p: points)
+            marked.by = ClaudeInk.author
+            let plain = WireStroke(ink: PKInk.InkType.pen.rawValue, c: [0.021, 0.275, 0.56, 1], p: points)
+            func json(_ w: WireStroke) -> String {
+                (try? JSONEncoder().encode(w)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            }
+            guard let a = StrokeCodec.decode(json(marked)), let b = StrokeCodec.decode(json(plain)) else {
+                return say("Test: Dekodieren gescheitert")
+            }
+            var checks: [(String, Bool)] = []
+            checks.append(("angekommen: Claude erkannt", ClaudeInk.isClaude(a)))
+            checks.append(("angekommen: gewöhnlicher Strich nicht", !ClaudeInk.isClaude(b)))
+            checks.append(("ID ohne Kennzeichen gleich", StrokeCodec.digest(a) == StrokeCodec.digest(b)))
+            let loaded = DebugMeasure.roundTrip(PKDrawing(strokes: [a, b])).strokes
+            let created = loaded.first?.path.creationDate.timeIntervalSince1970 ?? .nan
+            checks.append(("gespeichert und geladen: Claude", loaded.count == 2 && ClaudeInk.isClaude(loaded[0])))
+            checks.append(("gespeichert und geladen: gewöhnlicher nicht", loaded.count == 2 && !ClaudeInk.isClaude(loaded[1])))
+            guard loaded.count == 2 else { return say("Test: nach dem Laden \(loaded.count) Striche") }
+            var moved = loaded[0]
+            moved.transform = moved.transform.concatenating(CGAffineTransform(translationX: 30, y: 40))
+            checks.append(("verschoben: Claude", ClaudeInk.isClaude(moved)))
+            let scaled = PKDrawing(strokes: [moved, loaded[1]]).transformed(using: CGAffineTransform(scaleX: 1.3, y: 1.3))
+            checks.append(("im Maßstab der Leinwand: Claude", ClaudeInk.isClaude(scaled.strokes[0])))
+            let up = StrokeCodec.data(moved), upPlain = StrokeCodec.data(loaded[1])
+            checks.append(("hochgeladen: by im JSON", up.contains("\"by\":\"claude\"")))
+            checks.append(("hochgeladen: gewöhnlicher ohne by", !upPlain.contains("\"by\"")))
+            let other = StrokeCodec.decode(up)
+            checks.append(("anderes Gerät (pk): Claude", other.map { ClaudeInk.isClaude($0) } == true))
+            checks.append(("anderes Gerät (pk): gewöhnlicher nicht",
+                           StrokeCodec.decode(upPlain).map { !ClaudeInk.isClaude($0) } == true))
+            // Nur aus PencilKits Daten (ohne "by"): behält pk das Entstehungsdatum selbst?
+            var bare = try? JSONDecoder().decode(WireStroke.self, from: Data(up.utf8))
+            bare?.by = nil
+            checks.append(("anderes Gerät, nur pk ohne by: Claude",
+                           bare.flatMap { StrokeCodec.decode(json($0)) }.map { ClaudeInk.isClaude($0) } == true))
+            let otherLoaded = other.map { DebugMeasure.roundTrip(PKDrawing(strokes: [$0])).strokes }
+            checks.append(("anderes Gerät nach Speichern: Claude", otherLoaded?.first.map { ClaudeInk.isClaude($0) } == true))
+            let failed = checks.filter { !$0.1 }.map { $0.0 }
+            say("Test: \(checks.count - failed.count) von \(checks.count) ok"
+                + (failed.isEmpty ? "" : ", FEHLER: " + failed.joined(separator: "; "))
+                + String(format: "; Entstehungsdatum nach dem Laden %.3f s ab 1970 (gesetzt -3600)", created))
+        }
+        if let n = value("inject").flatMap({ Int($0) }), n > 0, k > 0, let frame = layout.frames.first {
+            var add = RemoteChanges()
+            for i in 0..<min(n, 200) {
+                for claude in [true, false] {
+                    let x0 = Double(frame.minX) + (claude ? 420 : 120), y = Double(frame.minY) + 200 + Double(i) * 14
+                    let dy: Double = claude ? 0 : 4
+                    let p = (0...10).map { j -> [Double] in [x0 + Double(j) * 8, y + dy, Double(j) * 0.01, 0.8, 0.8, 1, 1, 0, 1.571] }
+                    var w = WireStroke(ink: PKInk.InkType.pen.rawValue, c: [0.021, 0.275, 0.56, 1], p: p)
+                    if claude { w.by = ClaudeInk.author }
+                    guard let data = try? JSONEncoder().encode(w), let text = String(data: data, encoding: .utf8) else { continue }
+                    add.added.append((id: "claudeink-\(claude ? "c" : "n")-\(i)-\(Int(Date().timeIntervalSince1970))", data: text))
+                }
+            }
+            pending.merge(add)
+            applyPending()
+            say("eingefügt: \(count(self))")
+        }
+        if has("remove") {
+            let before = count(self)
+            let n = removeClaudeInk()
+            say("entfernt \(n): vorher \(before), nachher \(count(self))")
+            if has("undo") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self else { return }
+                    self.undo()
+                    say("Rückgängig: \(count(self))")
+                }
+            }
+        } else if !has("test") && value("inject") == nil {
+            say(count(self))
+        }
+    }
+
     /// debug/lassoall: Lasso um alle Striche ohne Finger. PencilKit wählt sie selbst aus, wenn die Leinwand (oder ihre
     /// PKTiledView) selectAll: kann; der Weg ist ein Rechteck 20 pt um alle Striche. Dann wie lassoEnded nach einem Weg
     /// mit Fläche: Menü von selbst (openMenuAfterLasso)
@@ -3592,6 +3753,10 @@ extension CanvasController {
             }
         }
         switch url.path {
+        case "/erasertest":
+            return debugEraserTest()
+        case "/claudeink":
+            return debugClaudeInk(items)
         case "/link":
             return debugLink(items)
         case "/wire":

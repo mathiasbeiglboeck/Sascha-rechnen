@@ -21,6 +21,11 @@ import {
 export const PAGE_W = 768;
 export const GAP = 6;
 export const A4_H = (PAGE_W * 297) / 210;
+/// Kennzeichen von Claudes Tinte im JSON jedes Strichs ("by"), Wunsch 9.12. („dass ich dir am Ende sagen kann, bitte
+/// lösch deine Kommentare wieder raus“). Die ID hängt nicht daran (strokeID: Tinte und Punkte). Die App behält es für
+/// Striche, die sie verschoben wieder hochlädt (ClaudeInk in StrokeCodec.swift), der Browser und latex.mjs (shifted)
+/// ohnehin. Entfernen: in der App lang auf den Radierer drücken, oder Claude darum bitten (takeRemoval, removeInk)
+export const CLAUDE_BY = "claude";
 /// Striche je Anfrage an den Server (wie latex.mjs)
 const BATCH = 300;
 /// Oben und unten auf einer Notizbuchseite frei, wenn eine Notiz auf der nächsten Seite weitergeht (Anteil der Höhe)
@@ -120,7 +125,7 @@ export function notesToWires(notes, { heights, grow = false, font = loadTextFont
         for (const s of ln.strokes) polylines.push({ pts: s.pts.map(([x, y]) => [left + x, top + y + shift]), bold: s.bold });
       }
     }
-    wires.push(...toWires(polylines, { color, pen: p }));
+    wires.push(...toWires(polylines, { color, pen: p }).map((w) => ({ ...w, by: CLAUDE_BY })));
     drawn++;
   });
   return { wires, pages: hs.length, drawn, skipped, problems };
@@ -143,6 +148,86 @@ function groupLines(strokes) {
     } else out.push({ y0: it.y0, y1: it.y1, strokes: [it.s] });
   }
   return out;
+}
+
+// ---------- Claudes Tinte entfernen (Wunsch 9.12.) ----------
+//
+// Bittet er Claude, seine Notizen wieder zu entfernen („lösch deine Kommentare“), schreibt Claude ans Ende der Antwort
+// einen Block ```entfernen mit {"alle": true} oder {"seiten": [3, 4]} (Seiten ab 1, wie in der Nachricht an Claude).
+// Der Helfer nimmt den Block aus der Antwort (takeRemoval) und entfernt die Striche mit "by":"claude" (removeInk).
+
+/// Seitennummern (ab 1) aus Zahlen oder Text („3“, „3, 4“, „3-5“), sortiert und ohne Doppelte
+function pageNumbers(v) {
+  const out = new Set();
+  for (const x of Array.isArray(v) ? v : [v]) {
+    if (typeof x === "number") {
+      if (Number.isInteger(x)) out.add(x);
+    } else if (typeof x === "string") {
+      for (const m of x.matchAll(/(\d+)(?:\s*[-–]\s*(\d+))?/g)) {
+        const a = Number(m[1]), b = m[2] === undefined ? a : Number(m[2]);
+        if (b >= a && b - a <= 1000) for (let n = a; n <= b; n++) out.add(n);
+        else out.add(a);
+      }
+    }
+  }
+  return [...out].filter((n) => n >= 1 && n <= 100000).sort((a, b) => a - b);
+}
+
+/// Der Block ```entfernen aus Claudes Antwort: {text (ohne die Blöcke), request: {all, pages} | null}. Mehrere Blöcke:
+/// der letzte gilt. Das JSON darf auch in der Zeile des Blockanfangs stehen. Kein JSON darin: Seitenzahlen im Text,
+/// sonst alles. Nennt der Block Seiten, die keine sind, wird nichts entfernt (pages leer); {"alle": false} ohne Seiten
+/// heißt nichts
+export function takeRemoval(text) {
+  const src = String(text ?? "");
+  let body = null;
+  const rest = src.replace(/```[ \t]*entfernen\b([^\n`]*)(?:```|\n([\s\S]*?)(?:```|$)|$)/gi, (_, line, b) => {
+    body = (b ?? "").trim() ? b : line ?? "";
+    return "";
+  });
+  if (body === null) return { text: src, request: null };
+  const cleaned = rest.replace(/\n{3,}/g, "\n\n").trim();
+  let v;
+  try { v = JSON.parse(body.trim()); } catch { v = undefined; }
+  if (Array.isArray(v)) return { text: cleaned, request: { all: false, pages: pageNumbers(v) } };
+  if (v && typeof v === "object") {
+    const n = Object.fromEntries(Object.entries(v).map(([k, x]) => [k.toLowerCase(), x]));
+    const pages = n.seiten ?? n.pages ?? n.seite ?? n.page;
+    if (n.alle === true || n.all === true) return { text: cleaned, request: { all: true, pages: [] } };
+    if (pages !== undefined && pages !== null) return { text: cleaned, request: { all: false, pages: pageNumbers(pages) } };
+    if (n.alle === false || n.all === false) return { text: cleaned, request: null };
+    return { text: cleaned, request: { all: true, pages: [] } };
+  }
+  const nums = pageNumbers([...body.matchAll(/\d+/g)].map((m) => m[0]));
+  return { text: cleaned, request: nums.length ? { all: false, pages: nums } : { all: true, pages: [] } };
+}
+
+/// Seite (ab 1) eines Strichs nach der Mitte seiner Höhe. heights: Seitenhöhen des Dokuments (PDF); null: Notizbuch,
+/// A4-Seiten ohne Ende
+export function strokePage(wire, heights = null) {
+  const ys = (wire?.p || []).map((q) => Number(q?.[1])).filter(Number.isFinite);
+  if (!ys.length) return 0;
+  const y = (Math.min(...ys) + Math.max(...ys)) / 2;
+  if (!heights) return Math.max(1, Math.floor((y - GAP / 2) / (A4_H + GAP)) + 1);
+  const fr = frames(heights);
+  for (let i = 0; i < fr.length; i++) if (y < fr[i].top + fr[i].h + GAP / 2) return i + 1;
+  return fr.length + 1;
+}
+
+/// Für die Sprechblase: was removeInk getan hat (r), auf Deutsch, kursiv in Klammern
+export function removalNote(r, request) {
+  const where = !request || request.all ? ""
+    : request.pages.length === 1 ? ` auf Seite ${request.pages[0]}`
+    : request.pages.length ? ` auf den Seiten ${request.pages.slice(0, -1).join(", ")} und ${request.pages.at(-1)}` : "";
+  if (r.error) return `_(Claudes Notizen ließen sich nicht entfernen: ${r.error})_`;
+  if (request && !request.all && !request.pages.length) return "_(Welche Seiten gemeint sind, war nicht klar: nichts entfernt.)_";
+  if (r.pagesUnknown) return "_(Die Seiten dieses PDFs kennt der Mac gerade nicht: nichts entfernt. Ohne Seitenangabe geht es.)_";
+  if (!r.total) {
+    return "_(Im Dokument steht keine gekennzeichnete Tinte von Claude. Notizen von vor dem 9.12. sind nicht " +
+      "gekennzeichnet, die lassen sich nur radieren.)_";
+  }
+  if (!r.removed) return `_(${where ? `${where.trim().replace(/^auf/, "Auf")} steht` : "Es steht"} keine Tinte von Claude: nichts entfernt.)_`;
+  return `_(Claudes Notizen${where} entfernt: ${r.removed} ${r.removed === 1 ? "Strich" : "Striche"}. In der App holt Rückgängig ` +
+    "sie nicht zurück; eine Sicherung liegt am Mac.)_";
 }
 
 // ---------- LaTeX-Dokumente ----------
@@ -492,5 +577,49 @@ export function create({ api, log, getConfig }) {
     return latexNotes(items, { ...opts, measure });
   }
 
-  return { wanted, prepare, draw, latexPlace, boxesOf };
+  /// Claudes Tinte aus dem Dokument der Frage entfernen (Wunsch 9.12.): alle Striche mit "by":"claude", oder nur die
+  /// auf den Seiten in request.pages (ab 1). Vorher kommen sie nach <dir>/claude-tinte-entfernt/<Zeit>.json (id und
+  /// Daten je Strich, zum Zurückholen). Ergebnis {removed, total (Claudes Striche im Dokument), pagesUnknown}
+  async function removeInk(job, files, request, dir) {
+    const doc = job.doc || {};
+    if (!request.all && !request.pages.length) return { removed: 0, total: 0 };
+    const strokes = new Map();
+    for (let since = 0, guard = 0; guard < 400; guard++) {
+      const r = (await api("GET", `/api/doc/${doc.id}/strokes?since=${since}&limit=1000`)).data;
+      for (const ch of r.changes || []) {
+        if (ch.data) strokes.set(ch.id, ch.data);
+        else strokes.delete(ch.id);
+      }
+      if (!r.more) break;
+      since = r.last;
+    }
+    const marked = [];
+    for (const [id, data] of strokes) {
+      let w;
+      try { w = JSON.parse(data); } catch { continue; }
+      if (w?.by === CLAUDE_BY) marked.push({ id, data, w });
+    }
+    let chosen = marked;
+    if (!request.all) {
+      let heights = null;
+      if (doc.hasPDF) {
+        // Seitenhöhen aus dem PDF; ist es noch vom Stand vor der letzten Seitenänderung, passen sie nicht
+        if (!files?.pdf || files.pdfOld) return { removed: 0, total: marked.length, pagesUnknown: true };
+        heights = pdfHeights(fs.readFileSync(path.join(dir, files.pdf)));
+      }
+      const want = new Set(request.pages);
+      chosen = marked.filter((m) => want.has(strokePage(m.w, heights)));
+    }
+    if (!chosen.length) return { removed: 0, total: marked.length };
+    const backup = path.join(dir, "claude-tinte-entfernt");
+    fs.mkdirSync(backup, { recursive: true });
+    fs.writeFileSync(path.join(backup, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`),
+      JSON.stringify(chosen.map(({ id, data }) => ({ id, data }))));
+    for (let k = 0; k < chosen.length; k += BATCH) {
+      await api("POST", `/api/doc/${doc.id}/sync`, { json: { since: 9e15, add: [], remove: chosen.slice(k, k + BATCH).map((m) => m.id) } });
+    }
+    return { removed: chosen.length, total: marked.length };
+  }
+
+  return { wanted, prepare, draw, latexPlace, boxesOf, takeRemoval, removeInk, removalNote };
 }

@@ -27,6 +27,10 @@ final class ToolState: ObservableObject {
     static let fineIndex = 0
     /// Durchmesser der Punkte, die in der Leiste für die Dicken stehen: gleiche Schritte wie die Wurzel der Dicke
     static let widthDots: [CGFloat] = [3, 6.5, 10, 13.5, 17]
+    /// Radius des Radierers je Dicke, in Bildschirmpunkten (Wunsch 9.12.: „dass sich die eingestellte Dicke auch auf
+    /// den Radierer bezieht“). Die mittlere Stufe, mit der jedes Dokument beginnt, ist so groß wie der Radierer bis
+    /// dahin (8); darunter kleiner zum genauen Radieren, darüber je doppelt so groß zum Wegwischen
+    static let eraserRadii: [CGFloat] = [3, 5, 8, 16, 32]
 
     /// Blau: Startfarbe beim Öffnen eines Notizbuchs (Wunsch 1.12.)
     static let startColorIndex = 2
@@ -114,6 +118,21 @@ final class ToolState: ObservableObject {
         mode = mode == .eraser ? .pen : .eraser
         guard menusHidden || barHidden else { return }
         show(mode == .eraser ? "Eraser" : "Pen", seconds: 0.9)
+    }
+
+    /// Antippen einer Dicke: Sie gilt für Stift und Radierer (Wunsch 9.12.). Beim Radieren bleibt der Radierer an und
+    /// wird so groß wie die Dicke; sonst geht es wie bisher zum Stift
+    func selectWidth(_ i: Int) {
+        widthIndex = i
+        if mode != .eraser { mode = .pen }
+    }
+
+    /// Alles, was Claude als Tinte ins Dokument geschrieben hat, auf einmal entfernen (lang auf den Radierer drücken,
+    /// Wunsch 9.12.); seine eigene Schrift bleibt. Rückgängig holt es zurück
+    func removeClaudeNotes() {
+        guard let canvas, !viewOnly else { return }
+        let n = canvas.removeClaudeInk()
+        show(n > 0 ? "Removed Claude's notes" : "No notes from Claude in this document")
     }
 
     /// Pencil Pro zweimal hin und her gedreht: Lasso ↔ Stift (Wunsch 25.11.). Der Hinweis kommt auch bei eingeklappter
@@ -407,6 +426,7 @@ struct CanvasRepresentable: UIViewControllerRepresentable {
         controller.apply(color: ToolState.colors[tools.colorIndex],
                          width: ToolState.widths[tools.widthIndex],
                          fine: tools.widthIndex == ToolState.fineIndex,
+                         eraserRadius: ToolState.eraserRadii[tools.widthIndex],
                          mode: tools.mode,
                          viewOnly: tools.viewOnly)
     }
@@ -485,7 +505,7 @@ struct ToolBar: View {
                 if !Edition.isWalter {
                     modeButton(.pointer, symbol: "scribble", tint: Color(uiColor: PointerOverlay.ownColor))
                 }
-                modeButton(.eraser, symbol: "eraser")
+                eraserButton
                 modeButton(.lasso, symbol: "lasso")
             }
             Button { tools.canvas?.undo() } label: { Image(systemName: "arrow.uturn.backward").cell(wide) }
@@ -546,7 +566,7 @@ struct ToolBar: View {
     /// Eingeklappt: nur Radierer (an/aus) und Ausklappen
     private var collapsedBar: some View {
         HStack(spacing: 10) {
-            modeButton(.eraser, symbol: "eraser")
+            eraserButton
             Button { tools.menuCollapsed = false } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right").padding(5)
             }
@@ -633,6 +653,8 @@ struct ToolBar: View {
             }
             Button { tools.mode = .eraser } label: { Label("Eraser", systemImage: "eraser") }
             Button { tools.mode = .lasso } label: { Label("Lasso", systemImage: "lasso") }
+            Divider()
+            removeClaudeNotesButton
         } label: {
             Image(systemName: Self.symbol(for: tools.mode))
                 .foregroundStyle(tools.mode == .pointer ? Color(uiColor: PointerOverlay.ownColor) : Color.primary)
@@ -655,10 +677,34 @@ struct ToolBar: View {
         Button {
             tools.mode = tools.mode == mode ? .pen : mode
         } label: {
-            Image(systemName: symbol)
-                .foregroundStyle(tint ?? Color.primary)
-                .padding(5)
-                .background(tools.mode == mode ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+            modeLabel(mode, symbol: symbol, tint: tint)
+        }
+    }
+
+    private func modeLabel(_ mode: ToolMode, symbol: String, tint: Color? = nil) -> some View {
+        Image(systemName: symbol)
+            .foregroundStyle(tint ?? Color.primary)
+            .padding(5)
+            .background(tools.mode == mode ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    /// Radierer: Antippen schaltet ihn ein und aus wie die anderen Werkzeuge. Lang drücken zeigt „Remove Claude's
+    /// Notes“ (Wunsch 9.12.: Claudes Notizen am Ende auf einmal entfernen, seine Schrift bleibt)
+    private var eraserButton: some View {
+        Menu {
+            removeClaudeNotesButton
+        } label: {
+            modeLabel(.eraser, symbol: "eraser")
+        } primaryAction: {
+            tools.mode = tools.mode == .eraser ? .pen : .eraser
+        }
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Eraser")
+    }
+
+    private var removeClaudeNotesButton: some View {
+        Button(role: .destructive) { tools.removeClaudeNotes() } label: {
+            Label("Remove Claude's Notes", systemImage: "eraser.line.dashed")
         }
     }
 
@@ -682,18 +728,23 @@ struct ToolBar: View {
         }
     }
 
+    /// Die Dicken gelten auch für den Radierer (Wunsch 9.12.): Beim Radieren stehen sie als Ringe für seine Größe, und
+    /// Antippen lässt ihn an
     private var widthButtons: some View {
         ForEach(ToolState.widths.indices, id: \.self) { i in
             let selected = tools.widthIndex == i
-            Circle()
-                .fill(Color.primary.opacity(selected ? 0.9 : 0.3))
-                .frame(width: ToolState.widthDots[i], height: ToolState.widthDots[i])
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    tools.widthIndex = i
-                    tools.mode = .pen
+            let d = ToolState.widthDots[i]
+            Group {
+                if tools.mode == .eraser {
+                    Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.35), lineWidth: 1.5)
+                } else {
+                    Circle().fill(Color.primary.opacity(selected ? 0.9 : 0.3))
                 }
+            }
+            .frame(width: d, height: d)
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
+            .onTapGesture { tools.selectWidth(i) }
         }
     }
 
@@ -717,26 +768,31 @@ struct ToolBar: View {
             .padding(.trailing, wide ? 0 : 7)
             Menu {
                 ForEach(ToolState.widths.indices, id: \.self) { i in
-                    Button("Width \(i + 1)") {
-                        tools.widthIndex = i
-                        tools.mode = .pen
-                    }
+                    Button(tools.mode == .eraser ? "Eraser Size \(i + 1)" : "Width \(i + 1)") { tools.selectWidth(i) }
                 }
             } label: {
                 Self.dot(colorScheme == .dark ? .white : UIColor(white: 0.1, alpha: 1),
-                         diameter: ToolState.widthDots[tools.widthIndex]).cell(wide)
+                         diameter: ToolState.widthDots[tools.widthIndex], ring: tools.mode == .eraser).cell(wide)
             }
         }
     }
 
     /// Ein gefüllter Kreis als fertiges Bild (24 × 24 Punkte): Die Beschriftung eines Menüs zeigt ein Bild verlässlich
-    /// so, wie es ist; der Punkt für die Dicke war als Form darin am iPhone nicht zu sehen
-    private static func dot(_ color: UIColor, diameter: CGFloat) -> some View {
+    /// so, wie es ist; der Punkt für die Dicke war als Form darin am iPhone nicht zu sehen. `ring`: nur der Rand (beim
+    /// Radieren steht die Dicke für seine Größe)
+    private static func dot(_ color: UIColor, diameter: CGFloat, ring: Bool = false) -> some View {
         let box: CGFloat = 24
         let image = UIGraphicsImageRenderer(size: CGSize(width: box, height: box)).image { _ in
-            color.setFill()
-            UIBezierPath(ovalIn: CGRect(x: (box - diameter) / 2, y: (box - diameter) / 2,
-                                        width: diameter, height: diameter)).fill()
+            let rect = CGRect(x: (box - diameter) / 2, y: (box - diameter) / 2, width: diameter, height: diameter)
+            if ring {
+                color.setStroke()
+                let path = UIBezierPath(ovalIn: rect.insetBy(dx: 0.75, dy: 0.75))
+                path.lineWidth = 1.5
+                path.stroke()
+            } else {
+                color.setFill()
+                UIBezierPath(ovalIn: rect).fill()
+            }
         }
         return Image(uiImage: image.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
     }

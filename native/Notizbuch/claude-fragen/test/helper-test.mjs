@@ -409,7 +409,48 @@ async function main() {
     x = await createAsk(doc, "quick", 1, { mode: "write" });
     done = await waitFor(async () => { const y = await askOf(doc, x.id); return y.status === "answered" ? y : null; }, 20000);
     ok(done?.notes?.length === 3 && /Notizen nicht als Tinte \(gedruckt\)/.test(logOf(x.id)) && (await strokesOf(doc)).length === 0, "ink, unreadable PDF: typeset notes as before", { notes: done?.notes?.length, log: logOf(x.id) });
-    for (const d of [inb, grow, wpc, fm, doc]) for (const y of (await api("GET", `/api/doc/${d}/asks`)).data.asks) if (d !== doc || y.id === x.id) await api("DELETE", `/api/doc/${d}/asks/${y.id}`);
+    const printedAsk = x.id;
+
+    console.log("== „lösch deine Kommentare“ (Wunsch 9.12.): Claudes Tinte (by: claude) weg, seine eigene bleibt");
+    {
+      const before = await strokesOf(inb);
+      ok(before.length > 30 && before.every((s) => s.w.by === "claude"), "ink: every stroke from Claude carries by: claude", before.length);
+      // Ein eigener Strich (wie aus der App, ohne Kennzeichen) auf Seite 1 und einer auf Seite 2
+      const mine = [[100, 200], [120, pageTop(1) + 300]].map(([px, py]) => ({ ink: "com.apple.ink.pen", c: [0, 0, 0, 1], p: [[px, py, 0, 2, 1, 0, 0, 0, 0], [px + 40, py + 30, 0.1, 2, 1, 0, 0, 0, 0]] }));
+      const mineIDs = mine.map((w) => strokeID(w));
+      await api("POST", `/api/doc/${inb}/sync`, { json: { since: 9e15, add: mine.map((w, i) => ({ id: mineIDs[i], data: JSON.stringify(w) })), remove: [] } });
+      const mid = (s) => { const q = box([s]); return (q[1] + q[3]) / 2; };
+      const onPage2 = before.filter((s) => mid(s) > pageTop(1) - 3);
+      setMode({ mode: "text", text: "Ich entferne meine Notizen auf Seite 2.\n\n```entfernen\n{\"seiten\": [2]}\n```" });
+      x = await createAsk(inb, "quick", 0);
+      done = await waitFor(async () => { const y = await askOf(inb, x.id); return y.status === "answered" ? y : null; }, 20000);
+      let after = await strokesOf(inb);
+      ok(done && done.answer.startsWith("Ich entferne meine Notizen auf Seite 2.") && !done.answer.includes("```") &&
+        done.answer.includes(`auf Seite 2 entfernt: ${onPage2.length} Striche`), "Ask, page 2: the block is gone from the speech bubble, which says how many strokes", done?.answer);
+      ok(onPage2.length > 3 && after.length === before.length - onPage2.length + 2 && mineIDs.every((id) => after.some((s) => s.id === id)) &&
+        after.every((s) => mineIDs.includes(s.id) || mid(s) < pageTop(1)), "Ask, page 2: only Claude's strokes on page 2 removed, his own stay", { before: before.length, page2: onPage2.length, after: after.length });
+      const c = calls().filter((y) => y.args).at(-1);
+      ok(systemOf(c).includes("```entfernen") && systemOf(c).includes("{\"alle\": true}"), "the system prompt tells Claude how to ask for the removal");
+      ok(/Claudes Tinte entfernt \(Seiten 2\): \d+ von \d+ Strichen/.test(logOf(x.id)), "logged", logOf(x.id));
+      // Dann alles, diesmal mit Annotate und ohne Block mit Notizen
+      setMode({ mode: "text", text: "Ich entferne alle meine Notizen.\n\n```entfernen\n{\"alle\": true}\n```" });
+      x = await createAsk(inb, "quick", 0, { mode: "write" });
+      done = await waitFor(async () => { const y = await askOf(inb, x.id); return y.status === "answered" ? y : null; }, 20000);
+      after = await strokesOf(inb);
+      const rest = before.length - onPage2.length;
+      ok(done && !done.notes?.length && !/keine lesbaren Notizen/.test(done.answer) && done.answer.includes(`entfernt: ${rest} Striche`),
+        "Annotate, all: no complaint about missing notes, says how many", done && { notes: done.notes, answer: done.answer });
+      ok(after.length === 2 && after.every((s) => mineIDs.includes(s.id)), "Annotate, all: only his own strokes left", after.map((s) => s.id));
+      const bdir = path.join(HOME, "chats", inb, "claude-tinte-entfernt");
+      const saved = fs.readdirSync(bdir).flatMap((f) => JSON.parse(fs.readFileSync(path.join(bdir, f), "utf8")));
+      ok(saved.length === before.length && saved.every((e) => JSON.parse(e.data).by === "claude"), "backup on the Mac: every removed stroke with id and data", saved.length);
+      // Nichts mehr da: sagt es
+      setMode({ mode: "text", text: "Erledigt.\n```entfernen\n{\"alle\": true}\n```" });
+      x = await createAsk(inb, "quick", 0);
+      done = await waitFor(async () => { const y = await askOf(inb, x.id); return y.status === "answered" ? y : null; }, 20000);
+      ok(done?.answer.includes("keine gekennzeichnete Tinte von Claude") && (await strokesOf(inb)).length === 2, "nothing left: says so, removes nothing", done?.answer);
+    }
+    for (const d of [inb, grow, wpc, fm, doc]) for (const y of (await api("GET", `/api/doc/${d}/asks`)).data.asks) if (d !== doc || y.id === printedAsk) await api("DELETE", `/api/doc/${d}/asks/${y.id}`);
     await restartWith(() => writeConfig());
   }
   setMode({ mode: "ok" });
@@ -1726,7 +1767,8 @@ process.exit(r.status ?? 1);
     const solo2 = uuid();
     await api("PUT", `/api/library/${solo2}`, { json: { id: solo2, title: "Nur hier", kind: "notebook", created: now, modified: now, pageCount: 5 } });
     q = await ask(solo2, "quick", 2, soloCtx, { mode: "ok" });
-    ok(q.done && q.p.replaceAll(q.id, "<id>") === soloWith.p && systemOf(q.c) === soloWith.system.replace(/\n- PDFs: [^\n]*$/, ""), "same message and system prompt as with the module when nothing else is written (without pdf-werkzeug.mjs next to it, no PDF tool)", q.p);
+    // Ohne annotate.mjs daneben fehlt auch der Punkt zum Entfernen von Claudes Tinte (REMOVE_INK)
+    ok(q.done && q.p.replaceAll(q.id, "<id>") === soloWith.p && systemOf(q.c) === soloWith.system.replace(/\n- PDFs: [^\n]*$/, "").replace(/\n- Bittet die Nachricht dich, deine Notizen [^\n]*/, ""), "same message and system prompt as with the module when nothing else is written (without pdf-werkzeug.mjs and annotate.mjs next to it: no PDF tool, no removal of Claude's ink)", q.p);
     ok(q.c.args[q.c.args.indexOf("--output-format") + 1] === "json" && !q.c.args.includes("--verbose") && optOf(q.c, "--max-turns") === "30", "json output as before", q.c.args);
     q = await ask(nb, "quick", 6, ctx, { mode: "ok", readWeitere: [1] });
     ok(q.done && q.p === nbPrompt(q.id, { note: NOTE_TODAY }) && q.c.weitere === null && unterlagen(q.id) === "Nachbarseiten 4, 9 (Bereich 4–9)", "written pages elsewhere: nothing offered, texts and log as before", [q.p, unterlagen(q.id)]);

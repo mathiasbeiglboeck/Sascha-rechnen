@@ -297,5 +297,83 @@ console.log("== LaTeX-Dokumente: Anmerkungen im Rand neben ihrer Quellzeile (lat
   ok(em8.wires.every((w) => w.p[0][3] === A.penFor(8)), "em einer Notiz gilt (Randnotizen)", em8.wires[0]?.p[0][3]);
 }
 
+console.log("== Claudes Tinte: Kennzeichen und Entfernen (Wunsch 9.12.)");
+{
+  const { strokeID } = await import(path.join(S, "..", "latex.mjs"));
+  const A4 = A.A4_H;
+  const r = A.notesToWires([{ page: 0, x: 0.1, y: 0.2, w: 0.5, text: "Hallo $x^2$" }], { heights: [A4], grow: false, math });
+  ok(r.wires.length > 3 && r.wires.every((w) => w.by === "claude"), "jeder Strich von Claude trägt by: claude", r.wires[0]);
+  const { by, ...plain } = r.wires[0];
+  ok(by === A.CLAUDE_BY && strokeID(r.wires[0]) === strokeID(plain), "die ID hängt nicht am Kennzeichen");
+
+  const tr = (x) => A.takeRemoval(x);
+  let t = tr("Ich entferne sie.\n\n```entfernen\n{\"alle\": true}\n```");
+  ok(t.text === "Ich entferne sie." && t.request?.all === true, "Block mit alle: weg aus dem Text, alles", t);
+  t = tr("Seite 3 und 4.\n```entfernen\n{\"seiten\": [4, 3, 3]}\n```");
+  ok(t.text === "Seite 3 und 4." && !t.request.all && JSON.stringify(t.request.pages) === "[3,4]", "Seiten sortiert, ohne Doppelte", t);
+  t = tr("Gut.\n```entfernen {\"seite\": 2}```");
+  ok(t.text === "Gut." && JSON.stringify(t.request.pages) === "[2]", "JSON in der Zeile des Blockanfangs, eine Seite", t);
+  t = tr("```entfernen\n{\"pages\": \"3-5, 8\"}\n```");
+  ok(JSON.stringify(t.request.pages) === "[3,4,5,8]", "Seiten als Text mit Bereich", t);
+  t = tr("Text\n```Entfernen\n{\"alle\": true}");
+  ok(t.text === "Text" && t.request.all, "nicht geschlossen, groß geschrieben", t);
+  ok(tr("nur Text").request === null && tr("nur Text").text === "nur Text", "ohne Block: nichts");
+  t = tr("```entfernen\n{\"seiten\": [\"x\"]}\n```");
+  ok(t.request && !t.request.all && t.request.pages.length === 0, "unklare Seiten: nichts (nicht alles)", t);
+  ok(tr("```entfernen\n{\"alle\": false}\n```").request === null, "alle: false heißt nichts");
+  t = tr("Satz.\n```entfernen\n{\"alle\":true}\n```\n```notizen\n[]\n```");
+  ok(t.request.all && t.text.includes("```notizen"), "Block mit Notizen bleibt im Text", t);
+
+  // Seite eines Strichs: Notizbuch (A4 ohne Ende) und PDF (Seitenhöhen)
+  const at = (y) => ({ p: [[10, y - 5], [20, y + 5]] });
+  ok([at(100), at(A4 + 20), at(2 * A4 + 100)].map((w) => A.strokePage(w)).join() === "1,2,3", "Notizbuch: Seite nach der Mitte des Strichs");
+  ok([at(100), at(600), at(900)].map((w) => A.strokePage(w, [500, 300])).join() === "1,2,3", "PDF: nach den Seitenhöhen, danach eine Seite mehr");
+
+  ok(A.removalNote({ removed: 12, total: 12 }, { all: true, pages: [] }).includes("entfernt: 12 Striche"), "Hinweis: wie viel");
+  ok(A.removalNote({ removed: 1, total: 3 }, { all: false, pages: [2] }).includes("auf Seite 2 entfernt: 1 Strich"), "Hinweis: Seite, Einzahl");
+  ok(A.removalNote({ removed: 0, total: 0 }, { all: true, pages: [] }).includes("nicht gekennzeichnet"), "Hinweis: nichts gekennzeichnet, ältere Notizen");
+  ok(A.removalNote({ removed: 0, total: 4 }, { all: false, pages: [3, 5] }).includes("Auf den Seiten 3 und 5 steht keine"), "Hinweis: auf diesen Seiten nichts",
+    A.removalNote({ removed: 0, total: 4 }, { all: false, pages: [3, 5] }));
+  ok(A.removalNote({ removed: 0, total: 0 }, { all: false, pages: [] }).includes("nicht klar"), "Hinweis: Seiten unklar");
+  ok(A.removalNote({ error: "offline" }, { all: true, pages: [] }).includes("offline"), "Hinweis: Fehler");
+
+  // removeInk gegen einen nachgebauten Server: Seiten in Stücken, gelöschte Striche, Sicherung
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tinte-entfernen-"));
+  const mk = (y, mine) => JSON.stringify({ ink: "com.apple.ink.pen", c: [0, 0, 0, 1], p: at(y).p, ...(mine ? { by: "claude" } : {}) });
+  const server = new Map([["c1", mk(100, true)], ["c2", mk(300, true)], ["c3", mk(A4 + 50, true)], ["m1", mk(120, false)], ["m2", mk(A4 + 60, false)]]);
+  const calls = [];
+  const api = async (method, url, opts = {}) => {
+    calls.push([method, url]);
+    if (method === "GET") {
+      const since = Number(new URL(url, "http://x").searchParams.get("since"));
+      const list = [...server].map(([id, data], i) => ({ seq: i + 1, id, data }));
+      if (since === 0) list.unshift({ seq: 0.5, id: "gone", data: null });
+      const page = list.filter((c) => c.seq > since).slice(0, 2);
+      return { data: { changes: page, more: page.length === 2, last: page.at(-1)?.seq ?? since, top: list.length } };
+    }
+    for (const id of opts.json.remove) server.delete(id);
+    return { data: { changes: [] } };
+  };
+  const ink = A.create({ api, log: () => {}, getConfig: () => ({}) });
+  const job = { doc: { id: "doc1", hasPDF: false } };
+  let res = await ink.removeInk(job, {}, { all: false, pages: [2] }, dir);
+  ok(res.removed === 1 && res.total === 3 && !server.has("c3") && server.has("m2") && server.has("c1"), "nur Seite 2, nur Claudes Strich", { res, left: [...server.keys()] });
+  res = await ink.removeInk(job, {}, { all: true, pages: [] }, dir);
+  ok(res.removed === 2 && [...server.keys()].join() === "m1,m2", "alles von Claude weg, seine Striche bleiben", [...server.keys()]);
+  const backups = fs.readdirSync(path.join(dir, "claude-tinte-entfernt"));
+  const saved = backups.flatMap((f) => JSON.parse(fs.readFileSync(path.join(dir, "claude-tinte-entfernt", f), "utf8")));
+  ok(backups.length === 2 && saved.length === 3 && saved.every((x) => JSON.parse(x.data).by === "claude"), "Sicherung je Mal, mit id und Daten", backups);
+  res = await ink.removeInk(job, {}, { all: true, pages: [] }, dir);
+  ok(res.removed === 0 && res.total === 0, "danach nichts mehr", res);
+  res = await ink.removeInk({ doc: { id: "doc1", hasPDF: true } }, { pdf: "dokument.pdf", pdfOld: true }, { all: false, pages: [1] }, dir);
+  ok(res.pagesUnknown === true, "PDF vom Stand vor der Seitenänderung: Seiten unbekannt", res);
+  const n = calls.length;
+  res = await ink.removeInk(job, {}, { all: false, pages: [] }, dir);
+  ok(res.removed === 0 && calls.length === n, "unklare Seiten: fragt den Server gar nicht");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
