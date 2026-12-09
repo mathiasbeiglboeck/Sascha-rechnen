@@ -27,6 +27,8 @@ final class ToolState: ObservableObject {
     static let fineIndex = 0
     /// Durchmesser der Punkte, die in der Leiste für die Dicken stehen: gleiche Schritte wie die Wurzel der Dicke
     static let widthDots: [CGFloat] = [3, 6.5, 10, 13.5, 17]
+    /// Beim Radieren stehen die Dicken als Ringe für seine Größe: etwas größer, damit auch der kleinste ein Ring bleibt
+    static let eraserDots: [CGFloat] = [6, 8.5, 11, 13.5, 17]
     /// Radius des Radierers je Dicke, in Bildschirmpunkten (Wunsch 9.12.: „dass sich die eingestellte Dicke auch auf
     /// den Radierer bezieht“). Die mittlere Stufe, mit der jedes Dokument beginnt, ist so groß wie der Radierer bis
     /// dahin (8); darunter kleiner zum genauen Radieren, darüber je doppelt so groß zum Wegwischen
@@ -733,7 +735,7 @@ struct ToolBar: View {
     private var widthButtons: some View {
         ForEach(ToolState.widths.indices, id: \.self) { i in
             let selected = tools.widthIndex == i
-            let d = ToolState.widthDots[i]
+            let d = (tools.mode == .eraser ? ToolState.eraserDots : ToolState.widthDots)[i]
             Group {
                 if tools.mode == .eraser {
                     Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0.35), lineWidth: 1.5)
@@ -772,7 +774,8 @@ struct ToolBar: View {
                 }
             } label: {
                 Self.dot(colorScheme == .dark ? .white : UIColor(white: 0.1, alpha: 1),
-                         diameter: ToolState.widthDots[tools.widthIndex], ring: tools.mode == .eraser).cell(wide)
+                         diameter: (tools.mode == .eraser ? ToolState.eraserDots : ToolState.widthDots)[tools.widthIndex],
+                         ring: tools.mode == .eraser).cell(wide)
             }
         }
     }
