@@ -38,11 +38,13 @@ final class ToolState: ObservableObject {
     @Published var viewOnly = UIDevice.current.userInterfaceIdiom == .phone
     @Published var menusHidden = false
     /// Am iPad mit der eigenen Zeile: Antippen des Datums blendet die Leiste aus und wieder ein (Wunsch 25.11., für das
-    /// iPad mini ohne Drücken am Pencil). Uhrzeit, Datum und Akku bleiben dabei stehen, die Tabs gehen mit der Leiste
+    /// iPad mini ohne Drücken am Pencil). Uhrzeit, Datum und Akku bleiben dabei stehen, die Tabs gehen mit der Leiste.
+    /// Nicht in Walters App: Dort bleibt die Leiste immer stehen (Wunsch 9.12.)
     @Published var barHidden = false
     /// Am iPad wählbar: eingeklappte Leiste mit nur Radierer und Ausklappen (für Stifte ohne Drücken, z. B. am
-    /// iPad mini mit dem einfachen Pencil). Bleibt auf dem Gerät gespeichert.
-    @Published var menuCollapsed = UserDefaults.standard.bool(forKey: "menuCollapsed") {
+    /// iPad mini mit dem einfachen Pencil). Bleibt auf dem Gerät gespeichert. Walters App hat kein Einklappen und
+    /// startet immer ausgeklappt, auch wenn ein früherer Build sie eingeklappt gespeichert hat
+    @Published var menuCollapsed = !Edition.isWalter && UserDefaults.standard.bool(forKey: "menuCollapsed") {
         didSet { UserDefaults.standard.set(menuCollapsed, forKey: "menuCollapsed") }
     }
     /// Kurzer Hinweis, wenn bei ausgeblendeten Menüs das Werkzeug wechselt
@@ -124,8 +126,15 @@ final class ToolState: ObservableObject {
     }
 
     /// Drücken am Pencil Pro: alle Menüs aus und wieder ein. Ist nur die Leiste mit dem Datum ausgeblendet, holt ein
-    /// Drücken sie zurück (statt auch noch die Zeile auszublenden); beim Einblenden kommt sie ohnehin mit
+    /// Drücken sie zurück (statt auch noch die Zeile auszublenden); beim Einblenden kommt sie ohnehin mit. In Walters
+    /// App blendet das Drücken nichts aus (Wunsch 9.12.: das Menü bleibt immer eingeblendet), es holt höchstens alles
+    /// zurück
     func toggleMenus() {
+        if Edition.isWalter {
+            menusHidden = false
+            barHidden = false
+            return
+        }
         if barHidden && !menusHidden {
             barHidden = false
             return
@@ -178,8 +187,11 @@ struct EditorView: View {
         if tools.overviewShown { tools.overviewShown = false }
         tabs.closeEditor()
     }
-    /// Datum: Leiste aus und wieder ein
-    private func tapDate() { tools.barHidden.toggle() }
+    /// Datum: Leiste aus und wieder ein (nicht in Walters App: Dort bleibt sie stehen, und das Datum ist kein Knopf)
+    private func tapDate() {
+        guard !Edition.isWalter else { return }
+        tools.barHidden.toggle()
+    }
     /// WLAN und Akku: Stift ↔ Radierer, wie Doppeltippen am Pencil
     private func tapDevice() { tools.toggleEraser() }
 
@@ -191,8 +203,8 @@ struct EditorView: View {
                     if !tools.menusHidden {
                         VStack(spacing: 6) {
                             if ownStatusLine {
-                                StatusLine(tabs: tabs, showTabs: tabsShown,
-                                           onClock: { tapClock() }, onDate: { tapDate() }, onDevice: { tapDevice() })
+                                StatusLine(tabs: tabs, showTabs: tabsShown, onClock: { tapClock() },
+                                           onDate: Edition.isWalter ? nil : { tapDate() }, onDevice: { tapDevice() })
                             } else if tabsShown {
                                 TabStrip(tabs: tabs)
                                     .transition(.opacity)
@@ -311,10 +323,10 @@ struct EditorView: View {
                 default: break
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    NSLog("Status-Debug: %@ → Editor %@, Leiste %@, Menüs %@, Übersicht %@, Werkzeug %@, Hinweis %@", tap,
-                          tabs.editorShown ? "offen" : "zu", tools.barHidden ? "aus" : "an",
-                          tools.menusHidden ? "aus" : "an", tools.overviewShown ? "offen" : "zu", "\(tools.mode)",
-                          tools.flash ?? "-")
+                    NSLog("Status-Debug: %@ → Editor %@, Leiste %@ (eingeklappt %@), Menüs %@, Übersicht %@, Werkzeug %@, Hinweis %@",
+                          tap, tabs.editorShown ? "offen" : "zu", tools.barHidden ? "aus" : "an",
+                          tools.menuCollapsed ? "ja" : "nein", tools.menusHidden ? "aus" : "an",
+                          tools.overviewShown ? "offen" : "zu", "\(tools.mode)", tools.flash ?? "-")
                 }
                 return
             }
@@ -484,7 +496,8 @@ struct ToolBar: View {
                 divider
                 Button { tools.viewOnly = true } label: { Image(systemName: "eye").cell(wide) }
             }
-            if isPad {
+            // Einklappen nur in Mathias' App: In Walters App bleibt die Leiste immer ganz (Wunsch 9.12.)
+            if isPad && !Edition.isWalter {
                 divider
                 Button { tools.menuCollapsed = true } label: {
                     Image(systemName: "arrow.down.right.and.arrow.up.left").cell(wide)
