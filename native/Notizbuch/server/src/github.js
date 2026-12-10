@@ -30,8 +30,9 @@ export function setupGitHub(sql) {
     created REAL NOT NULL, updated REAL NOT NULL)`);
 }
 
-// Ein Abholen, das so lange (Sekunden) ohne Ergebnis läuft, gilt als abgebrochen und darf neu beginnen
-const CLAIM_TIMEOUT = 120;
+// Ein Abholen, das so lange (Sekunden) ohne Ergebnis läuft, gilt als abgebrochen und darf neu beginnen (die Meldung von
+// GitHub holt im Hintergrund, und der läuft höchstens 30 s nach der Antwort; notizbuch_github_abholen wartet 45 s)
+const CLAIM_TIMEOUT = 40;
 // Tickets merkt sich der Server so lange (Sekunden), dann fallen sie weg
 const TICKET_TTL = 7 * 86400;
 

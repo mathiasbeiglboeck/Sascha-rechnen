@@ -671,24 +671,19 @@ const postJSON = (store, path, data) => api(store, "POST", path, JSON.stringify(
 /// Durable Object sorgt dafür, dass nur einer holt (gh_tickets); wer zu spät kommt, bekommt das Ergebnis des anderen.
 /// Gibt den Text fürs Modell zurück oder wirft (isError)
 export async function githubPickup(env, store, ticket, opts, via) {
-  const { data: claim } = await postJSON(store, "/api/github/holen", { ticket, title: opts?.title, projekt: opts?.projekt });
-  if (claim.state === "fertig") {
-    if (!claim.ok) throw new Error(claim.ergebnis);
-    return claim.ergebnis;
-  }
-  if (claim.state === "laeuft") {
-    if (via === "hook") return null;
-    // Die Meldung von GitHub war schneller und holt gerade: kurz warten, dann ihr Ergebnis
-    for (let i = 0; i < 12; i++) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const { data: st } = await api(store, "GET", `/api/github/ticket/${ticket}`);
-      if (st.status === "fertig") {
-        if (!st.ok) throw new Error(st.ergebnis);
-        return st.ergebnis;
-      }
-      if (st.status !== "holt") return githubPickup(env, store, ticket, opts, via);
+  let claim;
+  for (let i = 0; ; i++) {
+    ({ data: claim } = await postJSON(store, "/api/github/holen", { ticket, title: opts?.title, projekt: opts?.projekt }));
+    if (claim.state === "fertig") {
+      if (!claim.ok) throw new Error(claim.ergebnis);
+      return claim.ergebnis;
     }
-    return "Wird gerade abgeholt (GitHub hat den Upload gemeldet); in einer Minute ist es im Notizbuch.";
+    if (claim.state === "los") break;
+    // Ein anderer holt gerade (meist die Meldung von GitHub): auf sein Ergebnis warten. Bleibt er hängen (etwa weil die
+    // Laufzeit nach der Antwort an GitHub endete), darf nach CLAIM_TIMEOUT (github.js) dieser hier übernehmen
+    if (via === "hook") return null;
+    if (i >= 30) return "Wird gerade abgeholt (GitHub hat den Upload gemeldet); in einer Minute ist es im Notizbuch.";
+    await new Promise((r) => setTimeout(r, 1500));
   }
   const out = await deliverBranch(env, store, ticket, claim).catch((e) => ({ ok: false, retry: true, text: String(e?.message || e) }));
   await postJSON(store, "/api/github/ergebnis", { ticket, status: out.retry ? "neu" : "fertig", ok: out.ok, ergebnis: out.text });
