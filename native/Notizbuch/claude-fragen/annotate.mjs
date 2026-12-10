@@ -446,7 +446,8 @@ export function latexNotes(items, { info, file = null, anchor = null, spot = nul
       target = marked();
       if (!target) { missing.push({ item: raw, why: "markierte Stelle nicht gefunden" }); return; }
     } else {
-      const f = src == null ? file : findFile(src);
+      // Ohne Datei: die des Dokuments; ein Code-Ordner („code/plotting/“) hat keine eine, dann die der markierten Stelle
+      const f = src == null ? (file && !String(file).endsWith("/") ? file : spot?.file ?? null) : findFile(src);
       if (!f || !byFile.has(f)) { missing.push({ item: raw, why: `Datei ${src ?? file ?? "?"} nicht im Dokument` }); return; }
       if (!(from >= 1)) { missing.push({ item: raw, why: "ohne Zeile" }); return; }
       const to0 = Math.round(num(n.bis ?? n.to ?? n.until));

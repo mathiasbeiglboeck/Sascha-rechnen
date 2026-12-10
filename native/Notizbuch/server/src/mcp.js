@@ -58,13 +58,15 @@ ist. Wie der Mac mit dem Ordner arbeitet, steht hier; das musst du nicht erst he
   oneside und geometry right=6.5cm), liest den Text der Hauptdatei mit \\input, statt ihn zu kopieren (Vorlage:
   antrag_full_v4_breiter_rand.tex im Projekt „Exciting Games LaTeX“). Nur Textdateien (.tex .bib .md .txt .sty .cls
   .bst .csv .py), Abbildungen also etwa als TikZ.
-- Python: Ebenso ist jede .py direkt in einem Mac-Ordner mit LaTeX-Dokumenten ein eigenes Dokument (Titel = Dateiname
-  samt .py): der Code mit Zeilennummern und Farben auf A4, rechts Platz für seine Notizen, die beim Neusetzen mit ihren
-  Codezeilen mitwandern. Schreiben wie eine .tex (ganzer Inhalt); ausgeführt wird sie am Mac nicht.
-- Danach prüfen: notizbuch_projekte zeigt je Dokument aus_latex und gesetzt, und latex_fehler für jede .tex (oder .py),
-  die sich gerade nicht setzen lässt (im Notizbuch bleibt dann der letzte gute Stand).
+- Python: In einem Mac-Ordner mit LaTeX-Dokumenten steht auch der Python-Code im Notizbuch, mit Zeilennummern und Farben
+  auf A4, rechts Platz für seine Notizen, die beim Neusetzen mit ihren Codezeilen mitwandern: jede .py direkt im Ordner
+  als eigenes Dokument (Titel = Dateiname samt .py), und je Unterordner mit .py ein Dokument mit allen .py darin
+  untereinander (aus_latex etwa „code/plotting/“, Titel „code › plotting (Python)“); eine neue .py dort kommt von selbst
+  dazu. Schreiben wie eine .tex (ganzer Inhalt); ausgeführt wird der Code am Mac nicht.
+- Danach prüfen: notizbuch_projekte zeigt je Dokument aus_latex und gesetzt, und latex_fehler für jede .tex (oder jeden
+  Code), die sich gerade nicht setzen lässt (im Notizbuch bleibt dann der letzte gute Stand).
 - notizbuch_projekt_dokument_entfernen löscht ein Dokument aus dem Ordner, nur wenn nichts darauf steht (sonst entscheidet
-  Mathias in der App). Ein Dokument aus LaTeX bleibt, solange seine .tex (oder .py) direkt im Mac-Ordner liegt.`;
+  Mathias in der App). Ein Dokument aus LaTeX bleibt, solange seine .tex direkt im Mac-Ordner liegt (bei Code: seine .py).`;
 
 const TOOLS = [
   {
@@ -241,9 +243,10 @@ const TOOLS = [
     title: "Projekt-Ordner im Notizbuch",
     description:
       "Die Projekt-Ordner in Mathias' Notizbuch: je Ordner der Name des Mac-Ordners, die Dokumente im Notizbuch-Ordner " +
-      "(aus_latex: aus welcher .tex oder .py der Mac es setzt, gesetzt: wann zuletzt), latex_fehler (.tex oder .py, die sich " +
-      "gerade nicht setzen lässt, mit dem Fehler aus dem Log), setzt_latex (welche .tex der Ordner setzt: alle mit " +
-      "\\documentclass direkt im Mac-Ordner und dazu die .py direkt darin, nur die genannten, oder keine), die Textdateien " +
+      "(aus_latex: aus welcher .tex oder .py der Mac es setzt, ein Ordner mit / am Ende für ein Dokument mit allen .py darin, " +
+      "gesetzt: wann zuletzt), latex_fehler (was sich gerade nicht setzen lässt, mit dem Fehler aus dem Log), setzt_latex " +
+      "(welche .tex der Ordner setzt: alle mit \\documentclass direkt im Mac-Ordner und dazu seinen Python-Code, nur die " +
+      "genannten, oder keine), die Textdateien " +
       "im Mac-Ordner und die Lieferungen über den Connector.",
     inputSchema: { type: "object", properties: { projekt: { type: "string", description: "nur dieses Projekt (optional)" } } },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -292,7 +295,8 @@ const TOOLS = [
       ".bst .csv .py, nie notizbuch.json. Der Mac legt sie ab, sobald er wach ist (meist binnen Sekunden), mit einem " +
       "git-Commit (rückgängig machbar); eine .tex oder .py setzt er neu ins Notizbuch, Mathias' Notizen wandern mit. Eine " +
       "neue .tex mit \\documentclass direkt im Mac-Ordner wird ein neues Dokument (Titel = Dateiname ohne .tex), ebenso " +
-      "eine neue .py direkt in einem Ordner mit LaTeX-Dokumenten (Titel samt .py); das Layout (Ränder, oneside/twoside) " +
+      "eine neue .py direkt in einem Ordner mit LaTeX-Dokumenten (Titel samt .py); eine neue .py in einem Unterordner " +
+      "kommt ins Dokument dieses Unterordners (etwa „code › plotting (Python)“); das Layout (Ränder, oneside/twoside) " +
       "legt die .tex selbst fest. Eine bestehende Datei vorher mit notizbuch_projekt_datei_lesen holen. " +
       "Ob es geklappt hat (gesetzt, latex_fehler): notizbuch_projekte.",
     inputSchema: {
@@ -314,7 +318,7 @@ const TOOLS = [
       "Löscht ein Dokument aus dem Notizbuch-Ordner eines Projekts (wie Löschen in der App, auf allen Geräten), etwa einen " +
       "überholten PDF- oder Markdown-Abzug. Nur wenn nichts darauf steht: Hat Mathias darauf geschrieben (Striche) oder " +
       "hängen Sprechblasen daran, lehnt es ab, dann entscheidet er in der App. Ein Dokument, das der Mac aus LaTeX setzt " +
-      "(aus_latex), kommt wieder, solange seine .tex oder .py direkt im Mac-Ordner liegt: auch das lehnt es ab. Titel genau wie in " +
+      "(aus_latex), kommt wieder, solange seine .tex oder .py im Mac-Ordner liegt: auch das lehnt es ab. Titel genau wie in " +
       "notizbuch_projekte.",
     inputSchema: {
       type: "object",
@@ -597,7 +601,8 @@ async function callTool(name, a, { env, store, origin }) {
               ...(d.neu ? { neue_fassung_wartet: true } : {}) };
           });
         const fehler = p.latex.filter((x) => x.fehler).map((x) => ({ datei: x.datei, fehler: x.fehler }));
-        const setzt = p.setzt === "alle" ? "alle .tex mit \\documentclass direkt im Mac-Ordner, dazu die .py direkt darin"
+        const setzt = p.setzt === "alle" ? "alle .tex mit \\documentclass direkt im Mac-Ordner, dazu sein Python-Code (jede .py direkt " +
+          "darin einzeln, je Unterordner mit .py ein Dokument)"
           : p.setzt === "keine" ? "keine (LaTeX ist hier abgeschaltet)" : Array.isArray(p.setzt) ? (p.setzt.length ? p.setzt : "keine") : undefined;
         const ops = data.ops.filter((o) => o.k === p.k).map((o) => ({ pfad: o.pfad, status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
           zeit: new Date(o.created * 1000).toISOString() }));

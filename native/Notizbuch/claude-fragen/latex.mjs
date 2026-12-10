@@ -28,8 +28,73 @@ let Py = null;
 try { Py = await import("./python.mjs"); } catch { Py = null; }
 /// Eine .py, die als Dokument ins Notizbuch kommt (statt einer .tex)
 export const isPy = (file) => /\.py$/i.test(String(file || ""));
+/// Ein Code-Ordner als ein Dokument: alle .py eines Unterordners untereinander (Schlüssel „code/plotting/“, mit /)
+export const isPyDir = (file) => typeof file === "string" && file.endsWith("/");
+/// Ein Dokument aus Python-Code (eine .py oder ein Code-Ordner)
+export const isCode = (file) => isPy(file) || isPyDir(file);
 /// Ob .py-Dateien Dokumente werden (python.mjs geladen)
 export const pythonOn = () => Boolean(Py);
+
+/// Name des Ordners unter .notizbuch, in dem der Helfer ein Dokument führt: bei einer .tex ihr Name ohne .tex, bei Code
+/// flach und ohne Leerzeichen (code/plotting/ → code--plotting.py-ordner), mit Kennung, wenn etwas ersetzt wurde
+export function docName(file) {
+  if (!isCode(file)) return String(file).replace(/\.tex$/, "");
+  const flat = (isPyDir(file) ? file.slice(0, -1) : file).split("/").join("--") + (isPyDir(file) ? ".py-ordner" : "");
+  const safe = flat.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9._-]+/g, "_");
+  return safe === flat ? flat : `${safe}-${createHash("sha1").update(file).digest("hex").slice(0, 6)}`;
+}
+
+/// Titel eines Code-Dokuments im Notizbuch: eine .py mit Endung (so sieht man, dass es Code ist), ein Code-Ordner mit
+/// seinem Pfad und „(Python)“. Ohne „/“ (die App legt beim Teilen eine Datei mit dem Titel als Namen an)
+export function codeTitle(file) {
+  const parts = (isPyDir(file) ? file.slice(0, -1) : file).split("/");
+  return parts.join(" › ") + (isPyDir(file) ? " (Python)" : "");
+}
+
+// Ordner, deren .py nie Dokumente werden: Pakete, virtuelle Umgebungen, Ausgaben, Konflikt-Kopien aus iCloud
+const CODE_SKIP = new Set(["node_modules", "__pycache__", "venv", "env", "site-packages", "dist-packages", "build", "dist",
+  "Conflicts"]);
+/// Ob eine .py Code enthält: leere (etwa __init__.py) zählen in einem Code-Ordner nicht, ein Ordner nur mit ihnen ist keiner
+function hasCode(file) {
+  try {
+    const size = fs.statSync(file).size;
+    return size > 64 || (size > 0 && fs.readFileSync(file, "utf8").trim() !== "");
+  } catch { return false; }
+}
+const NATURAL = new Intl.Collator("en", { numeric: true }).compare;
+const scans = new Map(); // Projektordner → {at, dirs}
+const SCAN_MS = 20000;
+/// Vergisst die gemerkten Code-Ordner (Tests)
+export function forgetScans() { scans.clear(); }
+/// Die Unterordner eines Projekts mit .py (bis Tiefe 4, ohne Verstecktes und CODE_SKIP): Map „code/plotting/“ → seine
+/// .py (relativ, Zahlen der Größe nach sortiert). Höchstens alle 20 s neu gelesen (der Helfer fragt alle paar Sekunden)
+export function codeDirs(dir) {
+  const c = scans.get(dir);
+  if (c && Date.now() - c.at < SCAN_MS) return c.dirs;
+  const dirs = new Map();
+  let budget = 3000; // höchstens so viele Ordner lesen
+  const walk = (rel, depth) => {
+    if (budget-- <= 0) return;
+    let entries = [];
+    try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { return; }
+    const pys = [];
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (e.name.startsWith(".")) continue;
+      const sub = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { if (depth < 4 && !CODE_SKIP.has(e.name)) walk(sub, depth + 1); }
+      else if (rel && e.isFile() && isPy(e.name) && hasCode(path.join(dir, sub))) pys.push(sub);
+    }
+    // Wie man sie liest: fig2.py vor fig10.py
+    if (pys.length) dirs.set(rel + "/", pys.sort(NATURAL));
+  };
+  walk("", 0);
+  scans.set(dir, { at: Date.now(), dirs });
+  return dirs;
+}
+/// Die .py eines Dokuments: eine .py allein, bei einem Code-Ordner alle darin (wie codeDirs)
+export function codeFiles(project, file) {
+  return isPyDir(file) ? codeDirs(project.dir).get(file) || [] : [file];
+}
 
 // ---------- Die lange Seite ----------
 
@@ -499,14 +564,29 @@ export function findProjects(roots, log = null) {
 }
 
 /// Haupt-.tex eines Projekts: die in notizbuch.json genannten, sonst jede .tex direkt im Ordner mit \documentclass.
-/// Dazu jede .py direkt im Ordner (Mathias' Wunsch 10.12.), in LaTeX-Ordnern: einem iCloud-Projekt oder einem Ordner
-/// mit mindestens einer solchen .tex ("python": true auch sonst, "python": false nie)
+/// Dazu Python (Mathias' Wunsch 10.12.) in LaTeX-Ordnern (einem iCloud-Projekt oder einem Ordner mit mindestens einer
+/// solchen .tex): jede .py direkt im Ordner als eigenes Dokument, und je Unterordner mit .py ein Dokument mit allen
+/// darin (Code-Ordner, Schlüssel „code/plotting/“). notizbuch.json "python": true auch ohne LaTeX, false nie, eine
+/// Liste nur das Genannte ("x.py", "code/x.py" je ein Dokument, "code/plotting" ein Code-Ordner)
 export function mainFiles(project) {
   // Jeder Projekt-Ordner setzt seine .tex (seit 2.12. eine Sorte Projekt-Ordner; "latex": false schaltet es ab)
   if (project.cfg?.latex === false) return [];
-  const py = Py && project.cfg?.python !== false;
+  const want = project.cfg?.python;
+  const py = Boolean(Py) && want !== false;
+  // Genannter Code: Dateien (.py) und Ordner (Schlüssel mit / am Ende; nur Ordner, in denen es .py gibt, siehe codeDirs)
+  const named = (list) => {
+    const out = list.filter((f) => typeof f === "string" && f.trim())
+      .map((f) => f.trim().replace(/\\/g, "/").replace(/^(\.?\/)+/, "").replace(/\/+$/, ""))
+      .filter((f) => f && !/(^|\/)\.\.(\/|$)/.test(f))
+      .map((f) => (isPy(f) ? f : f + "/"));
+    if (!out.some(isPyDir)) return [...new Set(out)];
+    const dirs = codeDirs(project.dir);
+    return [...new Set(out.filter((f) => isPy(f) || dirs.has(f)))];
+  };
   if (Array.isArray(project.files)) {
-    return project.files.filter((f) => typeof f === "string" && (f.endsWith(".tex") || (py && isPy(f) && !/[/\\]/.test(f))));
+    const tex = project.files.filter((f) => typeof f === "string" && f.endsWith(".tex"));
+    const code = py ? named(project.files.filter((f) => typeof f === "string" && !f.endsWith(".tex"))) : [];
+    return [...tex, ...code];
   }
   let names = [];
   try { names = fs.readdirSync(project.dir); } catch { return []; }
@@ -516,11 +596,14 @@ export function mainFiles(project) {
       return /^[^%\n]*\\documentclass/m.test(head);
     } catch { return false; }
   });
-  const latexFolder = tex.length > 0 || Boolean(project.cfg?.icloudOrdner) || project.cfg?.python === true;
-  const pys = py && latexFolder ? names.filter((n) => isPy(n) && !n.startsWith(".")).filter((n) => {
+  if (!py) return tex.sort();
+  if (Array.isArray(want)) return [...tex.sort(), ...named(want).sort()];
+  const latexFolder = tex.length > 0 || Boolean(project.cfg?.icloudOrdner) || want === true;
+  if (!latexFolder) return tex.sort();
+  const pys = names.filter((n) => isPy(n) && !n.startsWith(".")).filter((n) => {
     try { return fs.statSync(path.join(project.dir, n)).isFile(); } catch { return false; }
-  }) : [];
-  return [...tex, ...pys].sort();
+  });
+  return [...tex, ...pys].sort().concat([...codeDirs(project.dir).keys()].sort());
 }
 
 /// Die Quelldateien, die ein Lauf gelesen hat und die im Projekt liegen (aus der .fls von latexmk), relativ
@@ -761,9 +844,11 @@ This folder belongs to the notebook folder "${folder}" in ${who}'s notebook app 
   example a wide right margin on every page for handwritten comments: oneside, geometry right=6.5cm) reads the main file
   with \\input instead of copying its text. The A4 PDF is typeset again after every change of the .tex or of a file it
   reads; if LaTeX fails, the error is in .notizbuch/<name>/fehler.txt and the notebook keeps the last good version.
-- Every .py directly in this folder is a document too (title: the file name with .py): the code with line numbers and
-  colours on A4, a wide right margin for ${who}'s notes, which stay with their code lines. Suggestions there are a
-  comment block "# Suggestion:" below the lines it would replace.
+- Python code is in the notebook too: every .py directly in this folder as a document of its own (title: the file name
+  with .py), and every subfolder with .py files as one document with all of them, one after the other (title for
+  example "code › plotting (Python)", each file under its name). The code is shown with line numbers and colours on A4,
+  with a wide right margin for ${who}'s notes, which stay with their code lines. Suggestions there are a comment block
+  "# Suggestion:" below the lines it would replace.
 - Threads of a claude.ai project work here through the notebook connector: notizbuch_projekt_datei_lesen/_schreiben for
   the files, notizbuch_projekte to check that a .tex was typeset (gesetzt, latex_fehler), and
   notizbuch_projekt_dokument_entfernen to remove a document that has no handwritten notes. A PDF or Markdown put into the
@@ -1201,12 +1286,12 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   }
 
   function docDir(project, file) {
-    return path.join(project.dir, ".notizbuch", file.replace(/\.tex$/, ""));
+    return path.join(project.dir, ".notizbuch", docName(file));
   }
   /// Ansicht „a4“ (Standard): das A4-PDF ohne obere und untere Ränder gestapelt; „lang“: eine lange Seite (viewOf)
   const isA4 = (project) => viewOf(project.cfg) === "a4";
-  /// Ansicht eines Dokuments: eine .py immer „a4“ (ihr Listing hat keine lange Seite)
-  const a4For = (project, file) => isPy(file) || isA4(project);
+  /// Ansicht eines Dokuments: Code immer „a4“ (sein Listing hat keine lange Seite)
+  const a4For = (project, file) => isCode(file) || isA4(project);
   /// SyncTeX des Stands, der gerade im Notizbuch liegt (sync.json: Ansicht „a4“, synctex.gz: lange Seite), oder null
   function standSync(dir) {
     try {
@@ -1464,23 +1549,35 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const a4dir = path.join(dir, "a4");
     fs.mkdirSync(a4dir, { recursive: true });
     fs.writeFileSync(path.join(project.dir, ".notizbuch", "nb-geo.tex"), Stapel.GEO_PRETEX);
-    // Eine .py: ihr Listing (python.mjs) als python.tex daneben setzen; SyncTeX danach auf die Zeilen der .py umrechnen
+    // Code (eine .py oder ein Code-Ordner): das Listing (python.mjs) als python.tex daneben setzen; SyncTeX danach auf
+    // die Zeilen der .py umrechnen
     let main = file, job = file.replace(/\.tex$/, ""), py = null;
-    if (isPy(file)) {
-      if (!Py) return { ok: false, fls: "", log: "", inputs: [file], error: "python.mjs fehlt im Helfer" };
-      let text;
-      try { text = fs.readFileSync(path.join(project.dir, file), "utf8"); } catch (e) {
-        return { ok: false, fls: "", log: "", inputs: [file], error: `${file} not readable (${e.code || e.message})` };
+    if (isCode(file)) {
+      const list = codeFiles(project, file);
+      const fail = (error) => ({ ok: false, fls: "", log: "", inputs: list, error });
+      if (!Py) return fail("python.mjs fehlt im Helfer");
+      const many = isPyDir(file), files = [];
+      for (const rel of list) {
+        let text;
+        try { text = fs.readFileSync(path.join(project.dir, rel), "utf8"); } catch (e) {
+          if (!many) return fail(`${rel} not readable (${e.code || e.message})`);
+          continue;
+        }
+        // In einem Code-Ordner zählen leere Dateien (etwa __init__.py) nicht
+        if (many && !text.trim()) continue;
+        files.push({ rel, name: path.posix.basename(rel), text });
       }
-      const lst = Py.listing(text, file);
-      if (lst.error) return { ok: false, fls: "", log: "", inputs: [file], error: lst.error };
+      if (!files.length) return fail(`${file}: no Python code`);
+      const lst = Py.listingFiles(files, codeTitle(file), { heads: many });
+      if (lst.error) return fail(lst.error);
       const wrapper = path.join(dir, "python.tex");
       let had = null;
       try { had = fs.readFileSync(wrapper, "utf8"); } catch {}
       if (had !== lst.tex) fs.writeFileSync(wrapper, lst.tex);
       main = path.relative(project.dir, wrapper);
       job = "python";
-      py = { text, offset: lst.offset, wrapper };
+      py = { wrapper, inputs: list, quellen: Object.fromEntries(files.map((f) => [f.rel, f.text])),
+        parts: lst.parts.map((pt, i) => ({ ...pt, py: path.join(project.dir, files[i].rel) })) };
     }
     // Ohne Satzspiegel (<job>.nbgeo) neu setzen lassen: Lag die lange Seite davor, steht in a4/ ihr A4-Lauf ohne ihn, und
     // latexmk hielte ihn für aktuell (ein anderes -usepretex merkt es nicht). Dann käme jede Seite samt Rändern ins Notizbuch
@@ -1490,11 +1587,11 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
     const logText = read(".log");
     const ok = res.ok && fs.existsSync(a4pdf) && fs.existsSync(a4sync);
-    // Eine .py liest TeX nicht selbst (das Listing enthält ihren Text): Quelle ist sie allein
-    const pyOut = py ? { inputs: [file], quellen: { [file]: py.text } } : {};
+    // Die .py liest TeX nicht selbst (das Listing enthält ihren Text): Quellen sind sie allein
+    const pyOut = py ? { inputs: py.inputs, quellen: py.quellen } : {};
     if (!ok) return { ok: false, fls: read(".fls"), log: logText, ...pyOut, error: logErrors(logText) || res.output.slice(-1500) };
     let sync = readSynctex(a4sync);
-    if (py) sync = Py.pySync(sync, project.dir, py.wrapper, path.join(project.dir, file), py.offset);
+    if (py) sync = Py.pySync(sync, project.dir, py.wrapper, py.parts);
     const bytes = fs.readFileSync(a4pdf);
     const a4pages = Math.max(1, ...sync.rows.map((x) => x.page));
     const out = path.join(dir, "gestapelt.pdf");
@@ -1652,7 +1749,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const zustand = readJSON(zustandFile, {});
       const t0 = now();
       // Graue Zeile: nur neu, wenn sich die Quellen geändert haben (sonst setzt latexmk nicht neu und das PDF bleibt gleich)
-      const before = (watched.get(key) || {}).inputs || zustand.inputs || [file];
+      const before = (watched.get(key) || {}).inputs || zustand.inputs || (isPyDir(file) ? codeFiles(project, file) : [file]);
       const a4mode = a4For(project, file);
       const view = a4mode ? "a4" : "lang";
       // Ansicht, in der das Dokument gerade im Notizbuch liegt (ältere zustand.json kennen sie nicht: am Stand ablesen)
@@ -1679,8 +1776,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       try { fs.rmSync(path.join(dir, "fehler.txt")); } catch {}
       // Wie die A4-Seiten jetzt liegen (nur Ansicht „a4“): „seiten“, „hoch“, oder „ohne“, wenn das Stapeln nicht ging
       const stackNow = a4mode ? (r.stacked ? stackOf(project.cfg) : "ohne") : null;
-      // Das A4-PDF zum Einreichen neben die .tex (gleicher Name); eine .py bekommt keines (es ersetzte sonst sie selbst)
-      if (r.a4pdf && !isPy(file)) {
+      // Das A4-PDF zum Einreichen neben die .tex (gleicher Name); Code bekommt keines (es ersetzte sonst die .py selbst)
+      if (r.a4pdf && !isCode(file)) {
         try { fs.copyFileSync(r.a4pdf, path.join(project.dir, file.replace(/\.tex$/, ".pdf"))); } catch {}
       }
       const hash = hashFiles(project.dir, inputs) + ":" + createHash("sha256").update(fs.readFileSync(r.pdf)).digest("hex");
@@ -1711,8 +1808,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const lib = (await api("GET", "/api/library")).data.docs || [];
       let meta = zustand.doc && lib.find((d) => d.id === zustand.doc);
       if (meta && meta.deleted) meta = null; // in der App gelöscht: neu anlegen
-      // Titel: der Dateiname ohne .tex, eine .py mit Endung (so sieht man, dass es Code ist)
-      const title = isPy(file) ? file : file.replace(/\.tex$/, "");
+      // Titel: der Dateiname ohne .tex; Code siehe codeTitle
+      const title = isCode(file) ? codeTitle(file) : file.replace(/\.tex$/, "");
       const nowS = now() / 1000;
       const version = Math.max(now(), (meta?.pagesVersion || 0) + 1, (meta?.pdfVersion || 0) + 1);
       let moved = 0, changed = 0, erased = 0, asksMoved = 0;
@@ -1755,7 +1852,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           for (const rel of new Set([...oldFiles.values()])) {
             let before = null, after = "";
             try { before = fs.readFileSync(path.join(dir, "stand", "quellen", rel), "utf8"); } catch {}
-            try { after = fs.readFileSync(path.join(project.dir, rel), "utf8"); } catch {}
+            try { after = r.quellen?.[rel] ?? fs.readFileSync(path.join(project.dir, rel), "utf8"); } catch {}
             if (before !== null) maps.set(rel, lineMap(before, after));
           }
           all = all || await strokes(meta.id);
@@ -1879,7 +1976,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         if (busy.has(key)) continue;
         const w = watched.get(key);
         const zustand = readJSON(path.join(docDir(project, file), "zustand.json"), null);
-        const inputs = w ? w.inputs : [file];
+        // Ein Code-Ordner: welche .py er gerade hat (eine neue darin setzt ihn neu)
+        const inputs = isPyDir(file) ? codeFiles(project, file) : w ? w.inputs : [file];
         const s = stamp(project.dir, inputs);
         if (w && w.stamp === s && zustand) continue;
         // Erst wenn sich eine Weile nichts mehr ändert (Claude schreibt oft mehrere Dateien nacheinander)
@@ -1953,7 +2051,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     let hit = rows.filter((r) => r.bottom >= y0 - 4 && r.top <= y1 + 4);
     // Code (eine .py): genau die Zeilen, deren Mitte in der Stelle liegt (die Zeilen liegen dicht, 4 pt Spielraum nähmen
     // die Nachbarzeile mit); liegt keine Mitte darin, die Zeile, die die Stelle am meisten überdeckt
-    if (isPy(file) && hit.length > 1) {
+    if (isCode(file) && hit.length > 1) {
       const centered = hit.filter((r) => (r.top + r.bottom) / 2 >= y0 - 1 && (r.top + r.bottom) / 2 <= y1 + 1);
       const cover = (r) => Math.min(r.bottom, y1) - Math.max(r.top, y0);
       const best = hit.reduce((a, b) => (cover(b) > cover(a) ? b : a));
@@ -1965,7 +2063,13 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       hit = above ? [above] : rows.filter((r) => r.top > y0).slice(0, 1);
     }
     if (!hit.length) return null;
-    const main = files.get(hit[0].tag);
+    let main = files.get(hit[0].tag);
+    // Ein Code-Ordner: Reicht die Stelle über das Ende einer Datei in die nächste, die Datei mit den meisten Zeilen darin
+    if (isPyDir(file)) {
+      const count = new Map();
+      for (const r of hit) count.set(files.get(r.tag), (count.get(files.get(r.tag)) || 0) + 1);
+      main = [...count].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+    }
     const lines = hit.filter((r) => files.get(r.tag) === main).map((r) => r.line);
     return { file: main, from: Math.min(...lines), to: Math.max(...lines) };
   }
@@ -2042,7 +2146,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       if (!rel.startsWith("..") && !path.isAbsolute(rel) && !rel.startsWith(".notizbuch")) files.set(tag, rel);
     }
     let a4rows = null;
-    if (!isPy(file) && !sync.rows.some((r) => Number.isFinite(r.x) && Number.isFinite(r.w))) {
+    if (!isCode(file) && !sync.rows.some((r) => Number.isFinite(r.x) && Number.isFinite(r.w))) {
       try { a4rows = readSynctex(path.join(dir, "a4", file.replace(/\.tex$/, "") + ".synctex.gz")).rows; } catch {}
     }
     // Die Quellen dieses Stands (stand/quellen/): Formeln stehen in SyncTeX bei der Zeile ihres Endes (annotate.mjs

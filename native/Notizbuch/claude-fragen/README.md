@@ -270,24 +270,36 @@ edit dich zu edits auffordern“.
 
 - Jede .py direkt in einem LaTeX-Ordner wird ein eigenes Dokument (Titel = Dateiname samt `.py`). LaTeX-Ordner heißt:
   mindestens eine .tex mit `\documentclass` direkt darin, oder ein iCloud-Projekt; `"python": true` in `notizbuch.json`
-  auch sonst, `"python": false` nie. In `"dateien"` dürfen .py stehen (nur direkt im Ordner).
+  auch sonst, `"python": false` nie.
+- Code-Ordner (Wahl 10.12.: bei Mathias liegen alle .py in Unterordnern, etwa `SKR LaTeX/code/plotting`): Jeder
+  Unterordner mit .py wird *ein* Dokument mit allen .py darin untereinander, jede unter ihrem Namen als Überschrift und
+  mit eigenen Zeilennummern. Schlüssel in mainFiles: der Ordner mit `/` am Ende (`code/plotting/`), Titel
+  `code › plotting (Python)` (ohne `/`, die App legt beim Teilen eine Datei mit dem Titel an), Ordner unter .notizbuch
+  flach (`code--plotting.py-ordner`, `docName`). `codeDirs` sucht bis Tiefe 4, ohne Verstecktes, `venv`, `env`,
+  `__pycache__`, `site-packages`, `build`, `dist`, `node_modules`, `Conflicts`, und alle 20 s neu (eine neue .py im
+  Ordner kommt so ins selbe Dokument); leere .py (`__init__.py`) zählen nicht. Zusammen höchstens 10000 Zeilen /
+  800 KB. `"python": ["code/plotting", "code/x.py"]` setzt nur das Genannte; in `"dateien"` dürfen .py und Code-Ordner
+  stehen.
 - Gesetzt wird ein Listing, das python.mjs erzeugt (`.notizbuch/<Name>.py/python.tex`, reines ASCII, pdfLaTeX mit
   Latin Modern Mono 9 pt): Zeilennummern, Farben (Schlüsselwörter, Strings, Kommentare, Zahlen, Dekoratoren),
   Umlaute/Griechisch/Pfeile als Zeichen einer Spalte, Unbekanntes (Emoji) als graues Kästchen, lange Zeilen nach 80
   Spalten umgebrochen (Fortsetzung mit ↪). A4 mit breitem rechten Rand (~5 cm) für Notizen, immer Ansicht „a4“ (auch in
   Projekten mit `"ansicht": "lang"`). Jede Codezeile ist genau eine Zeile von python.tex; `pySync` rechnet SyncTeX auf
-  die Zeilen der .py um. Danach geht alles wie bei LaTeX: Striche und Sprechblasen wandern mit ihren Codezeilen,
+  die Zeilen der .py um (bei einem Code-Ordner je Datei unter eigener Nummer, die Überschriften fallen weg; ohne
+  `\input`, darum stören Leerzeichen in Pfaden nicht). Danach geht alles wie bei LaTeX: Striche und Sprechblasen wandern mit ihren Codezeilen,
   Lücken, Typeset, Annotate (`datei` = die .py), die graue Zeile. Kein PDF neben der .py, `__pycache__` wird weder
   gespiegelt noch archiviert.
 - Ask/Edit/Suggestion an einer Stelle nennen dem Claude des Ordners die .py und ihre Zeilen (bei Code nur die Zeilen,
-  deren Mitte in der Markierung liegt). Systemhinweis `PYTHON_RULES` (helfer.mjs): Edit hält den Code lauffähig,
+  deren Mitte in der Markierung liegt; reicht sie in einem Code-Ordner über zwei Dateien, die mit mehr Zeilen darin). Systemhinweis `PYTHON_RULES` (helfer.mjs): Edit hält den Code lauffähig,
   Suggestion schreibt einen Kommentarblock `# Suggestion:` mit dem auskommentierten Ersatzcode unter die Zeilen (das
   Listing zeigt ihn grün), Hakerl/X + Edit übernimmt bzw. verwirft ihn. Ausführen kann der Claude den Code nicht.
 - Größer als 5000 Zeilen oder 400 KB: Fehler in `fehler.txt` (wie eine .tex, die sich nicht setzen lässt).
 - Connector: `.py` darf gelesen und geschrieben werden (Server `WRITE_EXT`, projekte.mjs `TEXT_EXT`); virtuelle
   Umgebungen (`venv`, `env`, `site-packages`) werden nicht gespiegelt.
 
-Tests: `node test/python-test.mjs` (der zweite Teil braucht latexmk und lmodern).
+Tests: `node test/python-test.mjs` (der zweite Teil braucht latexmk und lmodern), der ganze Ablauf mit dem Helfer:
+`BASE=http://127.0.0.1:8791 KEY=testkey node native/Notizbuch/claude-fragen/test/python-helper-test.mjs`. Vor dem
+Einspielen am Mac: `node test/python-probe.mjs` zeigt, welche Dokumente die echten Ordner bekämen, und setzt Kopien.
 
 ### iCloud-Projekte (Wunsch 5.12.) und die Ansicht „a4“ (seit 6.12. für alle LaTeX-Dokumente)
 

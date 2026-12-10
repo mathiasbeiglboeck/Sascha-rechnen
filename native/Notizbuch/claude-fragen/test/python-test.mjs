@@ -151,9 +151,40 @@ const lineOf = (text, needle) => text.split("\n").findIndex((l) => l.includes(ne
   const sync = { inputs: new Map([[1, "/p/./.notizbuch/sim.py/python.tex"], [2, "/usr/share/texmf/lmodern.sty"]]), rows: [
     { tag: 1, line: 40, page: 1, n: 3 }, { tag: 1, line: 41, page: 1, n: 5 }, { tag: 1, line: 42, page: 1, n: 0 },
     { tag: 1, line: 43, page: 1, n: 2 }, { tag: 2, line: 7, page: 1, n: 1 }] };
-  const ps = Py.pySync(sync, "/p", "/p/.notizbuch/sim.py/python.tex", "/p/sim.py", 40);
-  ok(ps.inputs.get(1) === "/p/sim.py" && ps.inputs.get(2) === "/usr/share/texmf/lmodern.sty" &&
-    JSON.stringify(ps.rows.map((r) => [r.tag, r.line])) === JSON.stringify([[1, 1], [1, 3], [2, 7]]), "pySync", ps.rows);
+  const ps = Py.pySync(sync, "/p", "/p/.notizbuch/sim.py/python.tex", [{ from: 41, to: 43, py: "/p/sim.py" }]);
+  ok(ps.inputs.get(3) === "/p/sim.py" && !ps.inputs.has(1) && ps.inputs.get(2) === "/usr/share/texmf/lmodern.sty" &&
+    JSON.stringify(ps.rows.map((r) => [r.tag, r.line])) === JSON.stringify([[3, 1], [3, 3], [2, 7]]), "pySync", ps.rows);
+
+  // Mehrere Dateien (ein Code-Ordner): jede mit ihrem Namen als Überschrift, eigene Zeilennummern, eigene Nummer in SyncTeX
+  const A3 = "import numpy as np\n\nx = np.arange(3)\n", B2 = "def g(y):\n    return y + 1\n", C1 = "print(1)\n";
+  const multi = Py.listingFiles([{ name: "fig_a.py", text: A3 }, { name: "fig_b.py", text: B2 }, { name: "one.py", text: C1 }],
+    "code › plotting (Python)");
+  const ml = multi.tex.split("\n");
+  const [pa, pb, pc] = multi.parts;
+  ok(multi.parts.length === 3 && pa.to - pa.from === 2 && pb.to - pb.from === 1 && pc.to === pc.from && pb.from === pa.to + 2 &&
+    pc.from === pb.to + 2, "Teile: Codezeilen je Datei am Stück, dazwischen die Überschrift", multi.parts);
+  ok(ml[pa.from - 2] === "\\nbH{fig\\_a.{}py}" && ml[pb.from - 2] === "\\nbH{fig\\_b.{}py}" && ml[pc.from - 2] === "\\nbH{one.{}py}",
+    "Überschriften mit dem Dateinamen", [ml[pa.from - 2], ml[pb.from - 2]]);
+  ok(ml[pa.from - 1].startsWith("\\nbR{1}{") && ml[pa.to - 1].startsWith("\\nbR{3}{") && ml[pb.from - 1].startsWith("\\nbR{1}{") &&
+    ml[pb.to - 1].startsWith("\\nbR{2}{") && ml[pc.from - 1].startsWith("\\nbR{1}{"), "Zeilennummern je Datei ab 1",
+    ml.slice(pa.from - 1, pc.to));
+  ok(ml[pa.from - 1].endsWith("\\nobreak") && ml[pa.from].endsWith("\\nobreak") && !ml[pa.to - 1].endsWith("\\nobreak") &&
+    ml[pb.from - 1].endsWith("\\nobreak") && !ml[pb.to - 1].endsWith("\\nobreak") && !ml[pc.from - 1].endsWith("\\nobreak"),
+    "Überschrift bleibt bei den ersten Zeilen, nach der letzten Zeile einer Datei darf die Seite enden", ml.slice(pa.from - 1, pc.to));
+  ok(ml.some((l) => l.includes("\\selectfont code\\nbs{1}") && l.includes("plotting\\nbs{1}(Python)\\hss}")) &&
+    /^[\x00-\x7f]*$/.test(multi.tex), "Titel des Code-Ordners, reines ASCII", ml.find((l) => /selectfont code/.test(l)));
+  const msync = { inputs: new Map([[1, "/p/.notizbuch/code--plotting.py-ordner/python.tex"], [5, "/usr/share/texmf/x.sty"]]),
+    rows: [pa.from - 1, pa.from, pa.to, pb.from - 1, pb.from, pb.to, pc.from].map((line) => ({ tag: 1, line, page: 1, n: 2 })) };
+  const mp = Py.pySync(msync, "/p", "/p/.notizbuch/code--plotting.py-ordner/python.tex", multi.parts.map((x, i) =>
+    ({ ...x, py: `/p/code/plotting/${["fig_a.py", "fig_b.py", "one.py"][i]}` })));
+  ok(JSON.stringify(mp.rows.map((r) => [mp.inputs.get(r.tag).split("/").pop(), r.line])) ===
+    JSON.stringify([["fig_a.py", 1], ["fig_a.py", 3], ["fig_b.py", 1], ["fig_b.py", 2], ["one.py", 1]]) &&
+    new Set(mp.rows.map((r) => r.tag)).size === 3 && mp.rows.every((r) => r.tag > 5), "pySync mit mehreren Dateien (Überschriften fallen weg)",
+    mp.rows);
+  const huge = Py.listingFiles([0, 1, 2].map((i) => ({ name: `p${i}.py`, text: "x = 1\n".repeat(4000) })), "big (Python)");
+  ok(huge.error && /big \(Python\) is too large/.test(huge.error) && Py.MAX_LINES < 4000 * 3 && 4000 < Py.MAX_LINES,
+    "Code-Ordner zu groß: Fehler mit seinem Titel", huge.error);
+  ok(!Py.listing(A3, "a.py").tex.split("\n").some((l) => l.startsWith("\\nbH{")), "eine .py allein: keine Überschrift");
 }
 
 // ---------- welche .py ein Dokument werden (ohne LaTeX) ----------
@@ -182,9 +213,46 @@ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nb-py-")));
   ok(JSON.stringify(L.mainFiles(mk("E", { ordner: "E", icloudOrdner: "Claude icloud/Notizbuch/E" }, { "calc.py": "" }))) ===
     JSON.stringify(["calc.py"]), "iCloud-Projekt: .py auch ohne .tex");
   ok(L.mainFiles(mk("F", { ordner: "F", latex: false }, all)).length === 0, "\"latex\": false: nichts");
-  ok(JSON.stringify(L.mainFiles(mk("G", { ordner: "G", dateien: ["paper.tex", "sim.py", "lib/util.py"] }, all))) ===
-    JSON.stringify(["paper.tex", "sim.py"]), "\"dateien\": .py ja, aus Unterordnern nicht");
+  ok(JSON.stringify(L.mainFiles(mk("G", { ordner: "G", dateien: ["paper.tex", "sim.py", "lib/util.py", "lib", "nope/"] }, all))) ===
+    JSON.stringify(["paper.tex", "sim.py", "lib/util.py"]), "\"dateien\": genannte .py, Ordner nur mit Code darin");
   ok(L.pythonOn(), "python.mjs geladen");
+
+  // .py in Unterordnern: je Ordner ein Dokument (Code-Ordner), ohne Pakete, Caches, Verstecktes, leere Dateien, zu Tiefes
+  const nested = { "paper.tex": tex, "code/__init__.py": "", "code/run.py": "import sys\n", "code/plotting/fig1.py": "a = 1\n",
+    "code/plotting/fig2.py": "b = 2\n", "code/plotting/__init__.py": "\n", "code/plotting/__pycache__/x.py": "c = 3\n",
+    "code/venv/lib/site.py": "d = 4\n", "code/.hidden/h.py": "e = 5\n", "pkg/__init__.py": "  \n", "pkg/data.csv": "1,2\n",
+    "a/b/c/d/deep.py": "f = 6\n", "a/b/c/d/e/deeper.py": "g = 7\n", "Scientific Background/Delayed Halftime/repro.py": "h = 8\n",
+    "sim.py": "x = 1\n" };
+  const H1 = mk("H", { ordner: "H" }, nested);
+  L.forgetScans();
+  ok(JSON.stringify(L.mainFiles(H1)) === JSON.stringify(["paper.tex", "sim.py", "Scientific Background/Delayed Halftime/", "a/b/c/d/",
+    "code/", "code/plotting/"]), "Code-Ordner: je Unterordner mit Code ein Dokument", L.mainFiles(H1));
+  ok(JSON.stringify(L.codeFiles(H1, "code/plotting/")) === JSON.stringify(["code/plotting/fig1.py", "code/plotting/fig2.py"]) &&
+    JSON.stringify(L.codeFiles(H1, "code/")) === JSON.stringify(["code/run.py"]) && JSON.stringify(L.codeFiles(H1, "sim.py")) === '["sim.py"]' &&
+    L.codeFiles(H1, "gibts/").length === 0, "die .py eines Dokuments", L.codeFiles(H1, "code/plotting/"));
+  ok(L.docName("code/plotting/") === "code--plotting.py-ordner" && L.docName("sim.py") === "sim.py" && L.docName("paper.tex") === "paper" &&
+    /^Scientific_Background--Delayed_Halftime\.py-ordner-[0-9a-f]{6}$/.test(L.docName("Scientific Background/Delayed Halftime/")) &&
+    L.docName("Scientific Background/Delayed Halftime/") !== L.docName("Scientific_Background/Delayed_Halftime/"),
+    "Ordner der Dokumente unter .notizbuch: flach, ohne Leerzeichen, eindeutig", L.docName("Scientific Background/Delayed Halftime/"));
+  ok(L.codeTitle("code/plotting/") === "code › plotting (Python)" && L.codeTitle("sim.py") === "sim.py" &&
+    L.codeTitle("code/run.py") === "code › run.py" && !L.codeTitle("a/b/c/d/").includes("/"), "Titel ohne „/“", L.codeTitle("code/plotting/"));
+  ok(L.isCode("code/") && L.isCode("x.py") && !L.isCode("x.tex") && L.isPyDir("code/") && !L.isPyDir("x.py"), "isCode, isPyDir");
+  ok(JSON.stringify(L.mainFiles({ ...H1, cfg: { ordner: "H", python: ["code/plotting", "./code/run.py", "../x", "pkg", "nope/", "/code/"] } })) ===
+    JSON.stringify(["paper.tex", "code/", "code/plotting/", "code/run.py"]), "\"python\": Liste, nur Genanntes",
+    L.mainFiles({ ...H1, cfg: { ordner: "H", python: ["code/plotting", "./code/run.py", "../x", "pkg", "nope/", "/code/"] } }));
+  ok(JSON.stringify(L.mainFiles({ ...H1, cfg: { ordner: "H", python: false } })) === '["paper.tex"]', "\"python\": false: kein Code");
+  const noTex = mk("I", { ordner: "I" }, { "code/run.py": "x = 1\n", "notes.md": "" });
+  ok(L.mainFiles(noTex).length === 0, "ohne LaTeX auch kein Code-Ordner");
+  // Eine neue .py in einem Ordner: nach dem Vergessen (sonst höchstens 20 s später) dabei
+  L.codeFiles(H1, "code/plotting/");
+  fs.writeFileSync(path.join(H1.dir, "code", "plotting", "fig3.py"), "c = 3\n");
+  ok(L.codeFiles(H1, "code/plotting/").length === 2, "gemerkt (höchstens 20 s)");
+  L.forgetScans();
+  ok(L.codeFiles(H1, "code/plotting/").length === 3, "neu gelesen: die neue .py dabei");
+  fs.writeFileSync(path.join(H1.dir, "code", "plotting", "fig10.py"), "d = 4\n");
+  L.forgetScans();
+  ok(L.codeFiles(H1, "code/plotting/").map((f) => path.posix.basename(f)).join(" ") === "fig1.py fig2.py fig3.py fig10.py",
+    "Reihenfolge wie man sie liest (fig10 nach fig3)", L.codeFiles(H1, "code/plotting/"));
 
   // Spiegel für den Connector: .py dabei, virtuelle Umgebungen nicht, bei zu vielen Dateien zuerst .py in Unterordnern weg
   const dir = path.join(root, "spiegel");
@@ -264,8 +332,8 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   fs.writeFileSync(path.join(proj, "sim.py"), SIM);
   fs.writeFileSync(path.join(proj, "lib", "util.py"), "def f():\n    return 1\n");
   const project = L.findProjects(H.cfg().roots).find((p) => p.dir === proj);
-  ok(project && JSON.stringify(L.mainFiles(project)) === JSON.stringify(["notes.tex", "sim.py"]), "Projekt mit .tex und .py",
-    project && L.mainFiles(project));
+  ok(project && JSON.stringify(L.mainFiles(project)) === JSON.stringify(["notes.tex", "sim.py", "lib/"]),
+    "Projekt mit .tex, .py und einem Code-Ordner", project && L.mainFiles(project));
   const docDir = path.join(proj, ".notizbuch", "sim.py");
   const zustand = () => JSON.parse(fs.readFileSync(path.join(docDir, "zustand.json"), "utf8"));
   const standSync = () => S.syncFromJSON(fs.readFileSync(path.join(docDir, "stand", "sync.json"), "utf8"));
@@ -444,6 +512,167 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     const rc2 = await H.build(cp, "calc.py", "Test");
     ok(rc2.ok && !rc2.unchanged && /math\.pi/.test(fs.readFileSync(path.join(pdir, ".notizbuch", "calc.py", "stand", "quellen", "calc.py"), "utf8")),
       "Änderung aus iCloud neu gesetzt", rc2);
+  }
+
+  // Ein Code-Ordner (Wahl 10.12.: die .py liegen bei Mathias in Unterordnern wie code/plotting): alle .py darin in einem
+  // Dokument, jede mit ihrem Namen als Überschrift und ihren eigenen Zeilennummern
+  {
+    const an = path.join(root, "ClaudeCode", "Analyse");
+    const plot = path.join(an, "code", "plotting");
+    fs.mkdirSync(path.join(plot, "__pycache__"), { recursive: true });
+    fs.writeFileSync(path.join(an, "notizbuch.json"), JSON.stringify({ ordner: "Analyse" }));
+    fs.writeFileSync(path.join(an, "paper.tex"), "\\documentclass{article}\\begin{document}Paper\\end{document}\n");
+    const FA = ['"""Figure A: payoff of the stopping rule."""', "import numpy as np", "import matplotlib.pyplot as plt", "",
+      ...Array.from({ length: 14 }, (_, i) => `y${i} = np.sin(${i} * np.pi / 14)  # point ${i}`), "", "plt.plot([y0, y1, y2])",
+      'plt.savefig("fig_a.pdf")', ""].join("\n");
+    const FB = ['"""Figure B: value function."""', "import numpy as np", "", "def value(x, r=0.05):", "    return np.exp(-r * x)", "",
+      ...Array.from({ length: 50 }, (_, i) => `V${i} = value(${i})`), ""].join("\n");
+    fs.writeFileSync(path.join(plot, "fig_a.py"), FA);
+    fs.writeFileSync(path.join(plot, "fig_b.py"), FB);
+    fs.writeFileSync(path.join(plot, "__init__.py"), "");
+    fs.writeFileSync(path.join(plot, "__pycache__", "fig_a.cpython-312.pyc"), "junk");
+    L.forgetScans();
+    const ap = L.findProjects(H.cfg().roots).find((p) => p.dir === an);
+    ok(ap && JSON.stringify(L.mainFiles(ap)) === JSON.stringify(["paper.tex", "code/plotting/"]), "Analyse: paper.tex und der Code-Ordner",
+      ap && L.mainFiles(ap));
+    const KEY = "code/plotting/", dd = path.join(an, ".notizbuch", "code--plotting.py-ordner");
+    const RA = "code/plotting/fig_a.py", RB = "code/plotting/fig_b.py";
+    const t1 = Date.now();
+    let rb = await H.build(ap, KEY, "Test");
+    console.log(`(Code-Ordner gesetzt in ${Date.now() - t1} ms)`);
+    ok(rb.ok && rb.doc, "Code-Ordner gesetzt", JSON.stringify(rb) + "\n" + logs.slice(-3).join("\n") +
+      (fs.existsSync(path.join(dd, "fehler.txt")) ? fs.readFileSync(path.join(dd, "fehler.txt"), "utf8") : ""));
+    if (rb.ok) {
+      const doc = rb.doc;
+      const zz = () => JSON.parse(fs.readFileSync(path.join(dd, "zustand.json"), "utf8"));
+      const ss = () => S.syncFromJSON(fs.readFileSync(path.join(dd, "stand", "sync.json"), "utf8"));
+      const relOf = (sy, r) => { const p = sy.inputs.get(r.tag); return p ? path.relative(an, path.resolve(an, p)) : null; };
+      /// Wo Zeile k der Datei rel steht (erste gesetzte Zeile; ganzes Dokument)
+      const rowF = (rel, k) => {
+        const sy = ss(), row = sy.rows.find((x) => x.n > 0 && x.line === k && relOf(sy, x) === rel);
+        const f = L.pageFrames(zz().pages)[row.page - 1];
+        return { y: f.top + row.v * f.scale, top: f.top + row.top * f.scale, bottom: f.top + row.bottom * f.scale, page: row.page };
+      };
+      const atF = (yAll) => {
+        const frames = L.pageFrames(zz().pages);
+        let page = 0;
+        frames.forEach((f, i) => { if (f.top <= yAll) page = i; });
+        return { page, y: yAll - frames[page].top };
+      };
+      const m = lib.get(doc);
+      ok(m.title === "code › plotting (Python)" && m.folder === "Analyse" && m.pageCount === zz().pages.length && m.pageCount >= 2,
+        "Dokument „code › plotting (Python)“ im Ordner Analyse, zwei Seiten", m);
+      const q = (rel) => { try { return fs.readFileSync(path.join(dd, "stand", "quellen", rel), "utf8"); } catch { return null; } };
+      ok(q(RA) === FA && q(RB) === FB && q("code/plotting/__init__.py") === null, "Stand: beide .py, ohne die leere",
+        fs.readdirSync(path.join(dd, "stand", "quellen", "code", "plotting")));
+      ok(!fs.readdirSync(plot).some((f) => f.endsWith(".pdf")) && !fs.readdirSync(path.join(an, "code")).some((f) => f.endsWith(".pdf")),
+        "kein PDF neben dem Code", fs.readdirSync(plot));
+      ok(H.findDoc(doc)?.file === KEY, "Dokument → Code-Ordner", H.findDoc(doc));
+      ok((await H.build(ap, KEY, "Test")).unchanged, "ohne Änderung nichts neu");
+      const sy = ss();
+      const nA = FA.split("\n").length - 1, nB = FB.split("\n").length - 1;
+      const linesA = new Set(sy.rows.filter((r) => r.n > 0 && relOf(sy, r) === RA).map((r) => r.line));
+      const linesB = new Set(sy.rows.filter((r) => r.n > 0 && relOf(sy, r) === RB).map((r) => r.line));
+      ok(linesA.size === nA && Math.max(...linesA) === nA && linesB.size === nB && Math.max(...linesB) === nB,
+        "jede Zeile beider Dateien, mit ihren eigenen Nummern", { nA, nB, a: linesA.size, b: linesB.size });
+      const aLast = rowF(RA, nA), b1 = rowF(RB, 1), a2 = rowF(RA, nA - 1);
+      ok(b1.top > aLast.bottom && (b1.page > aLast.page || b1.y - aLast.y > 2.5 * (aLast.y - a2.y)),
+        "fig_b.py unter fig_a.py, mit Platz für die Überschrift", { aLast, b1, pitch: aLast.y - a2.y });
+      const ptex = fs.readFileSync(path.join(dd, "python.tex"), "utf8");
+      ok(/^\\nbH\{fig\\_a\.\{\}py\}$/m.test(ptex) && /^\\nbH\{fig\\_b\.\{\}py\}$/m.test(ptex) && /^[\x00-\x7f]*$/.test(ptex),
+        "Listing: Überschriften, reines ASCII");
+
+      // Stellen → Datei und Zeile
+      const K = lineOf(FB, "return np.exp"), rk = rowF(RB, K), ak = atF(rk.y - 4);
+      const sp = H.sourceSpot(ap, KEY, { page: ak.page, x: 120, y: ak.y, w: 200, h: 6 });
+      ok(sp && sp.file === RB && sp.from === K && sp.to === K, "Stelle in fig_b.py → ihre Zeile", { sp, K });
+      const a10 = rowF(RA, 10), at10 = atF(a10.y - 4);
+      const sp10 = H.sourceSpot(ap, KEY, { page: at10.page, x: 120, y: at10.y, w: 200, h: 6 });
+      ok(sp10 && sp10.file === RA && sp10.from === 10 && sp10.to === 10, "Stelle in fig_a.py → ihre Zeile", sp10);
+      const b3 = rowF(RB, 3);
+      if (aLast.page === b3.page) {
+        const top = atF(aLast.top + 1);
+        const cross = H.sourceSpot(ap, KEY, { page: top.page, x: 120, y: top.y, w: 300, h: b3.bottom - aLast.top - 2 });
+        ok(cross && cross.file === RB && cross.from === 1 && cross.to === 3, "Lasso über das Ende von fig_a.py in fig_b.py: die Datei mit den meisten Zeilen",
+          cross);
+      } else ok(false, "Test braucht das Ende von fig_a.py und den Anfang von fig_b.py auf einer Seite", { aLast, b3 });
+
+      // Annotate: "datei" genügt als Name ohne Ordner; ohne "datei" die Datei der markierten Stelle
+      const info = H.standInfo(ap, KEY);
+      ok(info && JSON.stringify([...info.files.values()].sort()) === JSON.stringify([RA, RB]), "Stand für Annotate: beide Dateien",
+        info && [...info.files.values()]);
+      const res = A.latexNotes([{ datei: "fig_b.py", zeile: K, text: "Why r = 0.05?" }, { zeile: 3, text: "unused import?" }],
+        { info, file: KEY, spot: { file: RA, from: 3, to: 3 } });
+      const noteY = (nt) => { const f = L.pageFrames(zz().pages)[nt.page]; return f.top + nt.y * f.height; };
+      const [n1, n2] = res.notes;
+      const a3 = rowF(RA, 3);
+      ok(res.notes.length === 2 && n1.page === rk.page - 1 && Math.abs(noteY(n1) - (rk.top - 1)) < 3 && n1.x > 0.74 &&
+        n2.page === a3.page - 1 && Math.abs(noteY(n2) - (a3.top - 1)) < 3, "Notizen neben fig_b.py Zeile K und fig_a.py Zeile 3",
+        { res, rk, a3 });
+
+      // Striche neben fig_a.py Zeile 15 und fig_b.py Zeile 40 (Seite 2); fig_a.py bekommt oben vier Zeilen: beide rücken mit
+      const wire2 = (x, y) => ({ ink: "pen", c: [0, 0, 0, 1], p: [[x, y, 0, 2, 2, 1, 1, 0, 0], [x + 20, y + 3, 0.1, 2, 2, 1, 1, 0, 0]], pk: "QQ==" });
+      const putTo = (w) => { const id = L.strokeID(w); strokes.set(id, { doc, data: JSON.stringify(w), seq: ++seq }); return id; };
+      const sa = rowF(RA, 15), sb = rowF(RB, 40);
+      putTo(wire2(640, sa.y - 3));
+      putTo(wire2(660, sb.y - 3));
+      clock += 60000;
+      const fa2 = FA.split("\n");
+      fa2.splice(3, 0, "import math", "import sys", "", "# helpers");
+      fs.writeFileSync(path.join(plot, "fig_a.py"), fa2.join("\n"));
+      rb = await H.build(ap, KEY, "Test");
+      const sa2 = rowF(RA, 19), sb2 = rowF(RB, 40);
+      const ys = [...strokes.values()].filter((v) => v.doc === doc).map((v) => JSON.parse(v.data)).map((w) => [w.p[0][0], w.p[0][1]]);
+      ok(rb.ok && rb.moved === 2, "zwei Striche verschoben", JSON.stringify(rb) + logs.slice(-3).join("\n"));
+      ok(ys.some(([x, y]) => x === 640 && Math.abs(y - (sa2.y - 3)) < 0.6) && ys.some(([x, y]) => x === 660 && Math.abs(y - (sb2.y - 3)) < 0.6) &&
+        sb2.y - sb.y > 40, "beide wieder neben ihrer Zeile (auch in der zweiten Datei)", { sa, sa2, sb, sb2, ys });
+
+      // Lücke in fig_b.py: hängt an deren Zeile
+      {
+        const bk = rowF(RB, K), tAt = atF(bk.y);
+        gapOps.push({ id: "g2", doc, op: "open", page: tAt.page, y: tAt.y + 4, h: 90, pv: zz().version });
+        clock += 60000;
+        await H.lueckenTick();
+        const g = JSON.parse(fs.readFileSync(path.join(dd, "luecken.json"), "utf8")).gaps.find((x) => x.id === "g2");
+        ok(gapOps.find((o) => o.id === "g2").fertig === "erledigt" && g && g.file === RB && g.line === K, "Lücke hängt an fig_b.py Zeile K",
+          { g, op: gapOps.find((o) => o.id === "g2") });
+        ok(H.lueckeEntfernen(ap, KEY, "g2"), "Lücke entfernt");
+        clock += 60000;
+        rb = await H.build(ap, KEY, "Test");
+        ok(rb.ok, "ohne Lücke neu gesetzt", rb);
+      }
+
+      // Eine neue .py im Ordner: kommt von selbst ins selbe Dokument
+      fs.writeFileSync(path.join(plot, "fig_c.py"), "import numpy as np\n\nprint(np.pi)\n");
+      L.forgetScans();
+      for (let i = 0; i < 3; i++) { clock += 61000; await H.tick(); }
+      ok(q("code/plotting/fig_c.py") !== null && zz().doc === doc && [...lib.values()].filter((d) => d.title === "code › plotting (Python)").length === 1,
+        "neue .py im Ordner: dasselbe Dokument, neu gesetzt", logs.slice(-6).join("\n"));
+      // Eine weg: auch
+      fs.rmSync(path.join(plot, "fig_c.py"));
+      L.forgetScans();
+      clock += 60000;
+      rb = await H.build(ap, KEY, "Test");
+      ok(rb.ok && !rb.unchanged && q("code/plotting/fig_c.py") === null && q(RB) === FB, "gelöschte .py: aus dem Dokument", rb);
+
+      // Zu viel Code in einem Ordner: Fehler, kein Dokument
+      const big = path.join(an, "code", "big");
+      fs.mkdirSync(big, { recursive: true });
+      for (let i = 0; i < 3; i++) fs.writeFileSync(path.join(big, `p${i}.py`), "x = 1\n".repeat(4000));
+      L.forgetScans();
+      const rbig = await H.build(ap, "code/big/", "Test");
+      ok(!rbig.ok && /too large/.test(fs.readFileSync(path.join(an, ".notizbuch", "code--big.py-ordner", "fehler.txt"), "utf8")) &&
+        ![...lib.values()].some((d) => d.title === "code › big (Python)"), "zu viel Code: Fehler, kein Dokument", rbig);
+      fs.rmSync(big, { recursive: true });
+      L.forgetScans();
+
+      // git: der Code im Archiv, __pycache__ nicht
+      const h = await H.commit(ap, "Test");
+      let tracked = "";
+      try { tracked = execFileSync("git", ["ls-files"], { cwd: an, encoding: "utf8" }); } catch {}
+      ok(h && /^code\/plotting\/fig_a\.py$/m.test(tracked) && /^code\/plotting\/fig_b\.py$/m.test(tracked) && !/__pycache__|\.notizbuch/.test(tracked),
+        "im Archiv", tracked);
+    }
   }
 }
 

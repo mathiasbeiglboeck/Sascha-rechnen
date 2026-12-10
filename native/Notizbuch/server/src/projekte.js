@@ -307,8 +307,11 @@ export const projekteMethods = {
     const id = String(meta.id);
     const tex = p.latex.find((x) => x.doc === id.toUpperCase());
     if (tex) {
+      // Ein Code-Ordner (datei mit / am Ende, etwa code/plotting/): alle .py darin in einem Dokument
+      const gone = tex.datei.endsWith("/") ? `im Mac-Ordner ${tex.datei} keine .py mehr liegt`
+        : `${tex.datei} nicht mehr direkt im Mac-Ordner liegt`;
       return fail(`„${meta.title}“ setzt der Mac aus ${tex.datei}: Gelöscht käme es beim nächsten Setzen wieder. Es geht erst ` +
-        `weg, wenn ${tex.datei} nicht mehr direkt im Mac-Ordner liegt (verschieben oder löschen können das nur Mathias und der ` +
+        `weg, wenn ${gone} (verschieben oder löschen können das nur Mathias und der ` +
         "Claude am Mac); danach lässt es sich hiermit entfernen.", "latex", 409);
     }
     const strokes = this.sql.exec("SELECT COUNT(*) AS n FROM strokes WHERE doc = ? AND alive = 1", id).one().n;

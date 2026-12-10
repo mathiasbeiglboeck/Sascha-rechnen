@@ -325,22 +325,23 @@ const PREAMBLE = String.raw`\documentclass[10pt]{article}
 \def\nbGL#1{{\color{nbsug}\bfseries#1}}
 \def\nbR#1#2{\hbox to\hsize{\strut\hbox to${NUM}\nbcw{\hss\textcolor{nbnum}{#1}}\kern${GAP}\nbcw#2\hss}}
 \def\nbW#1#2{\hbox to\hsize{\strut\hbox to${NUM}\nbcw{\hss\textcolor{nbnum}{\scriptsize$\hookrightarrow$}}\kern${GAP}\nbcw\kern#1\nbcw#2\hss}}
+\def\nbH#1{\par\vskip 10pt
+  \hbox to\hsize{\normalfont\sffamily\bfseries\fontsize{9.5}{12}\selectfont#1\hss}\nobreak\vskip 2pt\nobreak
+  \hbox to\hsize{\textcolor{nbnum}{\leaders\hrule height .4pt\hfill}}\nobreak\vskip 3pt\nobreak}
 \begin{document}
 \nbfont
 \hbox to\hsize{\normalfont\sffamily\bfseries\fontsize{11}{14}\selectfont TITLE\hss}
 \vskip 7pt`;
 
-/// Das Listing einer .py als LaTeX. Ergebnis {tex, offset, lines}: Zeile n der .py steht in Zeile offset + n der .tex
-/// (lange Zeilen dort samt Fortsetzungen in einer Zeile). Zu groß: {error}
-export function listing(text, name) {
-  const bytes = Buffer.byteLength(String(text));
+/// Zeilen einer Datei (endet sie mit einem Zeilenumbruch, ist danach keine Zeile mehr)
+function splitLines(text) {
   const raw = String(text).split("\n");
-  // Endet die Datei mit einem Zeilenumbruch, ist danach keine Zeile mehr
   if (raw.length > 1 && raw[raw.length - 1] === "") raw.pop();
-  if (bytes > MAX_BYTES || raw.length > MAX_LINES) {
-    return { error: `${name} is too large for the notebook (${raw.length} lines, ${Math.round(bytes / 1000)} KB; at most ` +
-      `${MAX_LINES} lines and ${MAX_BYTES / 1000} KB)` };
-  }
+  return raw;
+}
+
+/// Die Zeilen des Listings für den Code einer Datei: je Codezeile eine Zeile LaTeX (lange Zeilen samt Fortsetzungen)
+function bodyOf(raw) {
   const lines = raw.map(cleanLine);
   const tokens = [], inString = [];
   let state = {};
@@ -351,8 +352,7 @@ export function listing(text, name) {
     state = r.state;
   }
   const sugg = suggestionLines(lines, inString);
-  const head = PREAMBLE.replace("TITLE", () => texTitle(name)).split("\n");
-  const body = lines.map((l, i) => {
+  return lines.map((l, i) => {
     let toks = tokens[i];
     if (sugg.has(i)) {
       // Vorschlag: der ganze Kommentar grün, „Suggestion:“ fett
@@ -367,24 +367,77 @@ export function listing(text, name) {
       return j === 0 ? `\\nbR{${i + 1}}{${tex}}` : `\\nbW{${cont}}{${tex}}`;
     }).join("");
   });
-  return { tex: [...head, ...body, "\\end{document}", ""].join("\n"), offset: head.length, lines: lines.length };
 }
 
-/// SyncTeX des Listings → SyncTeX der .py: Zeilen der erzeugten .tex (wrapper, absolut) gehören zur .py (py, absolut),
-/// Zeile − offset; Zeilen davor (der Titel) und leere fallen weg. base: Ordner, gegen den relative Pfade in SyncTeX gelten
-export function pySync(sync, base, wrapper, py, offset) {
-  const tags = new Set();
+const tooLarge = (name, lines, bytes, maxLines, maxBytes) =>
+  `${name} is too large for the notebook (${lines} lines, ${Math.round(bytes / 1000)} KB; at most ${maxLines} lines and ` +
+  `${maxBytes / 1000} KB)`;
+
+/// Höchstens so viel Code in einem Dokument mit mehreren Dateien (einem Code-Ordner)
+export const MAX_TOTAL_LINES = 10000;
+export const MAX_TOTAL_BYTES = 800000;
+
+/// Das Listing einer oder mehrerer .py als ein LaTeX-Dokument. files: [{name, text}], title: Überschrift oben, heads:
+/// jede Datei mit ihrem Namen als Zwischenüberschrift (ein Code-Ordner). Ergebnis {tex, parts}: Die Codezeilen von
+/// files[i] stehen in den Zeilen parts[i].from … parts[i].to der .tex, Zeile k der Datei in Zeile from + k − 1 (lange
+/// Zeilen samt Fortsetzungen in einer Zeile). Zu groß: {error}
+export function listingFiles(files, title, { heads = files.length > 1 } = {}) {
+  const head = PREAMBLE.replace("TITLE", () => texTitle(title)).split("\n");
+  const out = [...head], parts = [];
+  let lines = 0, bytes = 0;
+  for (const f of files) {
+    const b = Buffer.byteLength(String(f.text)), raw = splitLines(f.text);
+    if (b > MAX_BYTES || raw.length > MAX_LINES) return { error: tooLarge(f.name, raw.length, b, MAX_LINES, MAX_BYTES) };
+    lines += raw.length;
+    bytes += b;
+    if (lines > MAX_TOTAL_LINES || bytes > MAX_TOTAL_BYTES) {
+      return { error: tooLarge(title, lines, bytes, MAX_TOTAL_LINES, MAX_TOTAL_BYTES) };
+    }
+    const body = bodyOf(raw);
+    if (heads) {
+      out.push(`\\nbH{${texTitle(f.name)}}`);
+      // Die Überschrift bleibt mit den ersten Zeilen ihrer Datei zusammen (in derselben Zeile der .tex)
+      for (let k = 0; k < Math.min(2, body.length - 1); k++) body[k] += "\\nobreak";
+    }
+    parts.push({ from: out.length + 1, to: out.length + body.length });
+    out.push(...body);
+  }
+  out.push("\\end{document}", "");
+  return { tex: out.join("\n"), parts };
+}
+
+/// Das Listing einer .py als LaTeX. Ergebnis {tex, offset, lines}: Zeile n der .py steht in Zeile offset + n der .tex
+/// (lange Zeilen dort samt Fortsetzungen in einer Zeile). Zu groß: {error}
+export function listing(text, name) {
+  const r = listingFiles([{ name, text }], name, { heads: false });
+  if (r.error) return r;
+  return { tex: r.tex, offset: r.parts[0].from - 1, lines: r.parts[0].to - r.parts[0].from + 1 };
+}
+
+/// SyncTeX des Listings → SyncTeX der .py: Zeilen der erzeugten .tex (wrapper, absolut) in parts[i].from … to gehören
+/// zur .py parts[i].py (absolut), Zeile − from + 1, je Datei unter einer eigenen Nummer (tag); die übrigen Zeilen der
+/// .tex (Titel, Überschriften) und leere fallen weg. base: Ordner, gegen den relative Pfade in SyncTeX gelten
+export function pySync(sync, base, wrapper, parts) {
+  const wrapTags = new Set();
   const inputs = new Map();
   for (const [tag, p] of sync.inputs) {
-    if (path.resolve(base, p) === path.resolve(wrapper)) { tags.add(tag); inputs.set(tag, py); }
+    if (path.resolve(base, p) === path.resolve(wrapper)) wrapTags.add(tag);
     else inputs.set(tag, p);
   }
+  // Eigene Nummern für die .py, hinter den echten
+  let next = Math.max(0, ...[...sync.inputs.keys()].map(Number).filter(Number.isFinite)) + 1;
+  const tags = parts.map((p) => {
+    const tag = next++;
+    inputs.set(tag, p.py);
+    return tag;
+  });
   const rows = [];
   for (const r of sync.rows) {
-    if (!tags.has(r.tag)) { rows.push(r); continue; }
+    if (!wrapTags.has(r.tag)) { rows.push(r); continue; }
     // Leere Boxen (Kopf und Fuß der Seite, beim Lesen von \end{document} entstanden) gehören zu keiner Codezeile
-    const line = r.line - offset;
-    if (line >= 1 && r.n > 0) rows.push({ ...r, line });
+    if (!(r.n > 0)) continue;
+    const i = parts.findIndex((p) => r.line >= p.from && r.line <= p.to);
+    if (i >= 0) rows.push({ ...r, tag: tags[i], line: r.line - parts[i].from + 1 });
   }
   return { inputs, rows };
 }

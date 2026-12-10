@@ -2,6 +2,7 @@
 // LaTeX-Ordner von selbst ins Notizbuch; Edit an einer Codezeile geht an den Claude des Ordners (fake-claude ändert die
 // .py), danach wird neu gesetzt, sein Auftrag weggeräumt, eine Notiz weiter unten rückt mit ihrer Zeile mit, git sichert;
 // Suggestion schreibt einen „# Suggestion:“-Block (grün im Listing); Annotate schreibt Tinte rechts neben die Zeile.
+// Ein Unterordner mit .py (code/plotting) wird ein Dokument; Edit an einer Zeile der zweiten Datei ändert genau diese.
 //   BASE=http://127.0.0.1:8791 KEY=testkey node native/Notizbuch/claude-fragen/test/python-helper-test.mjs [texbin]
 // Braucht latexmk und pdflatex und einen lokalen Server (wie helper-test.mjs), nie den echten.
 import { execFileSync, spawn } from "node:child_process";
@@ -89,6 +90,9 @@ const CODE = [
   "",
 ].join("\n");
 const lineOf = (text, needle) => text.split("\n").findIndex((l) => l.includes(needle)) + 1;
+const FIG_A = ['"""Figure A."""', "import numpy as np", "", ...Array.from({ length: 12 }, (_, i) => `a${i} = np.sqrt(${i})`), ""].join("\n");
+const FIG_B = ['"""Figure B."""', "import numpy as np", "", "def value(x, r=0.05):", "    return np.exp(-r * x)", "",
+  ...Array.from({ length: 20 }, (_, i) => `v${i} = value(${i})`), ""].join("\n");
 
 let helper = null;
 async function ask(doc, anchor, mode, answer, edit = null) {
@@ -119,6 +123,10 @@ async function main() {
   fs.writeFileSync(path.join(PROJ, "notizbuch.json"), JSON.stringify({ ordner: F }));
   fs.writeFileSync(path.join(PROJ, "notes.tex"), "\\documentclass{article}\\begin{document}Notes on the walk.\\end{document}\n");
   fs.writeFileSync(path.join(PROJ, "calc.py"), CODE);
+  fs.mkdirSync(path.join(PROJ, "code", "plotting"), { recursive: true });
+  fs.writeFileSync(path.join(PROJ, "code", "plotting", "fig_a.py"), FIG_A);
+  fs.writeFileSync(path.join(PROJ, "code", "plotting", "fig_b.py"), FIG_B);
+  fs.writeFileSync(path.join(PROJ, "code", "plotting", "__init__.py"), "");
   fs.writeFileSync(path.join(FAKE, "help.json"), JSON.stringify({ version: "new" }));
   fs.writeFileSync(path.join(FAKE, "auth.json"), JSON.stringify({ loggedIn: true }));
   fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({
@@ -213,12 +221,44 @@ async function main() {
   }
   ok(fs.readFileSync(path.join(PROJ, "calc.py"), "utf8") === sug, "die .py unverändert");
 
+  console.log("== Code-Ordner code/plotting: ein Dokument; Edit an fig_b.py ändert genau diese Datei");
+  const dc = path.join(PROJ, ".notizbuch", "code--plotting.py-ordner");
+  const zcOf = () => { try { return JSON.parse(fs.readFileSync(path.join(dc, "zustand.json"), "utf8")); } catch { return null; } };
+  const zc = await waitFor(zcOf, 60000, 500);
+  const mc = zc && (await api("GET", "/api/library")).data.docs.find((d) => d.id === zc.doc);
+  ok(mc && mc.title === "code › plotting (Python)" && mc.folder === F, "Dokument „code › plotting (Python)“ im Ordner", mc || zc);
+  const RB = "code/plotting/fig_b.py";
+  if (zc) {
+    const syncC = () => JSON.parse(fs.readFileSync(path.join(dc, "stand", "sync.json"), "utf8"));
+    const rowIn = (sy, rel, line) => {
+      const tags = new Set(sy.inputs.filter(([, p]) => path.relative(PROJ, path.resolve(PROJ, p)) === rel).map(([t]) => t));
+      return sy.rows.find((r) => tags.has(r.tag) && r.line === line && r.n > 0);
+    };
+    const KB = lineOf(FIG_B, "    return np.exp");
+    const rowB = rowIn(syncC(), RB, KB);
+    ok(rowB, "Zeile von fig_b.py im Stand", syncC().inputs);
+    const newB = FIG_B.replace("    return np.exp(-r * x)\n", "    # discounted value\n    return np.exp(-r * x)\n");
+    const ec = await ask(zc.doc, anchorOf(rowB), "write", "Added a comment.",
+      [{ datei: RB, alt: "    return np.exp(-r * x)\n", neu: "    # discounted value\n    return np.exp(-r * x)\n" }]);
+    ok(/Quelle die \.py im Ordner code\/plotting\//.test(ec.prompt) && new RegExp(`liegt code/plotting/fig_b\\.py, Zeile ${KB}\\.`).test(ec.prompt) &&
+      /alle Python-Dateien im Ordner code\/plotting\//.test(ec.prompt), "Nachricht: Ordner, Datei und Zeile", ec.prompt.slice(0, 900));
+    ok(fs.readFileSync(path.join(PROJ, RB), "utf8") === newB && fs.readFileSync(path.join(PROJ, "code", "plotting", "fig_a.py"), "utf8") === FIG_A,
+      "nur fig_b.py geändert");
+    const zc2 = await waitFor(() => { const x = zcOf(); return x && x.hash !== zc.hash && x; }, 60000);
+    ok(zc2 && zc2.doc === zc.doc && fs.readFileSync(path.join(dc, "stand", "quellen", RB), "utf8") === newB, "neu gesetzt, dasselbe Dokument");
+    let logC = "";
+    try { logC = execFileSync("git", ["log", "--format=%s"], { cwd: PROJ, encoding: "utf8" }); } catch {}
+    ok(/Auftrag vom iPad \(code › plotting \(Python\)\)/.test(logC), "git: Auftrag gesichert", logC);
+  }
+
   console.log("== Dem Server gemeldet (jede Minute): calc.py aus LaTeX und als Textdatei für den Connector");
   const proj = await waitFor(async () => {
     const r = await api("GET", "/api/projekte");
     return (r.data.projekte || []).find((p) => p.ordner === F && p.latex?.some((x) => x.datei === "calc.py" && x.doc === doc));
   }, 80000, 1000);
   ok(proj && proj.dateien.some((f) => f.pfad === "calc.py") && proj.setzt === "alle", "gemeldet", proj);
+  ok(proj && zc && proj.latex.some((x) => x.datei === "code/plotting/" && x.doc === zc.doc) && proj.dateien.some((f) => f.pfad === RB),
+    "Code-Ordner gemeldet (datei mit / am Ende), seine .py im Spiegel", proj && proj.latex);
   const mirror = await waitFor(async () => {
     const r = await api("GET", `/api/projekte/${encodeURIComponent(F)}/dateien?pfad=calc.py`);
     return r.status === 200 && r.data.text === sug && r.data;
@@ -234,6 +274,15 @@ async function main() {
   const zp = await waitFor(() => { try { return JSON.parse(fs.readFileSync(path.join(PROJ, ".notizbuch", "plot.py", "zustand.json"), "utf8")); } catch { return null; } }, 90000, 500);
   const dp = zp && (await api("GET", "/api/library")).data.docs.find((d) => d.id === zp.doc);
   ok(fs.existsSync(path.join(PROJ, "plot.py")) && dp && dp.title === "plot.py" && dp.folder === F, "plot.py liegt im Ordner und ist ein Dokument", dp);
+
+  console.log("== Connector: eine neue .py in code/plotting → kommt ins Dokument des Ordners");
+  const res2 = await (await fetch(`${BASE}/mcp/${mcpKey}`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "notizbuch_projekt_datei_schreiben",
+      arguments: { projekt: F, pfad: "code/plotting/fig_c.py", inhalt: "import numpy as np\n\nprint(np.e)\n", nachricht: "fig c" } } }) })).json();
+  ok(res2.result && !res2.result.isError, "Connector nimmt die .py im Unterordner an", res2);
+  const zc3 = await waitFor(() => fs.existsSync(path.join(dc, "stand", "quellen", "code", "plotting", "fig_c.py")) && zcOf(), 90000, 500);
+  const docs3 = (await api("GET", "/api/library")).data.docs.filter((d) => d.title === "code › plotting (Python)" && !d.deleted);
+  ok(zc3 && zc && zc3.doc === zc.doc && docs3.length === 1, "fig_c.py im selben Dokument, kein zweites", { zc3, n: docs3.length });
 }
 
 try {

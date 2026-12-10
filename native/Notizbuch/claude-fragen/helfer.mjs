@@ -1352,10 +1352,11 @@ Dateien in diesem Ordner, nie notizbuch.json und nichts unter .notizbuch.${REMOV
 /// den Systemhinweis, sobald ein Projekt .py-Dokumente hat
 const PYTHON_RULES = (project) => `
 
-Python-Dateien: Jede .py direkt in diesem Ordner ist ebenfalls ein Dokument im Notizbuch (Titel = Dateiname samt .py): \
-ihr Code mit Zeilennummern und Farben auf A4-Seiten, rechts Platz für Notizen. Die Zeilennummern am Rand sind die Zeilen \
-der Datei (wie Read sie zeigt). Kommt eine Nachricht aus so einem Dokument, ist die .py die Quelle, und statt der Regeln \
-für LaTeX (\\nbSuggestion, Präambel) gilt:
+Python-Dateien: Auch Python-Code dieses Ordners steht im Notizbuch, mit Zeilennummern und Farben auf A4-Seiten, rechts \
+Platz für Notizen: jede .py direkt im Ordner als eigenes Dokument (Titel = Dateiname samt .py), und je Unterordner mit \
+.py ein Dokument mit allen .py darin untereinander (Titel etwa „code › plotting (Python)“, jede Datei mit ihrem Namen als \
+Überschrift). Die Zeilennummern am Rand sind die Zeilen der jeweiligen Datei (wie Read sie zeigt). Kommt eine Nachricht \
+aus so einem Dokument, ist die genannte .py die Quelle, und statt der Regeln für LaTeX (\\nbSuggestion, Präambel) gilt:
 - Edit (Auftrag): Ändere den Code in der .py so, dass er lauffähig bleibt (Einrückung, Importe, Namen), im Stil der \
 Datei. Ausführen kannst du ihn hier nicht; prüf deine Änderung darum sorgfältig, Zeile für Zeile.
 - Suggestion: Ändere den Code nicht. Schreib direkt unter die markierten Zeilen einen Kommentarblock in derselben \
@@ -1367,8 +1368,8 @@ Block; X + Edit: lösch nur den Block.
 - Annotate: wie sonst; "datei" ist die .py, "zeile" die Zeilennummer.
 - Frage (Ask): Antworte; Code in der Antwort als Markdown-Codeblock mit \`\`\`python.
 Kommentare im Code schreibst du in der Sprache, in der die Datei kommentiert ist (im Zweifel Englisch). \
-${ownerName(project)} kann eine neue .py anlegen lassen wie eine neue .tex: Eine neue .py direkt im Ordner wird von selbst \
-ein Dokument.`;
+Eine neue .py direkt im Ordner wird von selbst ein Dokument, eine neue in einem Unterordner kommt in das Dokument \
+dieses Ordners.`;
 
 /// Wer in einem Projekt schreibt (notizbuch.json "besitzer", etwa bei Walters Projekten), sonst Mathias
 function ownerName(project) {
@@ -1439,7 +1440,7 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   const before = LX.projectStamp(project);
   const qdir = path.join(dir, path.dirname(files.question));
   const lines = [
-    `Nachricht aus dem Dokument „${job.doc.title || file}“ (Quelle ${file}):`,
+    `Nachricht aus dem Dokument „${job.doc.title || file}“ (Quelle ${file.endsWith("/") ? `die .py im Ordner ${file}` : file}):`,
     `- ${path.join(dir, files.question)}: seine handgeschriebene Nachricht`,
     `- ${path.join(dir, files.page)}: die Seite, die Stelle farbig umrandet`,
     spot ? `- Unter der markierten Stelle liegt ${spot.file}, Zeile${spot.from === spot.to ? ` ${spot.from}` : `n ${spot.from} bis ${spot.to}`}.`
@@ -1448,9 +1449,14 @@ async function latexClaudeHeld(job, dir, files, level, lx) {
   // Die Seitennummer im Notizbuch (etwa für {"seiten": […]} beim Entfernen von Claudes Tinte, REMOVE_INK)
   if (INK && job.anchor.page >= 0) lines.push(`- Im Notizbuch steht die Stelle auf Seite ${job.anchor.page + 1}.`);
   // Eine .py als Dokument (Wunsch 10.12.): ihre Regeln (PYTHON_RULES) statt der für LaTeX
-  const pyDoc = /\.py$/i.test(file);
-  const hasPy = pyDoc || (() => { try { return LXmod.mainFiles(project).some((f) => /\.py$/i.test(f)); } catch { return false; } })();
-  if (pyDoc) {
+  const isCode = (f) => (LXmod.isCode ? LXmod.isCode(f) : /\.py$/i.test(f));
+  const pyDoc = isCode(file);
+  const hasPy = pyDoc || (() => { try { return LXmod.mainFiles(project).some(isCode); } catch { return false; } })();
+  if (pyDoc && file.endsWith("/")) {
+    lines.push(`- Das Dokument zeigt alle Python-Dateien im Ordner ${file} untereinander, jede mit ihrem Namen als ` +
+      "Überschrift und eigenen Zeilennummern (die Nummern am Rand sind die Zeilen der jeweiligen Datei). Welche Datei an " +
+      "der Stelle steht, steht oben. Es gelten die Regeln für Python-Dateien im Systemhinweis.");
+  } else if (pyDoc) {
     lines.push(`- Das Dokument ist die Python-Datei ${file}, als Code mit Zeilennummern gesetzt (die Nummern am Rand sind ` +
       "ihre Zeilen). Es gelten die Regeln für Python-Dateien im Systemhinweis.");
   }
@@ -3305,7 +3311,7 @@ try {
     // fehler: woran das Setzen gerade scheitert (fehler.txt; dann liegt im Notizbuch der letzte gute Stand, oder es gibt
     // noch kein Dokument). So sieht ein Thread über den Connector, ob seine .tex angekommen ist (Wunsch 7.12.)
     latexDocs: (p) => LXmod.mainFiles(p).map((datei) => {
-      const dir = path.join(p.dir, ".notizbuch", datei.replace(/\.tex$/, ""));
+      const dir = path.join(p.dir, ".notizbuch", LXmod.docName ? LXmod.docName(datei) : datei.replace(/\.tex$/, ""));
       let z = null, fehler = "";
       try { z = JSON.parse(fs.readFileSync(path.join(dir, "zustand.json"), "utf8")); } catch {}
       try { fehler = fs.readFileSync(path.join(dir, "fehler.txt"), "utf8").trim().slice(0, 600); } catch {}
@@ -3315,8 +3321,7 @@ try {
         ...(fehler ? { fehler } : {}) };
     }).filter(Boolean),
     // Welche .tex der Ordner setzt (wie mainFiles): "alle", "keine" oder die Liste aus notizbuch.json "dateien"
-    latexSetzt: (p) => (p.cfg?.latex === false ? "keine" : Array.isArray(p.files)
-      ? p.files.filter((f) => typeof f === "string" && (f.endsWith(".tex") || f.endsWith(".py"))) : "alle"),
+    latexSetzt: (p) => (p.cfg?.latex === false ? "keine" : Array.isArray(p.files) ? LXmod.mainFiles(p) : "alle"),
     // git nur, wo es schon eines gibt oder LaTeX gesetzt wird (sonst landeten etwa PDFs eines Themenordners im Archiv)
     commit: (p, message) => (fs.existsSync(path.join(p.dir, ".git")) || LXmod.mainFiles(p).length ? LX.commit(p, message) : Promise.resolve(null)),
     // Aus der App: iCloud-Projekt anlegen, neue .tex aus der Vorlage (danach setzt der LaTeX-Modus sie von selbst)

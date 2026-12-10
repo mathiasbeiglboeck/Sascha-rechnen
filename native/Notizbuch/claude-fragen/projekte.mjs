@@ -36,8 +36,8 @@ export function safePath(p) {
   return clean;
 }
 
-/// Die Textdateien eines Projekts: [{pfad, size, modified}] (Tiefe bis 4, ohne Verstecktes, höchstens MAX_FILES). Gibt es
-/// mehr, fallen zuerst .py in Unterordnern weg (ein Ordner voller Skripte soll keine .tex verdrängen)
+/// Die Textdateien eines Projekts: [{pfad, size, modified}] (Tiefe bis 4, ohne Verstecktes, höchstens MAX_FILES), die .py
+/// in Unterordnern am Ende: Wird es zu viel, fallen sie zuerst weg (Skripte sollen keine .tex oder .bib verdrängen)
 export function textFiles(dir) {
   const out = [];
   const walk = (sub, depth) => {
@@ -60,10 +60,10 @@ export function textFiles(dir) {
     }
   };
   walk("", 0);
-  if (out.length <= MAX_FILES) return out;
+  // .py in Unterordnern zuletzt (stabil): Sie fallen zuerst weg, beim Deckel von MAX_FILES Dateien wie beim Deckel der
+  // Größe in step() (RC 10.12.: sonst verdrängten die 37 Skripte in SKR/original_paper_code references.bib)
   const later = (f) => (/\.py$/i.test(f.pfad) && f.pfad.includes("/") ? 1 : 0);
-  const keep = new Set(out.slice().sort((a, b) => later(a) - later(b)).slice(0, MAX_FILES));
-  return out.filter((f) => keep.has(f));
+  return out.map((f, i) => [f, i]).sort((a, b) => later(a[0]) - later(b[0]) || a[1] - b[1]).map(([f]) => f).slice(0, MAX_FILES);
 }
 
 export function create({ api, log, projects, latexDocs, latexSetzt = null, commit, createProject = null, newTex = null, now = Date.now }) {
