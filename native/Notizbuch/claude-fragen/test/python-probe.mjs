@@ -49,7 +49,9 @@ for (const p of L.findProjects(roots)) {
   const mains = L.mainFiles(p);
   const tex = mains.filter((f) => f.endsWith(".tex")), code = mains.filter((f) => L.isCode(f));
   const why = p.cfg?.latex === false ? "LaTeX aus" : p.cfg?.python === false ? "\"python\": false"
-    : !code.length ? "kein LaTeX-Ordner (keine .tex mit \\documentclass, kein iCloud-Projekt)" : "";
+    : code.length ? "" : Array.isArray(p.files) ? `notizbuch.json "dateien" nennt keinen Code (${JSON.stringify(p.files)})`
+    : Array.isArray(p.cfg?.python) ? `notizbuch.json "python" nennt nichts davon (${JSON.stringify(p.cfg.python)})`
+    : "kein LaTeX-Ordner (keine .tex mit \\documentclass, kein iCloud-Projekt)";
   console.log(`\n${p.name} (Notizbuch-Ordner „${p.folder}“): ${tex.length} .tex-Dokumente, ${all.length} .py` +
     (why ? ` → kein Code-Dokument: ${why}` : ""));
   const covered = new Set();
