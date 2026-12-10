@@ -38,7 +38,11 @@ dem Chat oder holt selbst ab, falls die Meldung ausblieb; nichts kommt doppelt a
 deren privater Schlüssel nur im Server liegt (`server/src/github.js`). Einrichten (einmal,
 nach dem Server-Update): `GET /api/github/link?owner=mathiasbeiglboeck` mit dem Hauptschlüssel gibt einen Link (24 h); die
 Seite dahinter führt durch Repo anlegen, App anlegen und installieren („Only select repositories“ → `notizbuch-eingang`)
-und zeigt am Ende, ob alles passt. Stand: `GET /api/github`.
+und zeigt am Ende, ob alles passt. Ist das Repo leer, legt der Server dabei eine README auf `main` an (sonst würde GitHub
+den ersten hochgeladenen Zweig zum Hauptzweig machen, und den ließe es nicht löschen). Stand: `GET /api/github`.
+
+Claude-Code-Projekte in der Cloud (claude.ai/code) erreichen bei GitHub nur ihre eigenen Repos, der GitHub-Weg geht
+dort also nicht. Dort die Server-Adresse in der Cloud-Umgebung freigeben (Allowed domains), dann klappt Weg 1 (curl).
 
 Gibt es den Connector, nimm ihn. Die curl-Aufrufe unten bleiben für Agenten ohne Connector (etwa Codex).
 

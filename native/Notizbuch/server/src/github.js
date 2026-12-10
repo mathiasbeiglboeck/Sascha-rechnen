@@ -24,6 +24,12 @@ export const GH_BRANCH = "eingang-";
 const SETUP_TTL = 24 * 3600;
 // Zweige, die nie abgeholt wurden, räumt das nächste Abholen nach so langer Zeit weg (Sekunden)
 const STALE_BRANCH = 24 * 3600;
+// Erste Datei im leeren Repo (siehe githubPrepareRepo)
+const README = `# Notizbuch-Eingang
+
+Übergabe großer Dateien aus Claude-Chats ans Notizbuch. Ein Chat lädt eine Datei als Zweig \`${GH_BRANCH}<Ticket>\` hoch,
+der Notizbuch-Server holt sie ab und löscht den Zweig wieder. Hier bitte nichts anderes ablegen.
+`;
 
 export function setupGitHub(sql) {
   sql.exec(`CREATE TABLE IF NOT EXISTS gh_tickets (ticket TEXT PRIMARY KEY, data TEXT NOT NULL, status TEXT NOT NULL,
@@ -365,9 +371,27 @@ export const githubMethods = {
     throw new Error("Die GitHub-App ist nicht mehr installiert");
   },
 
+  /// Ein leeres Repo bekommt zuerst eine README (Zweig main). Sonst machte GitHub den ersten hochgeladenen Zweig
+  /// eingang-… zum Hauptzweig, und den ließe es nach dem Abholen nicht löschen (die Datei bliebe liegen). Geht nur mit
+  /// der Inhalte-API (die Git-API antwortet bei leeren Repos 409). Einmal geklappt, merkt es sich kv „github“
+  async githubPrepareRepo(tok) {
+    if (this.githubConfig()?.vorbereitet) return;
+    const r = await ghFetch(this.env, "GET", `/repos/${tok.repo}/branches?per_page=100`, tok.token);
+    if (!r.ok || !Array.isArray(r.data)) return; // beim nächsten Ticket wieder
+    if (!r.data.length) {
+      const put = await ghFetch(this.env, "PUT", `/repos/${tok.repo}/contents/README.md`, tok.token,
+        { body: { message: "Notizbuch-Eingang", content: b64(new TextEncoder().encode(README)) } });
+      if (put.status !== 201 && put.status !== 200) return;
+    }
+    // Gibt es schon Zweige, ist nichts zu tun (oder nichts mehr zu machen, falls nur eingang-Zweige da sind)
+    const cfg = this.githubConfig();
+    if (cfg) this.saveGithubConfig({ ...cfg, vorbereitet: true });
+  },
+
   /// Ein Ticket für Weg 2 von notizbuch_hochlade_link, samt Schlüssel; projekt und title gelten für das Abholen
   async githubNewTicket(body) {
     const tok = await this.githubToken();
+    await this.githubPrepareRepo(tok).catch(() => {});
     const ticket = newTicket();
     const now = Date.now() / 1000;
     this.sql.exec("DELETE FROM gh_tickets WHERE created < ?", now - TICKET_TTL);
@@ -444,14 +468,15 @@ export const githubMethods = {
     return TICKET_RE.test(ticket) ? json({ ticket }) : json({ ignoriert: "ticket" });
   },
 
-  /// Stand für die Seite nach der Installation (und GET /api/github): ohne Schlüssel
+  /// Stand für die Seite nach der Installation (und GET /api/github): ohne Schlüssel. Bereitet ein leeres Repo gleich vor,
+  /// also schon bei der Installation, bevor ein Chat etwas hochlädt
   async githubStatus() {
     const cfg = this.githubConfig();
     if (!cfg?.app) return { eingerichtet: false, bereit: false, problem: "Der GitHub-Weg ist noch nicht eingerichtet." };
     const out = { eingerichtet: true, app: cfg.app.slug, repo: `${cfg.app.owner}/${cfg.repo}` };
     try {
-      await this.githubToken();
-      return { ...out, bereit: true };
+      await this.githubPrepareRepo(await this.githubToken()).catch(() => {});
+      return { ...out, bereit: true, vorbereitet: !!this.githubConfig()?.vorbereitet };
     } catch (e) {
       return { ...out, bereit: false, problem: String(e?.message || e) };
     }

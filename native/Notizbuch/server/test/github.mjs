@@ -50,6 +50,7 @@ const HOOK_SECRET = "whsec_" + randomBytes(8).toString("hex");
 const gh = {
   installations: [{ id: 77, account: { login: "tester" } }], // GitHub schreibt den Namen, wie er angelegt wurde
   repoAllowed: true, conversions: 0, jwts: [], tokenBodies: [], branches: new Map(), deleted: [], blobFails: 0, blobDelay: 0, blobGets: 0,
+  defaultBranch: null, contentPuts: 0, // leeres Repo, wie es „Create repository“ ohne README anlegt
 };
 const b64urlDecode = (s) => Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64");
 function checkJWT(auth) {
@@ -118,7 +119,22 @@ const server = createServer(async (req, res) => {
       }
       return send(res, 404, { message: "Not Found" });
     }
+    // Wie GitHub: Zweige eines leeren Repos gibt es keine; die Inhalte-API legt dort den ersten Commit an (Zweig main,
+    // der Hauptzweig), und den Hauptzweig lässt GitHub nicht löschen
+    if (req.method === "GET" && rest === "/branches") {
+      return send(res, 200, [...gh.branches.keys()].map((name) => ({ name })));
+    }
+    if (req.method === "PUT" && rest === "/contents/README.md") {
+      gh.contentPuts++;
+      const b = JSON.parse(body.toString() || "{}");
+      if (!b.message || typeof b.content !== "string") return send(res, 422, { message: "Invalid request" });
+      const file = { path: "README.md", data: Buffer.from(b.content, "base64") };
+      if (!gh.branches.size) { gh.branches.set("main", [file]); gh.defaultBranch = "main"; }
+      else gh.branches.get(gh.defaultBranch)?.push(file);
+      return send(res, 201, { content: { path: "README.md" }, commit: { sha: sha(file.data) } });
+    }
     if (req.method === "DELETE" && (m = rest.match(/^\/git\/refs\/heads\/([^/]+)$/))) {
+      if (m[1] === gh.defaultBranch) return send(res, 422, { message: "Cannot delete the default branch" });
       if (!gh.branches.delete(m[1])) return send(res, 422, { message: "Reference does not exist" });
       gh.deleted.push(m[1]);
       res.writeHead(204);
@@ -133,8 +149,12 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.listen(GH_PORT, "127.0.0.1", r));
 
 const pdfBytes = (s, n = 0) => Buffer.concat([Buffer.from(`%PDF-1.4\n${s}\n`), randomBytes(n), Buffer.from("\n%%EOF")]);
-// Was der Chat mit git push hochlädt: hier direkt in den Nachbau
-const push = (ticket, files) => gh.branches.set(`eingang-${ticket}`, files.map(([path, data]) => ({ path, data: Buffer.from(data) })));
+// Was der Chat mit git push hochlädt: hier direkt in den Nachbau. Wie bei GitHub wird der erste Zweig eines leeren Repos
+// sein Hauptzweig
+const push = (ticket, files) => {
+  if (!gh.branches.size) gh.defaultBranch = `eingang-${ticket}`;
+  gh.branches.set(`eingang-${ticket}`, files.map(([path, data]) => ({ path, data: Buffer.from(data) })));
+};
 const ticketOf = (t) => (t.match(/ticket "([a-z0-9]+-[a-z0-9]+)"/) || [])[1];
 
 try {
@@ -201,6 +221,9 @@ try {
   r = await api("GET", "/api/github");
   ok(r.data.bereit === true && r.data.repo === `${OWNER}/${REPO}` && !JSON.stringify(r.data).includes("PRIVATE") && !("key" in r.data),
     "Stand: bereit, ohne Schlüssel", r.data);
+  ok(gh.defaultBranch === "main" && gh.branches.get("main")?.[0]?.path === "README.md" &&
+    /Notizbuch-Eingang/.test(gh.branches.get("main")[0].data.toString()) && gh.contentPuts === 1 && r.data.vorbereitet === true,
+    "leeres Repo bekommt bei der Installation eine README auf main (Hauptzweig), einmal", { def: gh.defaultBranch, puts: gh.contentPuts, s: r.data });
 
   console.log("Konten dürfen nicht");
   const W = "gh" + Math.random().toString(36).slice(2, 6);
@@ -323,6 +346,8 @@ try {
   const L2 = await lib();
   ok(L2.length === n0 + 1 && L2.some((d) => d.title === "Lösungen" && d.folder === ORD) && gh.blobGets === gets0 + 1,
     "genau einmal geholt, im Projekt-Ordner aus dem Hochlade-Link", { n: L2.length - n0, gets: gh.blobGets - gets0 });
+  ok(gh.contentPuts === 1 && gh.branches.has("main") && [...gh.branches.keys()].every((b) => b === "main" || b.includes("neuneune")),
+    "README nur einmal angelegt, main bleibt, abgeholte Zweige alle weg", [...gh.branches.keys()]);
 
   console.log("Repo nicht freigegeben, App neu installiert");
   gh.repoAllowed = false;
