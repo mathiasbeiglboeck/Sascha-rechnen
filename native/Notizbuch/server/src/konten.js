@@ -128,12 +128,13 @@ export const kontenMethods = {
   },
 
   /// Projekt-Aufträge aus der App eines Kontos: ein eigener Ordner wird ein iCloud-Projekt (anlegen) oder bekommt eine
-  /// neue .tex (tex, auch in einem mit ihm geteilten Projekt). Ordnernamen hin und zurück wie das Konto sie sieht
+  /// neue .tex (tex, auch in einem mit ihm geteilten Projekt), ein eigenes Projekt wird gelöscht (loeschen, Wunsch 10.12.).
+  /// Ordnernamen hin und zurück wie das Konto sie sieht
   async projekteAs(who, request, url, id, sub) {
-    if (request.method !== "POST" || !id || (sub !== "anlegen" && sub !== "tex")) return fail("Nicht erlaubt", "forbidden", 403);
+    if (request.method !== "POST" || !id || !["anlegen", "tex", "loeschen"].includes(sub)) return fail("Nicht erlaubt", "forbidden", 403);
     const real = this.echterOrdner(who, id);
     if (!real || folderKey(real) === folderKey(who.wurzel)) return fail("Name ungültig", "name", 400);
-    if (sub === "anlegen" && this.ordnerKonto(real) !== who.id) return fail("Nur in eigenen Ordnern", "owner", 403);
+    if ((sub === "anlegen" || sub === "loeschen") && this.ordnerKonto(real) !== who.id) return fail("Nur in eigenen Ordnern", "owner", 403);
     if (sub === "tex" && !this.sichtbar(who, real)) return fail("Dieses Projekt gibt es nicht", "unknown", 404);
     const res = await this.projekteRoute(request, url, real, sub, undefined, who);
     let data = null;

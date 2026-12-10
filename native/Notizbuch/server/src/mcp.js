@@ -604,9 +604,12 @@ async function callTool(name, a, { env, store, origin }) {
         const setzt = p.setzt === "alle" ? "alle .tex mit \\documentclass direkt im Mac-Ordner, dazu sein Python-Code (jede .py direkt " +
           "darin einzeln, je Unterordner mit .py ein Dokument)"
           : p.setzt === "keine" ? "keine (LaTeX ist hier abgeschaltet)" : Array.isArray(p.setzt) ? (p.setzt.length ? p.setzt : "keine") : undefined;
-        const ops = data.ops.filter((o) => o.k === p.k).map((o) => ({ pfad: o.pfad, status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
+        const ops = data.ops.filter((o) => o.k === p.k && o.kind !== "loeschen").map((o) => ({ pfad: o.pfad, status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
           zeit: new Date(o.created * 1000).toISOString() }));
-        return { projekt: p.ordner, mac_ordner: p.name, ...(setzt !== undefined ? { setzt_latex: setzt } : {}), dokumente: docs,
+        // In der App gelöscht, der Mac legt den Ordner gleich beiseite (Wunsch 10.12.): nichts mehr hineinliefern
+        const weg = data.ops.some((o) => o.k === p.k && o.kind === "loeschen" && o.status === "offen");
+        return { projekt: p.ordner, mac_ordner: p.name, ...(weg ? { wird_geloescht: true } : {}),
+          ...(setzt !== undefined ? { setzt_latex: setzt } : {}), dokumente: docs,
           ...(fehler.length ? { latex_fehler: fehler } : {}), dateien: p.dateien.map((f) => f.pfad), ...(ops.length ? { lieferungen: ops } : {}),
           gemeldet: new Date(p.updated * 1000).toISOString() };
       }));

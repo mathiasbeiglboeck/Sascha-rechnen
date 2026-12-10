@@ -21,6 +21,10 @@
 //   einen eigenen Claude (POST /api/projekte/<Ordner>/anlegen). Bis der Helfer das Projekt meldet, gibt es es hier nicht.
 // - tex: eine neue LaTeX-Datei aus der Vorlage in einem iCloud-Projekt (POST /api/projekte/<Ordner>/tex {name}); der
 //   Helfer setzt sie danach wie jede andere und sie erscheint im Ordner.
+// - loeschen (Mathias' Wunsch 10.12.: Ordner löschen, auch Projekt-Ordner, „Dateien beiseitelegen“): Der Helfer sichert
+//   die Dokumente des Ordners (Striche, PDFs) in den Mac-Ordner, legt den Mac-Ordner (und den Ordner in iCloud) beiseite,
+//   löscht dann die Dokumente im Notizbuch und meldet das Projekt nicht mehr (POST /api/projekte/<Ordner>/loeschen). Bis
+//   dahin trägt das Projekt in der Bibliothek `loeschen: true`: Die Apps zeigen den Ordner nicht mehr.
 
 import { clipTitle, markdownText, markdownTitle } from "./index.js";
 
@@ -78,9 +82,28 @@ export const projekteMethods = {
     return all.find((p) => p.k === k) || all.find((p) => key(p.name) === k) || null;
   },
 
-  /// Für die Bibliothek der App: nur, welche Ordner Projekte sind (icloud: ein iCloud-Projekt, neue .tex möglich)
+  /// Für die Bibliothek der App: nur, welche Ordner Projekte sind (icloud: ein iCloud-Projekt, neue .tex möglich;
+  /// loeschen: in einer App gelöscht, der Helfer hat es noch nicht erledigt, siehe requestRemoveProject)
   projectFolders() {
-    return this.projectList().map((p) => ({ ordner: p.ordner, name: p.name, ...(p.icloud ? { icloud: true } : {}) }));
+    const { removing, failed } = this.removingProjects();
+    return this.projectList().map((p) => ({ ordner: p.ordner, name: p.name, ...(p.icloud ? { icloud: true } : {}),
+      ...(removing.has(p.k) ? { loeschen: true } : failed.has(p.k) ? { loeschenFehler: failed.get(p.k) } : {}) }));
+  },
+
+  /// Projekte mit einem offenen Auftrag „loeschen“ (removing: Schlüssel), und warum der letzte Auftrag des letzten Tages
+  /// scheiterte (failed: Schlüssel → Meldung des Helfers; die App sagt es, wenn der Ordner wieder erscheint)
+  removingProjects() {
+    const removing = new Set(), failed = new Map();
+    const rows = this.sql.exec("SELECT k, status, meldung FROM projekt_ops WHERE kind = 'loeschen' AND created > ? ORDER BY created",
+      Date.now() / 1000 - 86400).toArray();
+    for (const r of rows) {
+      if (r.status === null) removing.add(r.k);
+      if (r.status === "fehler") failed.set(r.k, r.meldung || "Fehler am Mac");
+      else failed.delete(r.k);
+    }
+    // Ältere offene Aufträge auch (schlief der Mac länger)
+    for (const r of this.sql.exec("SELECT k FROM projekt_ops WHERE kind = 'loeschen' AND status IS NULL").toArray()) removing.add(r.k);
+    return { removing, failed };
   },
 
   /// Der Helfer meldet alle Projekt-Ordner: { projekte: [{ ordner, name, latex: [{doc, datei, gesetzt, fehler}],
@@ -238,15 +261,47 @@ export const projekteMethods = {
     return json({ ok: true, id, ordner: p.ordner, name: title });
   },
 
+  /// Aus der App: einen Projekt-Ordner löschen (Wunsch 10.12., „Dateien beiseitelegen“). Den Rest macht der Helfer am Mac
+  /// (Dokumente sichern, Ordner beiseitelegen, Dokumente löschen); bis dahin zeigen die Apps den Ordner nicht mehr
+  /// (projectFolders: loeschen). Nur der Notizbuch-Ordner selbst zählt, nicht der Name des Mac-Ordners (findProject fände
+  /// sonst ein anderes Projekt, dessen Mac-Ordner so heißt). who: wer fragt (die App eines Kontos über projekteAs mit dem
+  /// echten Namen); löschen darf nur, wem der Ordner gehört, auch das Hauptkonto keine Ordner anderer Konten
+  requestRemoveProject(name, who = null) {
+    const k = key(name);
+    const p = k ? this.projectList().find((x) => x.k === k) : null;
+    if (!p) return fail(this.unknownProject(), "unknown", 404);
+    if (who && !who.alle && typeof this.ordnerKonto === "function" && this.ordnerKonto(p.ordner) !== who.id) {
+      return fail("Löschen kann nur, wem der Ordner gehört", "owner", 403);
+    }
+    this.sql.exec("DELETE FROM projekt_ops WHERE status IS NOT NULL AND created < ?", Date.now() / 1000 - 7 * 86400);
+    const open = this.sql.exec("SELECT COUNT(*) AS n FROM projekt_ops WHERE status IS NULL").one().n;
+    if (open >= MAX_OPEN_OPS) return fail("Zu viele offene Aufträge (schläft der Mac?)", "full", 429);
+    // Noch einmal (etwa nach einem Fehler beim ersten Mal): nur der letzte Auftrag zählt
+    this.sql.exec("DELETE FROM projekt_ops WHERE k = ? AND kind = 'loeschen' AND status IS NULL", p.k);
+    const id = crypto.randomUUID();
+    this.sql.exec("INSERT INTO projekt_ops (id, k, kind, data, created) VALUES (?, ?, 'loeschen', ?, ?)",
+      id, p.k, JSON.stringify({ ordner: p.ordner, ...(who?.id ? { konto: who.id } : {}) }), Date.now() / 1000);
+    this.broadcast(null, { type: "projekt" }, "helper");
+    return json({ ok: true, id, ordner: p.ordner });
+  },
+
   /// Der Helfer hat einen Auftrag ausgeführt ({ok: true}) oder nicht ({ok: false, meldung})
   finishProjectOp(id, body) {
-    const row = this.sql.exec("SELECT id FROM projekt_ops WHERE id = ?", id).toArray()[0];
+    const row = this.sql.exec("SELECT id, k, kind FROM projekt_ops WHERE id = ?", id).toArray()[0];
     if (!row) return json({ ok: true, gone: true });
     const status = body?.ok === false ? "fehler" : "erledigt";
     const meldung = typeof body?.meldung === "string" ? body.meldung.slice(0, 500) : null;
-    // Den Inhalt braucht danach niemand mehr
-    this.sql.exec("UPDATE projekt_ops SET status = ?, meldung = ?, data = json_remove(data, '$.inhalt') WHERE id = ?",
-      status, meldung, id);
+    this.ctx.storage.transactionSync(() => {
+      // Den Inhalt braucht danach niemand mehr
+      this.sql.exec("UPDATE projekt_ops SET status = ?, meldung = ?, data = json_remove(data, '$.inhalt') WHERE id = ?",
+        status, meldung, id);
+      // Gelöscht: Das Projekt gibt es gleich nicht mehr (sonst zeigten die Apps es bis zur nächsten Meldung des Helfers
+      // wieder, nun ohne loeschen)
+      if (row.kind === "loeschen" && status === "erledigt") {
+        this.sql.exec("DELETE FROM projekte WHERE k = ?", row.k);
+        this.sql.exec("DELETE FROM projekt_dateien WHERE k = ?", row.k);
+      }
+    });
     return json({ ok: true });
   },
 
@@ -379,6 +434,7 @@ export const projekteMethods = {
     if (id && sub === "ops" && method === "POST") return this.addProjectOp(id, await safeJSON(request), "api");
     if (id && sub === "anlegen" && method === "POST") return this.requestProject(id);
     if (id && sub === "tex" && method === "POST") return this.requestTex(id, await safeJSON(request), who?.id || null);
+    if (id && sub === "loeschen" && method === "POST") return this.requestRemoveProject(id, who);
     if (id && sub === "entfernen" && method === "POST") return this.removeProjectDoc(id, await safeJSON(request));
     if (id && sub === "ablegen" && method === "POST") {
       const type = (url.searchParams.get("type") || "").toLowerCase();

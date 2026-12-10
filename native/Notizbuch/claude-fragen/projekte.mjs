@@ -8,7 +8,9 @@
 //   neuesten Stand weiterarbeitet),
 // - schreibt Dateien, die über den Connector kommen, in den Mac-Ordner (mit git-Commit; eine .tex setzt latex.mjs danach
 //   von selbst neu) und meldet den Auftrag als erledigt,
-// - legt auf Wunsch aus der App iCloud-Projekte an („anlegen“) und darin neue .tex aus der Vorlage („tex“; latex.mjs).
+// - legt auf Wunsch aus der App iCloud-Projekte an („anlegen“) und darin neue .tex aus der Vorlage („tex“; latex.mjs),
+// - löscht auf Wunsch aus der App ein Projekt („loeschen“, Wunsch 10.12.): Dokumente sichern, Ordner beiseitelegen,
+//   Dokumente im Notizbuch löschen (latex.mjs removeProject).
 // Es wacht auf, wenn der Server {type: "projekt"} schickt, und sonst jede Minute.
 
 import fs from "node:fs";
@@ -66,7 +68,8 @@ export function textFiles(dir) {
   return out.map((f, i) => [f, i]).sort((a, b) => later(a[0]) - later(b[0]) || a[1] - b[1]).map(([f]) => f).slice(0, MAX_FILES);
 }
 
-export function create({ api, log, projects, latexDocs, latexSetzt = null, commit, createProject = null, newTex = null, now = Date.now }) {
+export function create({ api, log, projects, latexDocs, latexSetzt = null, commit, createProject = null, newTex = null,
+  removeProject = null, now = Date.now }) {
   let lastReport = "", lastReportAt = 0;
   const mirrored = new Map(); // Ordner (klein) → Map pfad → "size:modified", was der Server hat
   let running = false, again = false;
@@ -77,7 +80,7 @@ export function create({ api, log, projects, latexDocs, latexSetzt = null, commi
     let ops = [];
     try {
       ops = ((await api("GET", "/api/projekte")).data.ops || [])
-        .filter((o) => o.status === "offen" && ["datei", "anlegen", "tex"].includes(o.kind));
+        .filter((o) => o.status === "offen" && ["datei", "anlegen", "tex", "loeschen"].includes(o.kind));
     } catch (e) {
       if (e.status === 404) return; // Server ohne Projekt-Ordner (noch nicht aktualisiert)
       throw e;
@@ -148,6 +151,16 @@ export function create({ api, log, projects, latexDocs, latexSetzt = null, commi
       const r = createProject(op.ordner);
       if (r.ok) log(`Projekt ${op.ordner}: ${r.neu ? "angelegt" : "gab es schon"} (aus der App)`);
       return done(r.ok, r.ok ? (r.neu ? "angelegt" : "gab es schon") : r.error);
+    }
+    if (op.kind === "loeschen") {
+      // Am Mac schon weg (etwa von Hand beiseitegelegt): erledigt, die App hat nichts weiter zu erwarten
+      if (!p) return done(true, "gab es am Mac schon nicht mehr");
+      if (!removeProject) return done(false, "Dieser Helfer kann keine Projekte löschen");
+      const r = await removeProject(p, { when: Math.round((Number(op.created) || now() / 1000) * 1000) });
+      if (r.later) return; // läuft gerade ein Setzlauf oder Auftrag, oder der Server war weg: beim nächsten Durchgang
+      if (r.ok) log(`Projekt ${p.name}: gelöscht (aus der App), ${r.dokumente} Dokumente gesichert, beiseite: ${r.wohin}`);
+      return done(r.ok, r.ok ? `beiseitegelegt: ${r.wohin}${r.icloud ? ` (iCloud: ${r.icloud})` : ""}; ${r.dokumente} Dokumente ` +
+        `gesichert, ${r.geloescht} im Notizbuch gelöscht` : r.error);
     }
     if (!p) return done(false, "Diesen Projekt-Ordner gibt es am Mac nicht (mehr)");
     if (op.kind === "tex") {

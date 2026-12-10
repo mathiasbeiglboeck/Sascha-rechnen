@@ -15,9 +15,10 @@ struct LibraryView: View {
     @State private var importing = false
     @State private var renaming: NoteDocument?
     @State private var newTitle = ""
-    /// Gerade gelöscht, noch rückgängig zu machen: schon unsichtbar, endgültig weg erst nach ein paar Sekunden
-    /// (Wunsch 3.12.: Löschen ohne Nachfrage, dafür kurz „Rückgängig“)
-    @State private var deleting: NoteDocument?
+    /// Gerade gelöscht, noch rückgängig zu machen: ein Dokument oder ein ganzer Ordner samt Dokumenten. Schon
+    /// unsichtbar, endgültig weg erst nach ein paar Sekunden (Wunsch 3.12.: Löschen ohne Nachfrage, dafür kurz
+    /// „Rückgängig“; Wunsch 10.12.: auch Ordner)
+    @State private var deleting: PendingDelete?
     @State private var deleteTimer: Task<Void, Never>?
     @State private var importError: String?
     /// So viele importierte Markdown-Dateien werden gerade auf Seiten gesetzt
@@ -77,6 +78,15 @@ struct LibraryView: View {
                                     Button(role: .destructive) { removeFolder(name) } label: {
                                         Label("Dissolve Folder", systemImage: "folder.badge.minus")
                                     }
+                                    // Wunsch 10.12.: den Ordner samt Dokumenten löschen, ohne Nachfrage, kurz „Undo“. Ein
+                                    // Projekt-Ordner: Der Mac sichert die Dokumente und legt seinen Ordner beiseite. Nicht ein
+                                    // Ordner, den ein anderes Konto mit diesem teilt („Remove from My Library“ unter „Shared
+                                    // with Me …“; der Server löschte sonst nur, was dieses Konto darin angelegt hat)
+                                    if store.share(name)?.von == nil {
+                                        Button(role: .destructive) { startDelete(folder: name) } label: {
+                                            Label("Delete Folder", systemImage: "trash")
+                                        }
+                                    }
                                     }
                                 }
                         }
@@ -128,6 +138,12 @@ struct LibraryView: View {
                     }
                     try? await Task.sleep(for: .seconds(20))
                 }
+            }
+            // Eine Meldung aus dem Abgleich, etwa ein abgelehntes Löschen eines Projekt-Ordners
+            .onChange(of: sync.libraryNotice) { _, text in
+                guard let text else { return }
+                show(text)
+                sync.libraryNotice = nil
             }
             .onChange(of: scenePhase) { _, phase in
                 // Im Hintergrund wird nicht mehr rückgängig gemacht: jetzt endgültig löschen
@@ -261,9 +277,12 @@ struct LibraryView: View {
                 // Nur für Tests im Simulator: debug/open?id=<UUID> öffnet ein Dokument wie Antippen seiner Karte,
                 // debug/folder?name=<Ordner> (ohne name: oberste Ebene), debug/share?folder=<Ordner> („Share with …“,
                 // &close schließt), debug/settings (&close schließt), debug/copy?id=<UUID>&folder=<Ordner> wie „Copy to
-                // Folder“, debug/docs (alle Dokumente ins Protokoll), debug/close (zurück zur Übersicht wie der Pfeil)
+                // Folder“, debug/docs (alle Dokumente ins Protokoll), debug/close (zurück zur Übersicht wie der Pfeil),
+                // debug/deletefolder?name=<Ordner> wie „Delete Folder“, debug/undo wie „Undo“, debug/commit (endgültig,
+                // ohne die Sekunden abzuwarten), debug/folders (die Ordner der Übersicht ins Protokoll)
                 if url.scheme == "notizbuch", url.host == "debug",
-                   ["/open", "/folder", "/share", "/settings", "/copy", "/docs", "/close"].contains(url.path) {
+                   ["/open", "/folder", "/share", "/settings", "/copy", "/docs", "/close", "/deletefolder", "/undo", "/commit",
+                    "/folders"].contains(url.path) {
                     let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                     func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
                     let close = items.contains(where: { $0.name == "close" })
@@ -300,6 +319,24 @@ struct LibraryView: View {
                         }
                     case "/close":
                         tabs.closeEditor()
+                    case "/deletefolder":
+                        if let name = value("name"), folders.contains(name) {
+                            startDelete(folder: name)
+                            NSLog("Bibliothek-Debug: deletefolder „%@“: %@", name, deleting?.message ?? "-")
+                        } else {
+                            NSLog("Bibliothek-Debug: deletefolder: kein Ordner %@", value("name") ?? "-")
+                        }
+                    case "/undo":
+                        NSLog("Bibliothek-Debug: undo %@", deleting?.message ?? "(nichts)")
+                        undoDelete()
+                    case "/commit":
+                        NSLog("Bibliothek-Debug: commit %@", deleting?.message ?? "(nichts)")
+                        commitDelete()
+                    case "/folders":
+                        NSLog("Bibliothek-Debug: folders %@ · Projekte %@ · wird gelöscht %@ · Auftrag offen %@",
+                              folders.joined(separator: " | "), store.projectFolderNames.joined(separator: " | "),
+                              store.hiddenFolders.sorted().joined(separator: " | "),
+                              sync.projectDeletions.joined(separator: " | "))
                     default:
                         showSettings = !close
                     }
@@ -327,10 +364,10 @@ struct LibraryView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if let doc = deleting {
+                if let pending = deleting {
                     HStack(spacing: 16) {
-                        Text("“\(doc.title)” deleted")
-                            .lineLimit(1)
+                        Text(pending.message)
+                            .lineLimit(pending.folder == nil ? 1 : 2)
                             .truncationMode(.middle)
                         Button("Undo") { undoDelete() }
                             .fontWeight(.semibold)
@@ -432,6 +469,31 @@ struct LibraryView: View {
     }
 }
 
+/// Was gerade gelöscht ist und sich noch zurückholen lässt: ein Dokument oder ein ganzer Ordner (Wunsch 10.12.)
+struct PendingDelete {
+    let id = UUID()
+    /// Ein ganzer Ordner (nil: ein einzelnes Dokument)
+    let folder: String?
+    /// Die Dokumente, wie sie beim Löschen waren (beim Ordner: alle darin)
+    let docs: [NoteDocument]
+    /// Mit wem der Ordner geteilt ist: Dort verschwindet er auch
+    let sharedWith: [String]
+    /// Tabs dieser Dokumente: zu, bis „Undo“ sie wieder öffnet
+    let tabs: [TabsModel.ParkedTab]
+
+    var docIDs: Set<UUID> { Set(docs.map(\.id)) }
+
+    /// Die Zeile über „Undo“
+    var message: String {
+        guard let folder else { return "“\(docs.first?.title ?? "")” deleted" }
+        let n = docs.count
+        let what = n == 0 ? "Folder “\(folder)” deleted"
+            : n == 1 ? "Folder “\(folder)” and 1 document deleted"
+            : "Folder “\(folder)” and \(n) documents deleted"
+        return sharedWith.isEmpty ? what : what + ", also for " + sharedWith.joined(separator: ", ")
+    }
+}
+
 /// Server und Schlüssel aus einem Einrichtungslink (notizbuch://setup?url=…&key=…), bis sie bestätigt sind. Walters App
 /// hat seit 6.12. ein eigenes Schema (notizbuch-walter://, BN_URL_SCHEME in build-walter.sh), damit sein Link auf einem
 /// Gerät mit beiden Apps nie in Mathias' App landet; gelesen werden beide (auch beim Einsetzen in den Einstellungen)
@@ -506,12 +568,16 @@ extension LibraryView {
     }
 
     /// Alle Ordner: zuerst „temp“ (immer da), dann die aus den Dokumenten (kommen auch über den Sync), die noch leeren
-    /// und die Projekt-Ordner, die der Mac meldet, auch ohne Dokument (etwa ein eben angelegtes iCloud-Projekt)
+    /// und die Projekt-Ordner, die der Mac meldet, auch ohne Dokument (etwa ein eben angelegtes iCloud-Projekt). Ohne die
+    /// gelöschten: den, der noch rückgängig zu machen ist, und Projekt-Ordner, die der Mac gerade samt Dokumenten
+    /// beiseitelegt (oder deren Auftrag noch hinauf muss)
     private var folders: [String] {
         let temp = DocumentStore.tempFolder
         var names = Set(store.documents.compactMap(\.folder) + emptyFolders)
         let keys = Set(names.map(DocumentStore.folderKey))
         for name in store.projectFolderNames where !keys.contains(DocumentStore.folderKey(name)) { names.insert(name) }
+        let removing = store.hiddenFolders.union(sync.projectDeletions.map(DocumentStore.folderKey))
+        names = names.filter { $0 != deleting?.folder && !removing.contains(DocumentStore.folderKey($0)) }
         return [temp] + names
             .subtracting([temp])
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -563,18 +629,31 @@ extension LibraryView {
         shownDocs.filter { $0.folder == currentFolder }
     }
 
-    /// Alle Dokumente ohne das gerade gelöschte
+    /// Alle Dokumente ohne die gerade gelöschten
     private var shownDocs: [NoteDocument] {
-        guard let gone = deleting?.id else { return store.documents }
-        return store.documents.filter { $0.id != gone }
+        guard let gone = deleting?.docIDs, !gone.isEmpty else { return store.documents }
+        return store.documents.filter { !gone.contains($0.id) }
     }
 
     /// Sofort weg aus der Übersicht, ohne Nachfrage; ein paar Sekunden lang lässt es sich zurückholen
     private func startDelete(_ doc: NoteDocument) {
         commitDelete()
-        deleting = doc
+        begin(PendingDelete(folder: nil, docs: [doc], sharedWith: [], tabs: tabs.park([doc.id])), seconds: 6)
+    }
+
+    /// Einen Ordner samt Dokumenten löschen (Wunsch 10.12.): wie ein Dokument sofort weg, ohne Nachfrage, mit etwas mehr
+    /// Zeit für „Undo“
+    private func startDelete(folder name: String) {
+        commitDelete()
+        let docs = shownDocs.filter { $0.folder == name }
+        begin(PendingDelete(folder: name, docs: docs, sharedWith: store.share(name)?.mit ?? [],
+                            tabs: tabs.park(Set(docs.map(\.id)))), seconds: 10)
+    }
+
+    private func begin(_ pending: PendingDelete, seconds: Double) {
+        deleting = pending
         deleteTimer = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             commitDelete()
         }
@@ -583,18 +662,45 @@ extension LibraryView {
     private func undoDelete() {
         deleteTimer?.cancel()
         deleteTimer = nil
+        guard let undone = deleting else { return }
         deleting = nil
+        // Die Tabs der Dokumente wieder auf (sie gingen beim Löschen zu)
+        tabs.restore(undone.tabs)
     }
 
-    /// Das gerade gelöschte Dokument endgültig löschen (auch am Server und auf den anderen Geräten)
+    /// Das gerade Gelöschte endgültig löschen (auch am Server und auf den anderen Geräten)
     private func commitDelete() {
         deleteTimer?.cancel()
         deleteTimer = nil
         guard let gone = deleting else { return }
         deleting = nil
-        let doc = store.documents.first { $0.id == gone.id } ?? gone
-        sync.noteDeleted(doc.id)
-        store.delete(doc)
+        guard let folder = gone.folder else {
+            for old in gone.docs {
+                let doc = store.documents.first { $0.id == old.id } ?? old
+                sync.noteDeleted(doc.id)
+                store.delete(doc)
+            }
+            return
+        }
+        emptyFoldersRaw = emptyFolders.filter { $0 != folder }.joined(separator: "\n")
+        if store.isProject(folder) && sync.isConfigured {
+            // Projekt-Ordner („Dateien beiseitelegen“): Der Mac sichert die Dokumente in seinen Ordner, legt ihn beiseite
+            // (am Mac und in iCloud) und löscht dann die Dokumente. Bis dahin zeigt die Bibliothek den Ordner nicht mehr
+            sync.deleteProjectFolder(folder)
+        } else {
+            for old in gone.docs {
+                // Der aktuelle Stand; inzwischen anderswo gelöscht oder in einen anderen Ordner gekommen: bleibt
+                guard let doc = store.documents.first(where: { $0.id == old.id }), doc.folder == folder else { continue }
+                sync.noteDeleted(doc.id)
+                store.delete(doc)
+            }
+        }
+        let shared = !gone.sharedWith.isEmpty
+        Task {
+            // Geteilt: die Freigaben weg (ein neuer Ordner gleichen Namens wäre sonst gleich wieder geteilt)
+            if shared { await sync.unshareAll(folder) }
+            await sync.syncLibrary()
+        }
     }
 
     @ViewBuilder

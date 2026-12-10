@@ -184,6 +184,41 @@ final class TabsModel: ObservableObject {
         }
     }
 
+    /// Ein Tab, der wegen Löschens zu ist, solange „Undo“ geht: Platz in der Reihe, Stelle, letzte Benutzung
+    struct ParkedTab {
+        let id: UUID
+        let index: Int
+        let wasActive: Bool
+        let viewport: Viewport?
+        let lastUsed: Date?
+        let doc: NoteDocument?
+    }
+
+    /// Schließt die Tabs dieser Dokumente (Löschen aus der Übersicht, Wunsch 10.12.: auch ganze Ordner). So kann ein
+    /// gelöschtes Dokument, solange es noch rückgängig geht, nicht über „Back to …“ offen sein, wenn es endgültig
+    /// verschwindet. Nur bei geschlossenem Editor (die Übersicht ist dann zu sehen); `restore` öffnet sie wieder
+    func park(_ docIDs: Set<UUID>) -> [ParkedTab] {
+        guard !editorShown else { return [] }
+        let parked = ids.enumerated().filter { docIDs.contains($0.element) }.map { index, id in
+            ParkedTab(id: id, index: index, wasActive: active == id, viewport: viewports[id], lastUsed: lastUsed[id],
+                      doc: known[id])
+        }
+        for tab in parked { remove(tab.id) }
+        return parked
+    }
+
+    /// Rückgängig: die Tabs wieder an ihrem Platz, mit ihrer Stelle (ohne den Editor zu zeigen), soweit noch Platz ist
+    func restore(_ parked: [ParkedTab]) {
+        for tab in parked.sorted(by: { $0.index < $1.index })
+        where !ids.contains(tab.id) && ids.count < Self.maxTabs && store.documents.contains(where: { $0.id == tab.id }) {
+            ids.insert(tab.id, at: min(tab.index, ids.count))
+            if let v = tab.viewport { viewports[tab.id] = v }
+            if let t = tab.lastUsed { lastUsed[tab.id] = t }
+            if let doc = tab.doc { known[tab.id] = doc }
+            if tab.wasActive, !editorShown { active = tab.id }
+        }
+    }
+
     // MARK: Intern
 
     /// Wann der Editor zuletzt aufging

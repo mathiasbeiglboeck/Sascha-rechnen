@@ -45,11 +45,15 @@ struct PendingVersion: Codable {
 }
 
 /// Ein Projekt-Ordner, wie ihn der Helfer am Mac meldet: Ordner im Notizbuch und Name des Ordners am Mac.
-/// icloud: ein iCloud-Projekt (Ordner in „Claude icloud/Notizbuch“), dort lassen sich neue LaTeX-Dokumente anlegen
+/// icloud: ein iCloud-Projekt (Ordner in „Claude icloud/Notizbuch“), dort lassen sich neue LaTeX-Dokumente anlegen.
+/// loeschen: in einer App gelöscht, der Mac hat es noch nicht erledigt (Wunsch 10.12.): Die Bibliothek zeigt ihn nicht mehr.
+/// loeschenFehler: Warum der Mac ihn zuletzt nicht löschen konnte (dann ist er wieder da)
 struct ProjectFolder: Codable {
     var ordner: String
     var name: String?
     var icloud: Bool?
+    var loeschen: Bool?
+    var loeschenFehler: String?
 }
 
 /// Ein geteilter Ordner (Wunsch 6.12.: Ordner zwischen Konten teilen, etwa Walter ↔ Mathias), wie die Bibliothek ihn
@@ -123,6 +127,13 @@ final class SyncEngine: ObservableObject {
     }
 
     let store: DocumentStore
+    /// In dieser App gelöschte Projekt-Ordner, deren Auftrag an den Mac noch nicht beim Server ist (siehe
+    /// `deleteProjectFolder`); auf der Platte vermerkt, falls die App vorher endet. Die Bibliothek zeigt sie nicht mehr
+    @Published private(set) var projectDeletions: [String] = [] {
+        didSet { UserDefaults.standard.set(projectDeletions, forKey: "syncProjectDeletions") }
+    }
+    /// Eine Meldung für die Bibliothek aus dem Abgleich (etwa ein abgelehntes Löschen); die Bibliothek zeigt und leert sie
+    @Published var libraryNotice: String?
     /// Das gerade geöffnete Dokument bekommt entfernte Änderungen direkt auf die Leinwand
     weak var openController: CanvasController? {
         didSet { if let id = openController?.doc.id { openings[id, default: 0] += 1 } }
@@ -267,6 +278,7 @@ final class SyncEngine: ObservableObject {
         func ids(_ key: String) -> Set<UUID> {
             Set((UserDefaults.standard.stringArray(forKey: key) ?? []).compactMap { UUID(uuidString: $0) })
         }
+        projectDeletions = UserDefaults.standard.stringArray(forKey: "syncProjectDeletions") ?? []
         resend = ids("syncResend")
         lostAtServer = ids("syncLostAtServer")
         foreignSince = ids("syncForeignSince")
@@ -697,6 +709,22 @@ final class SyncEngine: ObservableObject {
 
     private func syncLibraryOnce() async {
         do {
+            // 0. Gelöschte Projekt-Ordner: Auftrag an den Mac (sichert die Dokumente, legt den Ordner beiseite, löscht dann
+            //    die Dokumente). Vor der Abfrage unten: Ihre Antwort zeigt das Projekt dann schon mit `loeschen`
+            for folder in projectDeletions {
+                do {
+                    _ = try await request("POST", "/api/projekte/\(Self.pathComponent(folder))/loeschen")
+                    // Verborgen, bis die Abfrage unten das Projekt mit `loeschen` zeigt (sonst blitzte er dazwischen auf)
+                    store.markRemoving(folder)
+                } catch SyncError.http(let code, let body) where (400..<500).contains(code) && code != 408 && code != 429 {
+                    // Abgelehnt (am Mac kein Projekt mehr, nicht der eigene Ordner, Server zu alt): Dann bleibt alles, wie
+                    // es ist, und der Ordner erscheint wieder, mit seinen Dokumenten
+                    libraryNotice = "“\(folder)” was not deleted: "
+                        + Self.projectDeleteErrorText(SyncError.http(code, body))
+                }
+                projectDeletions.removeAll { $0 == folder }
+            }
+
             // 1. Lokal gelöschte Dokumente als Grabstein hochladen, mit dem Zeitpunkt des Löschens (siehe
             //    `pendingDeleteStamps`). Ist der Eintrag am Server neuer, nimmt er ihn nicht an; dann holt Schritt 2 das
             //    Dokument wieder. Über Aufgeräumtes aus temp entscheidet Schritt 2 (siehe `pendingPurgeSeqs`)
@@ -721,7 +749,15 @@ final class SyncEngine: ObservableObject {
             let library = try Self.decoder.decode(Library.self, from: try await request("GET", "/api/library"))
             let remote = library.docs
             // Ältere Server kennen keine Projekt-Ordner: dann bleibt, was zuletzt bekannt war
-            if let projects = library.projekte { store.setProjectFolders(projects) }
+            if let projects = library.projekte {
+                let wasHidden = store.hiddenFolders
+                store.setProjectFolders(projects)
+                // Ein gelöschter Projekt-Ordner, den der Mac nicht beiseitelegen konnte: Er ist wieder da, samt Dokumenten
+                for p in projects where p.loeschen != true && wasHidden.contains(DocumentStore.folderKey(p.ordner)) {
+                    guard let reason = p.loeschenFehler else { continue }
+                    libraryNotice = "“\(p.ordner)” was not deleted on the Mac (\(reason)). It's back with its documents."
+                }
+            }
             // Geteilte Ordner und Konto (seit 6.12.; ältere Server melden beides nicht, dann bleibt es leer)
             if let shares = library.freigaben { store.setShares(shares, account: library.konto) }
             var remoteByID: [UUID: RemoteMeta] = [:]
@@ -1212,6 +1248,41 @@ final class SyncEngine: ObservableObject {
     func requestTex(in folder: String, name: String) async throws {
         let body = try JSONEncoder().encode(["name": name])
         _ = try await request("POST", "/api/projekte/\(Self.pathComponent(folder))/tex", body: body)
+    }
+
+    /// Einen Projekt-Ordner löschen (Wunsch 10.12., „Dateien beiseitelegen“): Der Mac sichert seine Dokumente (Striche,
+    /// PDFs) in seinen Ordner, legt den Ordner am Mac und in iCloud beiseite und löscht erst dann die Dokumente im
+    /// Notizbuch. Der Auftrag geht mit dem nächsten Abgleich hinauf (auch nach einem Neustart ohne Netz); bis der Mac ihn
+    /// erledigt hat, zeigt die Bibliothek den Ordner nicht mehr
+    func deleteProjectFolder(_ folder: String) {
+        guard isConfigured, !projectDeletions.contains(folder) else { return }
+        projectDeletions.append(folder)
+    }
+
+    /// Ein gelöschter Ordner ist mit niemandem mehr geteilt (sonst bekäme ein neuer Ordner gleichen Namens die Freigabe).
+    /// Was er mit anderen teilt, holt es vom Server (Konten mit ihrer Kennung); geht das nicht, bleibt die Freigabe
+    func unshareAll(_ folder: String) async {
+        let key = DocumentStore.folderKey(folder)
+        guard let info = try? await shareInfo(),
+              let mine = info.meine.first(where: { DocumentStore.folderKey($0.ordner) == key }) else { return }
+        for account in mine.mit {
+            _ = try? await setShare(folder, with: account.id, on: false)
+        }
+    }
+
+    /// Warum ein Projekt-Ordner nicht gelöscht wurde (nach der Kennung des Servers)
+    static func projectDeleteErrorText(_ error: Error) -> String {
+        struct Failure: Decodable { var code: String? }
+        if case SyncError.http(let status, let body) = error {
+            let code = (try? JSONDecoder().decode(Failure.self, from: Data(body.utf8)))?.code ?? ""
+            switch code {
+            case "unknown": return "the Mac doesn't report it as a project anymore."
+            case "owner": return "only its owner can delete it."
+            case "route": return "the server needs an update first."
+            default: if status == 404 { return "the server needs an update first." }
+            }
+        }
+        return error.localizedDescription
     }
 
     /// Meldung zu einem abgelehnten Auftrag für ein Projekt: nach der Kennung des Servers (dessen Text ist deutsch)

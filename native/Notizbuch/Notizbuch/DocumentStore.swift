@@ -62,12 +62,49 @@ final class DocumentStore: ObservableObject {
     /// „New LaTeX Document“
     @Published private(set) var icloudFolders: Set<String> =
         Set(UserDefaults.standard.stringArray(forKey: "icloudFolders") ?? [])
+    /// Projekt-Ordner, die gerade gelöscht werden (Wunsch 10.12.: in einer App gelöscht, der Mac sichert die Dokumente
+    /// und legt den Ordner beiseite), klein geschrieben → bis wann die Bibliothek sie samt Dokumenten nicht zeigt: solange
+    /// der Mac den Auftrag nicht erledigt hat (distantFuture), danach noch zehn Minuten, bis die Dokumente auf allen
+    /// Geräten weg sind (sonst blitzte der Ordner beim Abgleich, der sie löscht, kurz wieder auf). Was jemand nach der
+    /// Sicherung noch beschrieben hat, bleibt und erscheint danach wieder
+    @Published private(set) var removingFolders: [String: Date] =
+        ((UserDefaults.standard.dictionary(forKey: "removingFolders") as? [String: Double]) ?? [:])
+            .mapValues { Date(timeIntervalSince1970: $0) }
+
+    /// Die Ordner, die die Bibliothek gerade nicht zeigt (klein geschrieben)
+    var hiddenFolders: Set<String> {
+        let now = Date()
+        return Set(removingFolders.filter { $0.value > now }.keys)
+    }
+
+    /// Der Auftrag zum Löschen ist beim Server: verbergen, bis die Bibliothek es bestätigt (`loeschen`)
+    func markRemoving(_ folder: String) {
+        var next = removingFolders
+        next[Self.folderKey(folder)] = .distantFuture
+        setRemoving(next)
+    }
+
+    private func setRemoving(_ next: [String: Date]) {
+        guard next != removingFolders else { return }
+        removingFolders = next
+        UserDefaults.standard.set(next.mapValues(\.timeIntervalSince1970), forKey: "removingFolders")
+    }
 
     func setProjectFolders(_ list: [ProjectFolder]) {
         var map: [String: String] = [:]
         for p in list { map[Self.folderKey(p.ordner)] = p.name ?? p.ordner }
         let names = list.map(\.ordner)
         let icloud = Set(list.filter { $0.icloud == true }.map { Self.folderKey($0.ordner) })
+        // Gelöschte Projekt-Ordner: verborgen, solange der Server `loeschen` meldet; erledigt (kein Projekt mehr) noch zehn
+        // Minuten; meldet er das Projekt ohne `loeschen`, ging es am Mac nicht: wieder da
+        let now = Date()
+        var removing: [String: Date] = [:]
+        for p in list where p.loeschen == true { removing[Self.folderKey(p.ordner)] = .distantFuture }
+        for (k, until) in removingFolders where removing[k] == nil && map[k] == nil {
+            let end = until == .distantFuture ? now.addingTimeInterval(600) : until
+            if end > now { removing[k] = end }
+        }
+        setRemoving(removing)
         if map != projectFolders {
             projectFolders = map
             UserDefaults.standard.set(map, forKey: "projectFolders")

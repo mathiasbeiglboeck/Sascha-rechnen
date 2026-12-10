@@ -3324,8 +3324,10 @@ try {
     latexSetzt: (p) => (p.cfg?.latex === false ? "keine" : Array.isArray(p.files) ? LXmod.mainFiles(p) : "alle"),
     // git nur, wo es schon eines gibt oder LaTeX gesetzt wird (sonst landeten etwa PDFs eines Themenordners im Archiv)
     commit: (p, message) => (fs.existsSync(path.join(p.dir, ".git")) || LXmod.mainFiles(p).length ? LX.commit(p, message) : Promise.resolve(null)),
-    // Aus der App: iCloud-Projekt anlegen, neue .tex aus der Vorlage (danach setzt der LaTeX-Modus sie von selbst)
+    // Aus der App: iCloud-Projekt anlegen, neue .tex aus der Vorlage (danach setzt der LaTeX-Modus sie von selbst),
+    // Projekt löschen (Dokumente sichern, Ordner beiseitelegen, Dokumente löschen; Wunsch 10.12.)
     createProject: (name) => LX.createProject(name),
+    removeProject: (p, opts) => LX.removeProject(p, opts),
     newTex: (p, name, konto) => {
       const r = LX.newTex(p, name, konto);
       if (r.ok) setTimeout(() => LX.tick().catch((e) => log("LaTeX:", e.message)), 500);

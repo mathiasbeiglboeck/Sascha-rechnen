@@ -180,6 +180,22 @@ const texOps = (await api("GET", "/api/projekte")).data.ops.filter((o) => o.kind
 ok(texOps.find((o) => o.name === "Draft")?.konto === W && texOps.find((o) => o.name === "Notes")?.konto === "haupt",
   "je Auftrag das Konto dessen, der anlegt", texOps);
 
+console.log("Projekt löschen: nur, wem der Ordner gehört");
+r = await api("POST", `/api/projekte/${encodeURIComponent(`${WROOT}/Thesis`)}/loeschen`);
+ok(r.status === 403 && r.data.code === "owner", "Mathias' App löscht Walters Projekt nicht", r.data);
+// Mathias' Ordner sieht Walter gar nicht: Bei ihm hieße „JUX…“ ein eigener Ordner, und den gibt es nicht als Projekt
+await api("PUT", "/api/projekte", { json: { projekte: [{ ordner: `${WROOT}/Thesis`, name: "Thesis", icloud: true }, { ordner: JUX, name: "JUX" }] } });
+r = await api("POST", `/api/projekte/${encodeURIComponent(JUX)}/loeschen`, { key: WK });
+ok((r.status === 403 || r.status === 404) && !(await api("GET", "/api/projekte")).data.ops.some((o) => o.kind === "loeschen" && o.ordner === JUX),
+  "Walter löscht kein Projekt von Mathias", r);
+r = await api("POST", `/api/projekte/${encodeURIComponent("Thesis")}/loeschen`, { key: WK });
+ok(r.status === 200 && r.data.ordner === "Thesis", "Walter löscht sein Projekt (sieht seinen Namen)", r.data);
+const delOp = (await api("GET", "/api/projekte")).data.ops.find((o) => o.kind === "loeschen" && o.ordner === `${WROOT}/Thesis`);
+ok(delOp && delOp.konto === W && delOp.status === "offen", "der Helfer bekommt den echten Ordner und das Konto", delOp);
+const projW = (await lib(WK)).projekte || [];
+ok(projW.some((p) => p.ordner === "Thesis" && p.loeschen === true), "Walters Bibliothek: loeschen bei seinem Namen", projW);
+await api("POST", `/api/projekte/ops/${delOp.id}`, { json: { ok: false, meldung: "Test" } });
+
 console.log("Fragen tragen das Konto");
 const pdfDoc = uuid();
 await api("PUT", `/api/library/${pdfDoc}`, { key: WK, json: { ...meta(pdfDoc, "Paper"), kind: "pdf", pagesVersion: 3 } });

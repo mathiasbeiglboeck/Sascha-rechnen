@@ -255,5 +255,49 @@ all = (await api("GET", "/api/projekte")).data;
 const tex = all.ops.find((o) => o.kind === "tex" && o.k === NEU.toLowerCase());
 ok(tex && tex.name === "Martingale notes" && tex.status === "offen" && tex.konto === "haupt", "Auftrag für den Helfer (mit dem Konto, das anlegt)", tex);
 
+console.log("Aus der App: Projekt-Ordner löschen (Mac sichert, legt beiseite, löscht dann die Dokumente)");
+const WEG = "Weg " + R;
+await api("PUT", "/api/projekte", { json: { projekte: [{ ordner: ME, name: "me" }, { ordner: NEU, name: NEU, icloud: true },
+  { ordner: WEG, name: "weg-am-mac" }] } });
+r = await api("POST", "/api/projekte/weg-am-mac/loeschen");
+ok(r.status === 404 && r.data.code === "unknown", "nur nach dem Ordner im Notizbuch, nie nach dem Namen am Mac", r.data);
+r = await api("POST", "/api/projekte/gibtsnicht/loeschen");
+ok(r.status === 404, "unbekanntes Projekt", r.data);
+r = await api("POST", `/api/projekte/${encodeURIComponent(WEG.toLowerCase())}/loeschen`);
+ok(r.status === 200 && r.data.ok && r.data.ordner === WEG, "Auftrag loeschen", r.data);
+r = await api("POST", `/api/projekte/${encodeURIComponent(WEG)}/loeschen`);
+all = (await api("GET", "/api/projekte")).data;
+let weg = all.ops.filter((o) => o.kind === "loeschen" && o.k === WEG.toLowerCase() && o.status === "offen");
+ok(weg.length === 1 && weg[0].ordner === WEG && weg[0].konto === "haupt", "zweimal: ein Auftrag, mit Ordner und Konto", weg);
+L = await lib();
+ok(L.projekte.find((p) => p.ordner === WEG)?.loeschen === true && !L.projekte.some((p) => p.ordner !== WEG && p.loeschen),
+  "Bibliothek: loeschen nur beim gelöschten Ordner (die Apps zeigen ihn nicht mehr)", L.projekte);
+let pjWeg = JSON.parse(txt(await call("notizbuch_projekte", { projekt: WEG })));
+pjWeg = Array.isArray(pjWeg) ? pjWeg[0] : pjWeg;
+ok(pjWeg?.wird_geloescht === true && !pjWeg.lieferungen, "Connector: wird_geloescht (nicht als Lieferung)", pjWeg);
+// Der Mac kann nicht: das Projekt ist wieder da, mit dem Grund
+await api("POST", `/api/projekte/ops/${weg[0].id}`, { json: { ok: false, meldung: "Kein Zugriff" } });
+L = await lib();
+let wp = L.projekte.find((p) => p.ordner === WEG);
+ok(wp && !wp.loeschen && wp.loeschenFehler === "Kein Zugriff", "Fehler am Mac: wieder ohne loeschen, mit Grund", wp);
+// Noch einmal: der neue Auftrag zählt, der alte Fehler nicht mehr
+r = await api("POST", `/api/projekte/${encodeURIComponent(WEG)}/loeschen`);
+L = await lib();
+wp = L.projekte.find((p) => p.ordner === WEG);
+ok(wp?.loeschen === true && !wp.loeschenFehler, "zweiter Versuch: wieder loeschen, ohne den alten Grund", wp);
+all = (await api("GET", "/api/projekte")).data;
+weg = all.ops.filter((o) => o.kind === "loeschen" && o.k === WEG.toLowerCase() && o.status === "offen");
+await api("PUT", `/api/projekte/${encodeURIComponent(WEG)}/dateien`, { json: { alle: true, set: [{ pfad: "CLAUDE.md", text: "x", modified: now }] } });
+await api("POST", `/api/projekte/ops/${weg[0].id}`, { json: { ok: true, meldung: "beiseitegelegt" } });
+all = (await api("GET", "/api/projekte")).data;
+ok(!all.projekte.some((p) => p.k === WEG.toLowerCase()) && all.projekte.some((p) => p.ordner === ME),
+  "erledigt: das Projekt ist gleich weg (nicht erst mit der nächsten Meldung), die anderen bleiben", all.projekte.map((p) => p.ordner));
+r = await api("GET", `/api/projekte/${encodeURIComponent(WEG)}/dateien?pfad=CLAUDE.md`);
+ok(r.status === 404, "samt Spiegel", r.data);
+L = await lib();
+ok(!L.projekte.some((p) => p.ordner === WEG), "Bibliothek: kein Projekt mehr", L.projekte);
+r = await api("POST", "/api/projekte/temp/loeschen");
+ok(r.status === 404, "temp ist nie ein Projekt", r.data);
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

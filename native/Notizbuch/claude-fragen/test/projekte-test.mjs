@@ -19,6 +19,7 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(BASE)) {
 const TMP = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "bn-projekte-test-"));
 const HOME = path.join(TMP, "home"), FAKE = path.join(TMP, "fake"), ROOT = path.join(TMP, "ClaudeCode");
 const SKR = path.join(ROOT, "SKR"), OUT = path.join(TMP, "draussen");
+const ICLOUD = path.join(TMP, "icloud-drive"), LOKAL = path.join(TMP, "icloud-lokal");
 const F = "skr" + Math.random().toString(36).slice(2, 7);
 let passes = 0, failures = 0;
 const ok = (c, m, x) => { if (c) { passes++; console.log("  ok  ", m); } else { failures++; console.log("  FAIL", m, x !== undefined ? JSON.stringify(x).slice(0, 800) : ""); } };
@@ -50,7 +51,7 @@ ok(["../a.tex", "a/../../b.md", ".git/x.md", "notizbuch.json", "a.sh", "a", "", 
 
 let helper = null;
 async function main() {
-  for (const d of [FAKE, HOME, path.join(SKR, "kapitel"), OUT]) fs.mkdirSync(d, { recursive: true });
+  for (const d of [FAKE, HOME, path.join(SKR, "kapitel"), OUT, ICLOUD]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(SKR, "notizbuch.json"), JSON.stringify({ ordner: F }));
   fs.writeFileSync(path.join(SKR, "CLAUDE.md"), "# Gedächtnis SKR\n");
   fs.writeFileSync(path.join(SKR, "kapitel", "1.tex"), "Kapitel eins\n");
@@ -63,7 +64,7 @@ async function main() {
   fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({
     url: BASE, key: KEY, claude: path.join(S, "fake-claude"), retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2,
     // iCloud-Pfade im Test-Ordner: am Mac sonst die echten iCloud-Projekte und iCloud Drive (RC-Runde 6.12.)
-    pollSeconds: 300, latex: { wurzeln: [ROOT], icloudProjekte: path.join(TMP, "icloud-lokal"), icloud: path.join(TMP, "icloud-drive") },
+    pollSeconds: 300, latex: { wurzeln: [ROOT], icloudProjekte: LOKAL, icloud: ICLOUD },
   }), { mode: 0o600 });
   const out = fs.openSync(path.join(TMP, "helfer.out"), "a");
   helper = spawn(process.execPath, [path.join(S, "..", "helfer.mjs")], {
@@ -124,6 +125,76 @@ async function main() {
   t = JSON.parse(txt(await call("notizbuch_projekte", { projekt: F })))[0];
   ok(/^alle/.test(t.setzt_latex) && (tex?.fehler ? t.latex_fehler?.some((x) => x.datei === "haupt.tex" && x.fehler) : t.dokumente.some((d) => d.aus_latex === "haupt.tex" && d.gesetzt)),
     "Connector zeigt es (setzt_latex, latex_fehler bzw. gesetzt)", t);
+
+  console.log("== Projekt löschen aus der App (Wunsch 10.12.): sichern, beiseitelegen, dann die Dokumente löschen");
+  const uuid = () => crypto.randomUUID().toUpperCase();
+  const stroke = (k) => JSON.stringify({ c: [0, 0, 0, 1], ink: "com.apple.ink.pen", p: [[10 + k, 10, 1], [40 + k, 30, 1]] });
+  const newDoc = async (folder, extra = {}) => {
+    const id = uuid(), t0 = Date.now() / 1000;
+    await api("PUT", `/api/library/${id}`, { id, title: "Notizen", kind: "notebook", created: t0, modified: t0, pageCount: 1, folder, ...extra });
+    return id;
+  };
+  const libDocs = async () => (await api("GET", "/api/library?alle=1")).data.docs;
+  const nb = await newDoc(F, { title: "Notizen 1/2" });
+  await api("POST", `/api/doc/${nb}/sync`, { since: 0, add: [{ id: "s1", data: stroke(1) }, { id: "s2", data: stroke(2) }], remove: [] });
+  const pd = await newDoc(F, { title: "Artikel", kind: "pdf" });
+  await fetch(`${BASE}/api/pdf/${pd}`, { method: "PUT", headers: { Authorization: `Bearer ${KEY}`, "content-type": "application/pdf" },
+    body: new TextEncoder().encode("%PDF-1.4\nTest\n%%EOF") });
+  const keepId = await newDoc("Anderer " + F);
+  // Am Mac mit TeX ist haupt.tex inzwischen auch ein Dokument (aus LaTeX: nur seine Striche werden gesichert, kein PDF)
+  const inF = (await libDocs()).filter((d) => !d.deleted && d.folder === F);
+  res = await api("POST", `/api/projekte/${encodeURIComponent(F)}/loeschen`);
+  ok(res.status === 200 && res.data?.ok, "Auftrag angenommen", res);
+  ops = await waitFor(async () => { const o = (await opsOf()).filter((x) => x.kind === "loeschen"); return o.length && o.every((x) => x.status !== "offen") && o; }, 30000);
+  ok(ops && ops[0].status === "erledigt" && new RegExp(`${inF.length} Dokumente gesichert, ${inF.length} im Notizbuch gelöscht`).test(ops[0].meldung || ""),
+    `erledigt gemeldet (${inF.length} Dokumente)`, ops);
+  const renamed = fs.readdirSync(SKR).filter((n) => /^notizbuch \(gelöscht \d{4}-\d\d-\d\d \d\d\.\d\d\)\.json$/.test(n));
+  ok(!fs.existsSync(path.join(SKR, "notizbuch.json")) && renamed.length === 1 && fs.existsSync(path.join(SKR, "CLAUDE.md")),
+    "gewöhnlicher Projekt-Ordner bleibt, wo er ist; nur notizbuch.json heißt anders", fs.readdirSync(SKR));
+  const bk = fs.readdirSync(path.join(SKR, ".notizbuch")).filter((n) => n.startsWith("geloescht-"));
+  const bfiles = bk.length === 1 ? fs.readdirSync(path.join(SKR, ".notizbuch", bk[0])).sort() : [];
+  ok(bfiles.length === inF.length + 1 && bfiles.includes(`Artikel (${pd.slice(0, 8)}).pdf`) && bfiles.includes(`Artikel (${pd.slice(0, 8)}).json`) &&
+    bfiles.some((n) => n.endsWith(`(${nb.slice(0, 8)}).json`) && !n.includes("/")), "Sicherung: je Dokument Striche, das PDF dazu", bfiles);
+  const saved = bfiles.length ? JSON.parse(fs.readFileSync(path.join(SKR, ".notizbuch", bk[0], bfiles.find((n) => n.endsWith(`(${nb.slice(0, 8)}).json`))), "utf8")) : null;
+  ok(saved?.eintrag?.id === nb && saved.striche.length === 2 && saved.striche.some((x) => x.id === "s1" && x.data === stroke(1)),
+    "die Striche stecken vollständig in der Sicherung", saved);
+  ok(bfiles.length && fs.readFileSync(path.join(SKR, ".notizbuch", bk[0], `Artikel (${pd.slice(0, 8)}).pdf`), "utf8").startsWith("%PDF"),
+    "PDF gesichert");
+  let docs = await libDocs();
+  ok(inF.every((x) => docs.find((d) => d.id === x.id)?.deleted) && !docs.find((d) => d.id === keepId)?.deleted,
+    "im Notizbuch gelöscht, andere Ordner nicht", docs.filter((d) => [nb, pd, keepId].includes(d.id)));
+  ok(!(await project()) && !(await api("GET", "/api/library")).data.projekte.some((x) => x.ordner === F), "kein Projekt mehr");
+
+  console.log("== iCloud-Projekt löschen: beide Ordner kommen nach „… gelöscht“");
+  const IC = "Ic" + F;
+  res = await api("POST", `/api/projekte/${encodeURIComponent(IC)}/anlegen`);
+  const icp = await waitFor(async () => (await api("GET", "/api/projekte")).data.projekte.find((x) => x.ordner === IC), 20000);
+  ok(icp?.icloud, "iCloud-Projekt angelegt und gemeldet", icp);
+  const remote = path.join(ICLOUD, "Claude icloud", "Notizbuch", IC), local = path.join(LOKAL, IC);
+  ok(await waitFor(() => fs.existsSync(path.join(remote, "CLAUDE.md")), 15000), "liegt in iCloud (mit CLAUDE.md)");
+  const icDoc = await newDoc(IC, { title: "Skizze" });
+  await api("POST", `/api/doc/${icDoc}/sync`, { since: 0, add: [{ id: "i1", data: stroke(5) }], remove: [] });
+  res = await api("POST", `/api/projekte/${encodeURIComponent(IC)}/loeschen`);
+  ops = await waitFor(async () => { const o = (await api("GET", "/api/projekte")).data.ops.filter((x) => x.kind === "loeschen" && x.k === IC.toLowerCase());
+    return o.length && o.every((x) => x.status !== "offen") && o; }, 30000);
+  ok(ops && ops[0].status === "erledigt", "erledigt", ops);
+  const goneRemote = fs.existsSync(path.join(ICLOUD, "Claude icloud", "Notizbuch gelöscht"))
+    ? fs.readdirSync(path.join(ICLOUD, "Claude icloud", "Notizbuch gelöscht")).filter((n) => n.startsWith(IC + " (")) : [];
+  const goneLocal = fs.existsSync(path.join(TMP, "icloud-lokal gelöscht"))
+    ? fs.readdirSync(path.join(TMP, "icloud-lokal gelöscht")).filter((n) => n.startsWith(IC + " (")) : [];
+  ok(!fs.existsSync(remote) && goneRemote.length === 1 && fs.existsSync(path.join(ICLOUD, "Claude icloud", "Notizbuch gelöscht", goneRemote[0] || "-", "CLAUDE.md")),
+    "iCloud: aus „Claude icloud/Notizbuch“ nach „Claude icloud/Notizbuch gelöscht“", goneRemote);
+  const movedLocal = path.join(TMP, "icloud-lokal gelöscht", goneLocal[0] || "-");
+  const icBackup = goneLocal.length ? fs.readdirSync(path.join(movedLocal, ".notizbuch")).filter((n) => n.startsWith("geloescht-")) : [];
+  ok(!fs.existsSync(local) && goneLocal.length === 1 && fs.existsSync(path.join(movedLocal, "notizbuch.json")) && icBackup.length === 1 &&
+    fs.readdirSync(path.join(movedLocal, ".notizbuch", icBackup[0])).some((n) => n.endsWith(`(${icDoc.slice(0, 8)}).json`)),
+    "Mac: die Kopie samt Sicherung neben den Projekten, nicht darunter", { goneLocal, icBackup });
+  docs = await libDocs();
+  ok(docs.find((d) => d.id === icDoc)?.deleted, "Dokument gelöscht");
+  // Der LaTeX-Modus übernimmt neue Ordner in iCloud höchstens alle 30 s: Der beiseitegelegte darf nicht wiederkommen
+  await sleep(33000);
+  const back = (await api("GET", "/api/projekte")).data.projekte.filter((x) => [IC.toLowerCase(), F].includes(x.k));
+  ok(!back.length && !fs.existsSync(remote) && !fs.existsSync(local), "kommt nicht wieder (auch nicht nach dem nächsten Durchgang)", back);
 }
 
 try {

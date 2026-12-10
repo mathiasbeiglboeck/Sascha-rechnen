@@ -898,6 +898,10 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   // Projektordner, in denen gerade ein Auftrag läuft: erst danach setzen (buildProject). Gezählt: Annotate hält das
   // Projekt im Helfer über den ganzen Auftrag (bis die Tinte steht), latexClaude darin noch einmal
   const held = new Map();
+  // Projektordner, die removeProject eben gelöscht hat (beiseitegelegt oder ohne notizbuch.json): Ein Durchgang, der sie
+  // noch vor dem Löschen gefunden hat, setzt darin nichts mehr (sonst käme ein eben gelöschtes Dokument wieder)
+  const removed = new Set();
+  const gone = (project) => removed.has(project.dir) && !fs.existsSync(path.join(project.dir, "notizbuch.json"));
   const lastBuilt = new Map(); // Schlüssel → Zeit des letzten Setzlaufs (für den Mindestabstand, siehe gapMs)
   const throttled = new Set(); // Schlüssel, deren Warten auf den Mindestabstand schon im Protokoll steht
   let timer = null;
@@ -1283,6 +1287,139 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     fs.renameSync(target + ".nb-tmp", target);
     log(`LaTeX: ${project.name}/${file} aus der Vorlage angelegt`);
     return { ok: true, file };
+  }
+
+  /// Ein Projekt löschen (aus der App: Mathias' Wunsch 10.12., Ordner löschen, auch Projekt-Ordner, „Dateien
+  /// beiseitelegen“). Am Mac geht dabei nichts verloren:
+  /// 1. Jedes Dokument des Notizbuch-Ordners wird gesichert, in .notizbuch/geloescht-<Zeit>/ des Projekts: „<Titel>
+  ///    (<ID>).json“ mit dem Eintrag und allen Strichen (id und Daten je Strich, wie geloescht/), dazu das PDF, wenn es
+  ///    nicht aus einer .tex des Projekts kommt (die setzt der Mac jederzeit neu).
+  /// 2. Ein Ordner, der dem Notizbuch gehört, kommt beiseite: der Ordner eines iCloud-Projekts in iCloud Drive nach
+  ///    „Claude icloud/Notizbuch gelöscht/<Name> (<Zeit>)“ (zuerst: sonst machte adoptIcloudFolders aus ihm gleich wieder
+  ///    ein Projekt), seine Kopie am Mac (git, .notizbuch samt Sicherung, der Chat seines Claude) nach
+  ///    „~/Documents/ClaudeCode/Notizbuch gelöscht/<Name> (<Zeit>)“. Jeder andere Projekt-Ordner (etwa
+  ///    ~/Documents/ClaudeCode/SKR, ein Arbeitsordner, auf den sich anderes bezieht) bleibt, wo er ist: Nur seine
+  ///    notizbuch.json heißt danach „notizbuch (gelöscht <Zeit>).json“, und der Helfer kennt ihn nicht mehr.
+  /// 3. Erst dann werden die gesicherten Dokumente im Notizbuch gelöscht (Grabsteine mit der Zeit der Sicherung: Wer
+  ///    danach noch hineingeschrieben hat, behält das Dokument, es liegt dann in einem gewöhnlichen Ordner).
+  /// Läuft im Projekt gerade ein Setzlauf oder ein Auftrag: {later: true}. when: Zeitpunkt des Auftrags (ms), gibt der
+  /// Sicherung und den Ordnern ihren Namen (ein zweiter Versuch schreibt dieselbe Sicherung).
+  /// Ergebnis {ok, wohin, dokumente, geloescht} oder {ok: false, error}
+  async function removeProject(project, { when = now() } = {}) {
+    if (held.has(project.dir) || [...busy].some((k) => k.startsWith(project.dir + path.sep))) return { later: true };
+    const c = cfg();
+    const d = new Date(when);
+    const pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}.${pad(d.getMinutes())}`;
+    const fk = (x) => lower(String(x ?? "").trim());
+    const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+    const inside = (child, parent) => {
+      const r = path.relative(real(parent), real(child));
+      return !!r && !r.startsWith("..") && !path.isAbsolute(r);
+    };
+    // Gibt es das Ziel schon (zweimal in derselben Minute gelöscht): „… 2“, „… 3“
+    const free = (p) => {
+      let out = p;
+      for (let n = 2; fs.existsSync(out); n++) out = `${p} ${n}`;
+      return out;
+    };
+    hold(project.dir, true);
+    try {
+      // 1. Sichern
+      const lib = (await api("GET", "/api/library")).data.docs || [];
+      const docs = lib.filter((x) => !x.deleted && fk(x.folder) === fk(project.folder));
+      const fromTex = new Set(mainFiles(project)
+        .map((f) => readJSON(path.join(docDir(project, f), "zustand.json"), null)?.doc)
+        .filter((x) => typeof x === "string").map((x) => x.toUpperCase()));
+      const backup = path.join(project.dir, ".notizbuch", `geloescht-${stamp.replace(" ", "-")}`);
+      if (docs.length) fs.mkdirSync(backup, { recursive: true });
+      const savedAt = new Map(); // Dokument → Zeit seiner Sicherung (s): Grabstein mit dieser Zeit
+      // Ein Fehler des Servers bei genau diesem Dokument (4xx): Es bleibt ungesichert und wird nicht gelöscht
+      const refused = (e) => e?.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+      const optional = async (p) => {
+        try { return (await api("GET", p, { timeout: 300000 })).data; } catch (e) { if (refused(e)) return null; throw e; }
+      };
+      for (const doc of docs) {
+        const base = `${folderFileName(doc.title) || "Dokument"} (${String(doc.id).slice(0, 8)})`;
+        const at = now() / 1000;
+        let all;
+        try {
+          all = await strokes(doc.id);
+        } catch (e) {
+          if (!refused(e)) throw e;
+          log(`LaTeX: Projekt ${project.name}: ${doc.title} nicht gesichert (${e.message}), bleibt im Notizbuch`);
+          continue;
+        }
+        // Claudes Antworten (Ask) gehen mit dem Dokument verloren: mit sichern
+        const asks = await optional(`/api/doc/${doc.id}/asks`);
+        fs.writeFileSync(path.join(backup, base + ".json"), JSON.stringify({ eintrag: doc,
+          striche: [...all.strokes].map(([id, data]) => ({ id, data })), ...(asks ? { fragen: asks } : {}) }));
+        if (doc.kind === "pdf" && !fromTex.has(String(doc.id).toUpperCase())) {
+          const pdf = doc.hasPDF ? await optional(`/api/pdf/${doc.id}`) : null;
+          if (Buffer.isBuffer(pdf)) fs.writeFileSync(path.join(backup, base + ".pdf"), pdf);
+          // Markdown (vom Connector): auch die Quelle
+          const md = await optional(`/api/md/${doc.id}`);
+          if (Buffer.isBuffer(md) || typeof md === "string") fs.writeFileSync(path.join(backup, base + ".md"), md);
+        }
+        savedAt.set(doc.id, at);
+      }
+      // 2. Beiseitelegen, beide Ordner ohne Pause dazwischen (kein Durchgang des LaTeX-Modus kommt dazwischen)
+      const icloudBase = path.join(c.icloud, c.icloudBase);
+      const remote = icloudDir(project);
+      let remoteTo = null;
+      if (remote && fs.existsSync(remote) && inside(remote, icloudBase)) {
+        const rel = path.relative(real(icloudBase), real(remote));
+        remoteTo = free(path.join(c.icloud, `${c.icloudBase} gelöscht`, path.dirname(rel), `${path.basename(rel)} (${stamp})`));
+        fs.mkdirSync(path.dirname(remoteTo), { recursive: true });
+        fs.renameSync(remote, remoteTo);
+      }
+      let wohin;
+      try {
+        if (inside(project.dir, c.icloudLocal)) {
+          const rel = path.relative(real(c.icloudLocal), real(project.dir));
+          const parent = path.dirname(c.icloudLocal);
+          wohin = free(path.join(parent, `${path.basename(c.icloudLocal)} gelöscht`, path.dirname(rel), `${path.basename(rel)} (${stamp})`));
+          fs.mkdirSync(path.dirname(wohin), { recursive: true });
+          fs.renameSync(project.dir, wohin);
+        } else {
+          fs.renameSync(path.join(project.dir, "notizbuch.json"), free(path.join(project.dir, `notizbuch (gelöscht ${stamp}).json`)));
+          wohin = project.dir;
+        }
+      } catch (e) {
+        // Der Ordner am Mac blieb: der in iCloud zurück, dann ist alles wie vorher
+        if (remoteTo) try { fs.renameSync(remoteTo, remote); } catch {}
+        throw e;
+      }
+      log(`LaTeX: Projekt ${project.name} gelöscht (aus der App): ${savedAt.size} von ${docs.length} Dokumenten gesichert, Ordner beiseite: ${wohin}` +
+        (remoteTo ? `, iCloud: ${path.relative(c.icloud, remoteTo)}` : ""));
+      removed.add(project.dir);
+      // 3. Die gesicherten Dokumente im Notizbuch löschen. Der Grabstein trägt die Zeit der Sicherung: Hat danach noch
+      //    jemand hineingeschrieben (neuerer Eintrag), nimmt der Server ihn nicht an, und das Dokument bleibt
+      let geloescht = 0;
+      for (const doc of docs) {
+        const t = savedAt.get(doc.id);
+        if (t === undefined) continue; // nicht gesichert
+        try {
+          const r = await api("PUT", `/api/library/${doc.id}`, { json: { id: doc.id, title: "", kind: "notebook", deleted: true,
+            created: t, modified: t, pageCount: 0 } });
+          if (r.data?.deleted === true) geloescht++;
+          else log(`LaTeX: Projekt ${project.name}: ${doc.title} blieb (danach noch geändert)`);
+        } catch (e) {
+          log(`LaTeX: Projekt ${project.name}: ${doc.title} nicht gelöscht: ${e.message}`);
+        }
+      }
+      return { ok: true, wohin, icloud: remoteTo, dokumente: savedAt.size, geloescht };
+    } catch (e) {
+      // Server nicht erreichbar oder Fehler beim Sichern: Noch ist nichts beiseite und nichts gelöscht, beim nächsten
+      // Durchgang wieder. Ein Fehler der Ordner am Mac (fs, mit syscall) bleibt einer: der Auftrag scheitert, der Ordner
+      // erscheint in den Apps wieder
+      log(`LaTeX: Projekt ${project.name} nicht gelöscht: ${e.code || e.message}${e.syscall ? "" : " (nächster Versuch gleich)"}`);
+      if (!e.syscall) return { later: true, error: e.message };
+      return { ok: false, error: e.code === "EPERM" || e.code === "EACCES" ? "Kein Zugriff (Festplattenvollzugriff für den Helfer?)"
+        : `${e.code || e.message}` };
+    } finally {
+      hold(project.dir, false);
+    }
   }
 
   function docDir(project, file) {
@@ -1740,7 +1877,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   /// Auftrag): erase = Stelle des Auftrags (anchor), dessen Striche weg; dropChanged = Striche an umgeschriebenen Stellen weg
   async function build(project, file, why, opts = {}) {
     const key = path.join(project.dir, file);
-    if (busy.has(key)) return { skipped: true };
+    if (busy.has(key) || gone(project)) return { skipped: true };
     busy.add(key);
     try {
       const dir = docDir(project, file);
@@ -1969,7 +2106,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     }
     try { adoptIcloudFolders(); } catch (e) { log(`LaTeX: iCloud-Ordner: ${e.message}`); }
     for (const project of findProjects(c.roots, log)) {
-      if (held.has(project.dir)) continue;
+      if (held.has(project.dir) || gone(project)) continue;
       try { icloudSync(project); } catch (e) { log(`LaTeX: ${project.name}: iCloud-Abgleich: ${e.message}`); }
       try { folderSync(project); } catch (e) { log(`LaTeX: ${project.name}: iCloud-Ordner: ${e.message}`); }
       for (const file of mainFiles(project)) {
@@ -2161,7 +2298,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     return { pages: z.pages, rows: sync.rows, files, a4rows, view: z.ansicht || null, source };
   }
 
-  return { start, tick, build, compile, compileA4, hold, icloudSync, folderSync, createProject, adoptIcloudFolders, newTex,
+  return { start, tick, build, compile, compileA4, hold, icloudSync, folderSync, createProject, adoptIcloudFolders, newTex, removeProject,
     isA4, findDoc, sourceSpot, standInfo, strokes, projectStamp, buildProject, commit, budget, spend, gapMs, cfg,
     lueckenTick, luecke, lueckeEntfernen, gapAnchor, kontenHolen, kontoFor };
 }
