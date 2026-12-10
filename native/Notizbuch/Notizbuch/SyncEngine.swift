@@ -755,7 +755,7 @@ final class SyncEngine: ObservableObject {
                 // Ein gelöschter Projekt-Ordner, den der Mac nicht beiseitelegen konnte: Er ist wieder da, samt Dokumenten
                 for p in projects where p.loeschen != true && wasHidden.contains(DocumentStore.folderKey(p.ordner)) {
                     guard let reason = p.loeschenFehler else { continue }
-                    libraryNotice = "“\(p.ordner)” was not deleted on the Mac (\(reason)). It's back with its documents."
+                    libraryNotice = "“\(p.ordner)” was not deleted on the Mac: \(reason). It's back with its documents."
                 }
             }
             // Geteilte Ordner und Konto (seit 6.12.; ältere Server melden beides nicht, dann bleibt es leer)

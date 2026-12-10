@@ -142,7 +142,10 @@ struct LibraryView: View {
             // Eine Meldung aus dem Abgleich, etwa ein abgelehntes Löschen eines Projekt-Ordners
             .onChange(of: sync.libraryNotice) { _, text in
                 guard let text else { return }
-                show(text)
+                #if DEBUG
+                NSLog("Bibliothek-Debug: Meldung %@", text)
+                #endif
+                show(text, seconds: 8)
                 sync.libraryNotice = nil
             }
             .onChange(of: scenePhase) { _, phase in
@@ -814,11 +817,11 @@ extension LibraryView {
         }
     }
 
-    private func show(_ text: String) {
+    private func show(_ text: String, seconds: Double = 5) {
         noticeTask?.cancel()
         notice = text
         noticeTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             notice = nil
         }
