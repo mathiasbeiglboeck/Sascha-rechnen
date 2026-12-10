@@ -6,7 +6,9 @@
 //   1. notizbuch_hochlade_link gibt dem Chat ein Ticket und einen GitHub-Schlüssel, der eine Stunde gilt und nur das
 //      private Übergabe-Repo beschreiben darf (Mathias' „notizbuch-eingang“).
 //   2. Der Chat lädt seine Datei mit git push als Zweig eingang-<Ticket> dorthin.
-//   3. notizbuch_github_abholen: Der Server holt die Datei ins Notizbuch und löscht den Zweig wieder.
+//   3. GitHub meldet den Upload sofort an /gh/hook/… (Webhook der App), der Server holt die Datei ins Notizbuch und
+//      löscht den Zweig wieder. notizbuch_github_abholen bestätigt das dem Chat (oder holt selbst ab, falls die Meldung
+//      ausblieb); jedes Ticket kommt nur einmal an (Tabelle gh_tickets: neu → holt → fertig).
 //
 // Den Schlüssel gibt eine GitHub-App, die Mathias einmal anlegt (GitHub „App-Manifest“): /gh/einrichten/… zeigt eine
 // Seite mit Knöpfen, GitHub legt die App an und gibt ihren privaten Schlüssel nur diesem Server (/gh/fertig), danach
@@ -22,6 +24,16 @@ export const GH_BRANCH = "eingang-";
 const SETUP_TTL = 24 * 3600;
 // Zweige, die nie abgeholt wurden, räumt das nächste Abholen nach so langer Zeit weg (Sekunden)
 const STALE_BRANCH = 24 * 3600;
+
+export function setupGitHub(sql) {
+  sql.exec(`CREATE TABLE IF NOT EXISTS gh_tickets (ticket TEXT PRIMARY KEY, data TEXT NOT NULL, status TEXT NOT NULL,
+    created REAL NOT NULL, updated REAL NOT NULL)`);
+}
+
+// Ein Abholen, das so lange (Sekunden) ohne Ergebnis läuft, gilt als abgebrochen und darf neu beginnen
+const CLAIM_TIMEOUT = 120;
+// Tickets merkt sich der Server so lange (Sekunden), dann fallen sie weg
+const TICKET_TTL = 7 * 86400;
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
@@ -75,6 +87,17 @@ function b64(bytes) {
   return btoa(parts.join(""));
 }
 const b64url = (bytes) => b64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+async function hmacHex(secret, bytes) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", k, bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/// projekt und title eines Tickets (aus notizbuch_hochlade_link oder notizbuch_github_abholen), gekürzt
+function ticketOpts(body) {
+  const s = (v, n) => (typeof v === "string" && v.trim() ? v.trim().slice(0, n) : null);
+  return { projekt: s(body?.projekt, 200), title: s(body?.title, 200) };
+}
 
 function fromB64(s) {
   const bin = atob(s);
@@ -131,6 +154,7 @@ export async function appJWT(app) {
 
 const setupSig = (env, exp, owner) => hmac(env.SECRET, `github-setup:${exp}:${owner.toLowerCase()}`, 32);
 const installedSig = (env, owner) => hmac(env.SECRET, `github-installiert:${owner.toLowerCase()}`, 32);
+const hookSig = (env) => hmac(env.SECRET, "github-hook", 32);
 
 /// Der Link zur Einrichtungsseite: 24 Stunden gültig, nur für eine App des GitHub-Kontos owner
 export async function githubSetupLink(env, origin, owner) {
@@ -147,10 +171,25 @@ async function checkSetup(env, exp, owner, sig) {
   return null;
 }
 
-/// /gh/…: die Seiten zum Einrichten. Was nicht passt, bekommt 404 (wie ein falscher Connector-Schlüssel)
-export async function handleGitHubPage(request, env, store, url) {
+/// /gh/…: die Seiten zum Einrichten und die Meldungen von GitHub (/gh/hook/<Signatur>: ein Upload ist da, onTicket holt
+/// ihn im Hintergrund ab). Was nicht passt, bekommt 404 (wie ein falscher Connector-Schlüssel)
+export async function handleGitHubPage(request, env, store, url, onTicket) {
+  let m = url.pathname.match(/^\/gh\/hook\/([A-Za-z0-9_-]{16,64})\/?$/);
+  if (m) {
+    if (request.method !== "POST" || !env.SECRET || !sameText(m[1], await hookSig(env))) return notFound();
+    // Nur die zwei Kopfzeilen von GitHub weiter, nie etwas, das ein Konto vorgäbe (x-nb-schluessel)
+    const res = await store.fetch(new Request("https://notizbuch.intern/api/github/hook", {
+      method: "POST", body: await request.arrayBuffer(),
+      headers: { "x-github-event": request.headers.get("x-github-event") || "",
+        "x-hub-signature-256": request.headers.get("x-hub-signature-256") || "" },
+    }));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return json(data, res.status);
+    if (data.ticket && onTicket) onTicket(data.ticket);
+    return json(data, data.ticket ? 202 : 200);
+  }
   if (request.method !== "GET") return notFound();
-  let m = url.pathname.match(/^\/gh\/einrichten\/(\d{1,12})\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9_-]{16,64})\/?$/);
+  m = url.pathname.match(/^\/gh\/einrichten\/(\d{1,12})\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9_-]{16,64})\/?$/);
   if (m) {
     const bad = await checkSetup(env, m[1], m[2], m[3]);
     if (bad === "falsch") return notFound();
@@ -193,13 +232,13 @@ async function setupPage(env, origin, exp, owner, sig) {
     name: `Notizbuch-Eingang-${rand}`,
     url: origin,
     description: "Bringt große Dateien aus Claude-Chats ins Notizbuch (nur das Repo notizbuch-eingang).",
-    hook_attributes: { url: `${origin}/gh/hook`, active: false },
+    hook_attributes: { url: `${origin}/gh/hook/${await hookSig(env)}`, active: true },
     redirect_url: `${origin}/gh/fertig`,
     setup_url: `${origin}/gh/installiert/${owner}/${await installedSig(env, owner)}`,
     setup_on_update: true,
     public: false,
     default_permissions: { contents: "write" },
-    default_events: [],
+    default_events: ["push"],
   };
   const web = ghWeb(env);
   const newRepo = `${web}/new?${new URLSearchParams({ name: GH_REPO, visibility: "private",
@@ -219,8 +258,8 @@ schon, diesen Schritt überspringen.</p></li>
 <p>Bei GitHub „Create GitHub App“ tippen. Danach fragt GitHub, wo die App hin soll: „Only select repositories“, dann
 „${GH_REPO}“ auswählen und „Install“. Zum Schluss kommst du hierher zurück und siehst, ob alles passt.</p></li>
 </ol>
-<p class="klein">Die App darf nur Dateien im Repo „${GH_REPO}“ schreiben und lesen. Ihr Schlüssel bleibt im
-Notizbuch-Server; Chats bekommen je Datei einen, der eine Stunde gilt.</p>`;
+<p class="klein">Die App darf nur Dateien im Repo „${GH_REPO}“ schreiben und lesen und meldet dem Notizbuch-Server
+jeden Upload. Ihr Schlüssel bleibt im Server; Chats bekommen je Datei einen, der eine Stunde gilt.</p>`;
 }
 
 function page(body) {
@@ -239,7 +278,7 @@ const notFound = () => new Response("Nicht gefunden\n", { status: 404, headers: 
 
 /// /api/github…  (nur mit dem Hauptschlüssel und vom Worker selbst; Konten dürfen es nicht, siehe kontoDenied)
 export const githubMethods = {
-  async githubRoute(request, url, id) {
+  async githubRoute(request, url, id, sub) {
     const method = request.method;
     try {
       if (!id && method === "GET") return json(await this.githubStatus());
@@ -248,6 +287,11 @@ export const githubMethods = {
       }
       if (id === "einrichten" && method === "POST") return json(await this.githubSetup(await request.json().catch(() => null)));
       if (id === "schluessel" && method === "POST") return json(await this.githubToken());
+      if (id === "ticket" && method === "POST") return json(await this.githubNewTicket(await request.json().catch(() => null)));
+      if (id === "ticket" && sub && method === "GET") return json(this.githubTicketState(sub));
+      if (id === "holen" && method === "POST") return json(this.githubClaim(await request.json().catch(() => null)));
+      if (id === "ergebnis" && method === "POST") return json(this.githubResult(await request.json().catch(() => null)));
+      if (id === "hook" && method === "POST") return await this.githubHook(request);
     } catch (e) {
       return fail(String(e?.message || e), "github", 400);
     }
@@ -281,7 +325,7 @@ export const githubMethods = {
       throw new Error(`Die App gehört ${login || "einem anderen Konto"}, nicht ${owner}. Bitte bei GitHub als ${owner} anmelden.`);
     }
     const app = { id: r.data.id, client_id: r.data.client_id || null, slug: r.data.slug, owner: login,
-      key: b64(pkcs8FromPem(r.data.pem)) };
+      key: b64(pkcs8FromPem(r.data.pem)), webhook_secret: r.data.webhook_secret || null };
     await appJWT(app); // Schlüssel taugt (sonst lieber gleich hier scheitern)
     this.saveGithubConfig({ app, repo: GH_REPO, installation: null, created: Date.now() / 1000 });
     return { slug: app.slug };
@@ -318,6 +362,85 @@ export const githubMethods = {
       throw ghError("Schlüssel holen", r);
     }
     throw new Error("Die GitHub-App ist nicht mehr installiert");
+  },
+
+  /// Ein Ticket für Weg 2 von notizbuch_hochlade_link, samt Schlüssel; projekt und title gelten für das Abholen
+  async githubNewTicket(body) {
+    const tok = await this.githubToken();
+    const ticket = newTicket();
+    const now = Date.now() / 1000;
+    this.sql.exec("DELETE FROM gh_tickets WHERE created < ?", now - TICKET_TTL);
+    this.sql.exec("INSERT INTO gh_tickets (ticket, data, status, created, updated) VALUES (?, ?, 'neu', ?, ?)",
+      ticket, JSON.stringify(ticketOpts(body)), now, now);
+    return { ticket, ...tok };
+  },
+
+  githubTicketState(ticket) {
+    const row = this.sql.exec("SELECT data, status FROM gh_tickets WHERE ticket = ?", String(ticket)).toArray()[0];
+    if (!row) return { status: "unbekannt" };
+    const data = JSON.parse(row.data);
+    return { status: row.status, ...(row.status === "fertig" ? { ok: data.ok, ergebnis: data.ergebnis } : {}) };
+  },
+
+  /// Wer abholen will (die Meldung von GitHub oder notizbuch_github_abholen), fragt hier: los (dann holt er, mit projekt
+  /// und title), laeuft (ein anderer holt gerade) oder fertig (mit dem Ergebnis). So kommt nichts doppelt an
+  githubClaim(body) {
+    const ticket = String(body?.ticket || "");
+    if (!TICKET_RE.test(ticket)) throw new Error("ticket ungültig");
+    const now = Date.now() / 1000;
+    const row = this.sql.exec("SELECT data, status, updated FROM gh_tickets WHERE ticket = ?", ticket).toArray()[0];
+    const extra = ticketOpts(body);
+    if (!row) {
+      this.sql.exec("INSERT INTO gh_tickets (ticket, data, status, created, updated) VALUES (?, ?, 'holt', ?, ?)",
+        ticket, JSON.stringify(extra), now, now);
+      return { state: "los", ...extra };
+    }
+    const data = JSON.parse(row.data);
+    if (row.status === "fertig") return { state: "fertig", ok: data.ok, ergebnis: data.ergebnis };
+    if (row.status === "holt" && now - row.updated < CLAIM_TIMEOUT) return { state: "laeuft" };
+    const merged = { projekt: extra.projekt || data.projekt, title: extra.title || data.title };
+    this.sql.exec("UPDATE gh_tickets SET status = 'holt', data = ?, updated = ? WHERE ticket = ?", JSON.stringify(merged), now, ticket);
+    return { state: "los", ...merged };
+  },
+
+  /// Ergebnis eines Abholens: fertig (angekommen oder endgültig nicht) oder neu (gleich noch einmal versuchen)
+  githubResult(body) {
+    const ticket = String(body?.ticket || "");
+    const row = this.sql.exec("SELECT data FROM gh_tickets WHERE ticket = ?", ticket).toArray()[0];
+    if (!row) throw new Error("ticket unbekannt");
+    const data = JSON.parse(row.data);
+    const status = body?.status === "fertig" ? "fertig" : "neu";
+    const out = status === "fertig" ? { ...data, ok: !!body.ok, ergebnis: String(body.ergebnis || "").slice(0, 4000) } : data;
+    this.sql.exec("UPDATE gh_tickets SET status = ?, data = ?, updated = ? WHERE ticket = ?", status, JSON.stringify(out),
+      Date.now() / 1000, ticket);
+    return { ok: true };
+  },
+
+  /// Meldung von GitHub (Webhook der App): signiert mit dem Webhook-Geheimnis aus der Einrichtung. Ein push auf einen
+  /// Zweig eingang-<Ticket> im Übergabe-Repo gibt das Ticket zurück, alles andere wird übergangen
+  async githubHook(request) {
+    const cfg = this.githubConfig();
+    if (!cfg?.app) return fail("Nicht eingerichtet", "github", 404);
+    const body = new Uint8Array(await request.arrayBuffer());
+    if (cfg.app.webhook_secret) {
+      const want = `sha256=${await hmacHex(cfg.app.webhook_secret, body)}`;
+      if (!sameText(request.headers.get("x-hub-signature-256") || "", want)) return fail("Signatur falsch", "signatur", 401);
+    }
+    const event = request.headers.get("x-github-event") || "";
+    if (event !== "push") return json({ ignoriert: event || "?" });
+    let p;
+    try {
+      p = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      return fail("Kein JSON", "json", 400);
+    }
+    const prefix = `refs/heads/${GH_BRANCH}`;
+    if (p?.deleted || typeof p?.ref !== "string" || !p.ref.startsWith(prefix)) return json({ ignoriert: "zweig" });
+    if (String(p.repository?.full_name || "").toLowerCase() !== `${cfg.app.owner}/${cfg.repo}`.toLowerCase()) {
+      return json({ ignoriert: "repo" });
+    }
+    const ticket = p.ref.slice(prefix.length);
+    return TICKET_RE.test(ticket) ? json({ ticket }) : json({ ignoriert: "ticket" });
   },
 
   /// Stand für die Seite nach der Installation (und GET /api/github): ohne Schlüssel

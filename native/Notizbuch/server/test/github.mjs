@@ -46,9 +46,10 @@ const { privateKey: PEM, publicKey: PUB } = generateKeyPairSync("rsa", {
   modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" },
 });
 const OWNER = "Tester", REPO = "notizbuch-eingang", TOKEN = "ghs_nachbau" + randomBytes(6).toString("hex");
+const HOOK_SECRET = "whsec_" + randomBytes(8).toString("hex");
 const gh = {
   installations: [{ id: 77, account: { login: "tester" } }], // GitHub schreibt den Namen, wie er angelegt wurde
-  repoAllowed: true, conversions: 0, jwts: [], tokenBodies: [], branches: new Map(), deleted: [], blobFails: 0,
+  repoAllowed: true, conversions: 0, jwts: [], tokenBodies: [], branches: new Map(), deleted: [], blobFails: 0, blobDelay: 0, blobGets: 0,
 };
 const b64urlDecode = (s) => Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/"), "base64");
 function checkJWT(auth) {
@@ -80,7 +81,7 @@ const server = createServer(async (req, res) => {
   if (!req.headers["user-agent"]) return send(res, 403, { message: "User-Agent fehlt" });
   if (req.method === "POST" && (m = p.match(/^\/app-manifests\/([^/]+)\/conversions$/))) {
     gh.conversions++;
-    if (m[1] === "gutercode123") return send(res, 201, { id: 4711, client_id: "Iv1.nachbau", slug: "notizbuch-eingang-nachbau", owner: { login: OWNER }, pem: PEM });
+    if (m[1] === "gutercode123") return send(res, 201, { id: 4711, client_id: "Iv1.nachbau", slug: "notizbuch-eingang-nachbau", owner: { login: OWNER }, pem: PEM, webhook_secret: HOOK_SECRET });
     if (m[1] === "fremdercode123") return send(res, 201, { id: 4712, client_id: "Iv1.fremd", slug: "fremd", owner: { login: "jemand" }, pem: PEM });
     return send(res, 404, { message: "Not Found" });
   }
@@ -107,6 +108,8 @@ const server = createServer(async (req, res) => {
         tree: files.map((f) => ({ path: f.path, mode: "100644", type: "blob", sha: sha(f.data), size: f.data.length })) });
     }
     if (req.method === "GET" && (m = rest.match(/^\/git\/blobs\/([0-9a-f]+)$/))) {
+      gh.blobGets++;
+      if (gh.blobDelay) await new Promise((r) => setTimeout(r, gh.blobDelay));
       if (gh.blobFails > 0) { gh.blobFails--; return send(res, 502, { message: "Server Error" }); }
       if (req.headers.accept !== "application/vnd.github.raw+json") return send(res, 415, { message: "raw erwartet" });
       for (const files of gh.branches.values()) {
@@ -161,10 +164,10 @@ try {
   const action = (page.match(/<form action="([^"]+)"/) || [])[1]?.replace(/&amp;/g, "&");
   ok(action === `${WEB}/settings/apps/new?state=${encodeURIComponent(`${exp}.Tester.${sig}`)}`, "Formular geht an GitHub, state = Link", action);
   const manifest = JSON.parse((page.match(/name="manifest" value="([^"]+)"/) || [])[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
-  ok(manifest.redirect_url === `${BASE}/gh/fertig` && manifest.public === false && manifest.hook_attributes?.active === false,
-    "Manifest: Rückweg, privat, kein Webhook", manifest);
-  ok(JSON.stringify(manifest.default_permissions) === JSON.stringify({ contents: "write" }) && manifest.default_events.length === 0,
-    "Manifest: nur contents: write", manifest.default_permissions);
+  ok(manifest.redirect_url === `${BASE}/gh/fertig` && manifest.public === false, "Manifest: Rückweg, privat", manifest);
+  ok(JSON.stringify(manifest.default_permissions) === JSON.stringify({ contents: "write" }), "Manifest: nur contents: write", manifest.default_permissions);
+  ok(manifest.hook_attributes?.active === true && new RegExp(`^${BASE}/gh/hook/[A-Za-z0-9_-]{32}$`).test(manifest.hook_attributes.url) &&
+    JSON.stringify(manifest.default_events) === JSON.stringify(["push"]), "Manifest: Webhook für push an eine signierte Adresse", manifest.hook_attributes);
   ok(/^Notizbuch-Eingang-[a-z0-9]{4}$/.test(manifest.name) && manifest.name.length <= 34, "App-Name eindeutig und kurz genug", manifest.name);
   const setupUrl = manifest.setup_url;
   ok(new RegExp(`^${BASE}/gh/installiert/Tester/[A-Za-z0-9_-]{32}$`).test(setupUrl), "Nach der Installation zurück auf eine signierte Seite", setupUrl);
@@ -229,7 +232,7 @@ try {
   ok(back.equals(big), "PDF unverändert (über 1-MB-Stücke)", back.length);
   ok(!gh.branches.has(`eingang-${ticket}`) && gh.deleted.includes(`eingang-${ticket}`), "Zweig auf GitHub gelöscht");
   res = await call("notizbuch_github_abholen", { ticket });
-  ok(res.isError, "zweites Abholen → nichts mehr da");
+  ok(!res.isError && /„Python Kurs“/.test(txt(res)) && (await lib()).length === before + 2, "zweites Abholen: dasselbe Ergebnis, nichts doppelt", txt(res));
 
   console.log("Titel, Projekt, Unsinn");
   ticket = ticketOf(txt(await call("notizbuch_hochlade_link", {})));
@@ -269,6 +272,57 @@ try {
   await call("notizbuch_github_abholen", { ticket });
   ok(!gh.branches.has(`eingang-${stale}`) && gh.branches.has(`eingang-${fresh}`), "nie abgeholter Zweig nach einem Tag weg, frischer bleibt",
     [...gh.branches.keys()]);
+
+  console.log("Meldung von GitHub (Webhook): der Server holt selbst ab");
+  const HOOK = manifest.hook_attributes.url.slice(BASE.length);
+  const hook = async (payload, { event = "push", secret = HOOK_SECRET, path = HOOK } = {}) => {
+    const body = JSON.stringify(payload);
+    const sig = "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
+    return api("POST", path, { key: null, body, headers: { "content-type": "application/json", "x-github-event": event, "x-hub-signature-256": sig } });
+  };
+  const pushPayload = (t, extra = {}) => ({ ref: `refs/heads/eingang-${t}`, deleted: false, created: true,
+    repository: { full_name: `${OWNER}/${REPO}` }, ...extra });
+  const waitFor = async (pred, ms = 10000) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 250))) if (pred(await lib())) return true;
+    return false;
+  };
+  res = await call("notizbuch_hochlade_link", { title: "Variablen und Schleifen" });
+  t = txt(res);
+  ticket = ticketOf(t);
+  ok(ticket && /holt sie\s+dann von selbst/.test(t.replace(/\n/g, " ")), "Hochlade-Link sagt, dass der Server selbst abholt", t);
+  push(ticket, [["kurs.pdf", pdfBytes("webhook")]]);
+  let n0 = (await lib()).length;
+  r = await hook(pushPayload(ticket));
+  ok(r.status === 202 && r.data.ticket === ticket, "Meldung angenommen", r);
+  ok(await waitFor((L) => L.some((d) => d.title === "Variablen und Schleifen")), "PDF kommt ohne Abholen an, mit dem Titel aus dem Hochlade-Link");
+  ok(!gh.branches.has(`eingang-${ticket}`), "Zweig gelöscht");
+  res = await call("notizbuch_github_abholen", { ticket });
+  ok(!res.isError && /Variablen und Schleifen/.test(txt(res)) && (await lib()).length === n0 + 1, "Abholen bestätigt nur, nichts doppelt", txt(res));
+  r = await hook(pushPayload(ticket), { secret: "falsch" });
+  ok(r.status === 401, "falsche Signatur → 401", r);
+  ok((await hook(pushPayload(ticket), { path: HOOK.replace(/.$/, (c) => (c === "A" ? "B" : "A")) })).status === 404, "falsche Hook-Adresse → 404");
+  ok((await api("GET", HOOK, { key: null })).status === 404, "GET auf die Hook-Adresse → 404");
+  r = await hook({ zen: "Keep it simple" }, { event: "ping" });
+  ok(r.status === 200 && r.data.ignoriert === "ping", "ping wird übergangen", r);
+  ok((await hook(pushPayload(ticket, { deleted: true }))).data.ignoriert === "zweig", "gelöschter Zweig wird übergangen");
+  ok((await hook({ ...pushPayload(ticket), ref: "refs/heads/main" })).data.ignoriert === "zweig", "anderer Zweig wird übergangen");
+  ok((await hook(pushPayload(ticket, { repository: { full_name: "Jemand/anders" } }))).data.ignoriert === "repo", "anderes Repo wird übergangen");
+
+  console.log("Meldung und Abholen gleichzeitig");
+  res = await call("notizbuch_hochlade_link", { projekt: ORD });
+  ticket = ticketOf(txt(res));
+  push(ticket, [["Lösungen.pdf", pdfBytes("gleichzeitig")]]);
+  n0 = (await lib()).length;
+  gh.blobDelay = 2500;
+  const gets0 = gh.blobGets;
+  r = await hook(pushPayload(ticket));
+  ok(r.status === 202, "Meldung angenommen (holt langsam)");
+  res = await call("notizbuch_github_abholen", { ticket });
+  gh.blobDelay = 0;
+  ok(!res.isError && /Lösungen/.test(txt(res)) && txt(res).includes(ORD), "Abholen wartet auf die laufende Meldung und meldet ihr Ergebnis", txt(res));
+  const L2 = await lib();
+  ok(L2.length === n0 + 1 && L2.some((d) => d.title === "Lösungen" && d.folder === ORD) && gh.blobGets === gets0 + 1,
+    "genau einmal geholt, im Projekt-Ordner aus dem Hochlade-Link", { n: L2.length - n0, gets: gh.blobGets - gets0 });
 
   console.log("Repo nicht freigegeben, App neu installiert");
   gh.repoAllowed = false;

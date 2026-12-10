@@ -34,8 +34,10 @@ Adresse und Schlüssel trägst du dann in der App ein (Zahnrad in der Übersicht
 | POST | `/up/:ablauf/:signatur` | Hochlade-Adresse aus dem Connector-Werkzeug `notizbuch_hochlade_link` (1 Stunde gültig), Parameter wie `/api/inbox` |
 | GET | `/api/github` | GitHub-Weg für große Dateien aus claude.ai-Chats (`src/github.js`): Stand `{eingerichtet, bereit, repo, problem}` |
 | GET | `/api/github/link?owner=` | Einrichtungs-Link (24 h, nur für eine App dieses GitHub-Kontos) |
-| POST | `/api/github/schluessel` | GitHub-Schlüssel für das Übergabe-Repo (1 h, nur contents); nutzt der Connector |
+| POST | `/api/github/schluessel`, `/api/github/ticket` | GitHub-Schlüssel für das Übergabe-Repo (1 h, nur contents), mit Ticket; nutzt der Connector |
+| POST | `/api/github/holen`, `/api/github/ergebnis`, GET `/api/github/ticket/:t` | wer ein Ticket abholt (neu → holt → fertig), damit nichts doppelt ankommt |
 | GET | `/gh/einrichten/:ablauf/:konto/:signatur`, `/gh/fertig`, `/gh/installiert/:konto/:signatur` | Seiten zum Einrichten (GitHub-App-Manifest), ohne Schlüssel, signiert |
+| POST | `/gh/hook/:signatur` | Webhook der App (push, signiert mit ihrem Webhook-Geheimnis): ein Upload auf `eingang-<Ticket>` wird im Hintergrund abgeholt |
 | GET | `/s/:token` | Web-Ansicht für Gäste (ohne Schlüssel; dazu `/s/:token/data`, `/pdf`, `/ws`) |
 
 Lokal testen: `echo SECRET=test > .dev.vars && npx wrangler dev`. Connector: `test/mcp.mjs`, GitHub-Weg mit nachgebautem

@@ -11,7 +11,7 @@ Ist in claude.ai der Connector „Notizbuch“ eingetragen, hat jeder Claude (Ch
 | `notizbuch_markdown_senden` | Markdown in den Eingang (der Normalfall für Notizen und Antworten mit Formeln) |
 | `notizbuch_pdf_senden` | PDF in den Eingang, über `pdf_url` (öffentlich) oder `pdf_base64` (nur bis etwa 30 KB: Claude schreibt jedes Zeichen selbst) |
 | `notizbuch_hochlade_link` | für eine größere Datei bei Claude: Adresse (1 Stunde gültig) samt curl-Befehl, und ein Ticket mit git-Befehl für Sandboxen, die nur GitHub erreichen (claude.ai-Chats) |
-| `notizbuch_github_abholen` | holt, was ein Chat mit dem git-Befehl hochgeladen hat, ins Notizbuch (temp oder ein Projekt-Ordner) und löscht es auf GitHub |
+| `notizbuch_github_abholen` | bestätigt, dass ein mit dem git-Befehl hochgeladenes PDF angekommen ist (der Server holt es von selbst), und holt es sonst selbst (temp oder ein Projekt-Ordner) |
 | `notizbuch_ausgang_liste` / `_holen` / `_loeschen` | Ausgang `claude`: Liste, Datei holen (PNG kommt als Bild), aufräumen |
 | `notizbuch_lernwoerter_ablegen` / `notizbuch_lernstand` | Lernwörter für Sascha (Regeln wie unten) |
 | `notizbuch_projekte` | die Projekt-Ordner: Dokumente (aus welcher .tex, wann gesetzt), LaTeX-Fehler, welche .tex der Ordner setzt, Textdateien am Mac, Lieferungen |
@@ -32,8 +32,10 @@ den Anweisungen des Connectors (mcp.js, INSTRUCTIONS), damit jeder Claude es ohn
 nur GitHub, PyPI, npm und ein paar andere Adressen, diesen Server nicht; eigene Adressen lassen sich bei Pro/Max nicht
 freigeben. Darum gibt `notizbuch_hochlade_link` zusätzlich ein Ticket und einen GitHub-Schlüssel (eine Stunde gültig, nur
 für das private Repo `mathiasbeiglboeck/notizbuch-eingang`): Der Chat lädt mit `git push` als Zweig `eingang-<Ticket>`
-hoch, dann holt `notizbuch_github_abholen` es ins Notizbuch und löscht den Zweig (nie abgeholte nach einem Tag). Den
-Schlüssel gibt eine GitHub-App, deren privater Schlüssel nur im Server liegt (`server/src/github.js`). Einrichten (einmal,
+hoch, GitHub meldet das sofort (Webhook der App), und der Server holt es ins Notizbuch (Titel und Projekt-Ordner aus
+`notizbuch_hochlade_link`) und löscht den Zweig; nie abgeholte nach einem Tag. `notizbuch_github_abholen` bestätigt das
+dem Chat oder holt selbst ab, falls die Meldung ausblieb; nichts kommt doppelt an. Den Schlüssel gibt eine GitHub-App,
+deren privater Schlüssel nur im Server liegt (`server/src/github.js`). Einrichten (einmal,
 nach dem Server-Update): `GET /api/github/link?owner=mathiasbeiglboeck` mit dem Hauptschlüssel gibt einen Link (24 h); die
 Seite dahinter führt durch Repo anlegen, App anlegen und installieren („Only select repositories“ → `notizbuch-eingang`)
 und zeigt am Ende, ob alles passt. Stand: `GET /api/github`.

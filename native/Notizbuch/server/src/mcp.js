@@ -11,7 +11,7 @@
 //
 // Jede Werkzeug-Ausführung ist eine Anfrage an das Durable Object, wie ein curl-Aufruf aus BRIEFKASTEN.md.
 
-import { GH_BRANCH, TICKET_RE, cleanupBranches, ghFetch, ghWeb, newTicket } from "./github.js";
+import { GH_BRANCH, TICKET_RE, cleanupBranches, ghFetch, ghWeb } from "./github.js";
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "notizbuch", title: "Notizbuch", version: "1.0.0" };
@@ -31,9 +31,9 @@ const INSTRUCTIONS = `Notizbuch ist Mathias' Notiz-App auf iPad und iPhone (er s
   Normalfall, ein PDF muss dafür nicht erst gebaut werden.
 - Ein fertiges PDF: notizbuch_pdf_senden mit pdf_url (öffentlich erreichbar) oder pdf_base64 (nur bis etwa 30 KB: du
   schreibst jedes Zeichen selbst). Liegt ein größeres PDF als Datei bei dir (Shell oder Sandbox, auch in einem
-  claude.ai-Chat): notizbuch_hochlade_link, dann mit curl zum Server oder, wenn deine Sandbox nur GitHub erreicht (so in
-  claude.ai-Chats), mit git push und danach notizbuch_github_abholen. Geht keins davon, bitte Mathias, das PDF in der
-  Claude-App über Teilen → Notizbuch zu öffnen.
+  claude.ai-Chat): notizbuch_hochlade_link (mit title), dann mit curl zum Server oder, wenn deine Sandbox nur GitHub
+  erreicht (so in claude.ai-Chats), mit dem git-Befehl daraus; der Server holt es dann selbst ab, notizbuch_github_abholen
+  bestätigt es. Geht keins davon, bitte Mathias, das PDF in der Claude-App über Teilen → Notizbuch zu öffnen.
 - Sagt Mathias „schau in den Ausgang“ oder „ich hab dir eine Seite geschickt“: notizbuch_ausgang_liste, dann die neueste
   Datei mit notizbuch_ausgang_holen (das PNG zeigt seine Handschrift), danach notizbuch_ausgang_loeschen.
 - Lernwörter für seinen Sohn Sascha (8, Volksschule Wien): notizbuch_lernwoerter_ablegen, Stand mit notizbuch_lernstand.
@@ -106,17 +106,26 @@ const TOOLS = [
     description:
       "Für eine PDF- oder Markdown-Datei bei dir (Shell oder Sandbox), die zu groß für pdf_base64 ist. Gibt zwei Wege " +
       "samt fertigen Befehlen: eine Adresse (1 Stunde gültig) für curl, wenn du *.workers.dev erreichst, und ein Ticket " +
-      "mit git-Befehl, wenn deine Sandbox nur GitHub erreicht (so in claude.ai-Chats); danach notizbuch_github_abholen.",
-    inputSchema: { type: "object", properties: {} },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      "mit git-Befehl, wenn deine Sandbox nur GitHub erreicht (so in claude.ai-Chats). Nach dem git push holt der Server " +
+      "die Datei von selbst ab; title und projekt deshalb schon hier angeben. Bestätigung: notizbuch_github_abholen.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Name des Dokuments für den git-Weg (nur bei einer Datei; sonst der Dateiname)" },
+        projekt: { type: "string", description: "Notizbuch-Ordner eines Projekts für den git-Weg (optional; sonst „temp“)" },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
     name: "notizbuch_github_abholen",
     title: "Über GitHub hochgeladene Datei abholen",
     description:
-      "Holt, was du nach notizbuch_hochlade_link mit git push zu GitHub hochgeladen hast, ins Notizbuch: PDFs als " +
-      "Dokumente, Markdown (.md) wird gesetzt. Ohne projekt in den Ordner „temp“, mit projekt in den Notizbuch-Ordner " +
-      "eines Projekts (gleicher Titel = neue Fassung wie bei notizbuch_projekt_ablegen). Danach ist es auf GitHub gelöscht.",
+      "Nach dem git push aus notizbuch_hochlade_link: sagt, ob die Datei im Notizbuch angekommen ist (meist hat der " +
+      "Server sie schon von selbst geholt), und holt sie sonst selbst: PDFs als Dokumente, Markdown (.md) wird gesetzt, " +
+      "in den Ordner „temp“ oder den Notizbuch-Ordner eines Projekts (gleicher Titel = neue Fassung wie bei " +
+      "notizbuch_projekt_ablegen). title und projekt gelten nur, wenn sie noch nicht abgeholt war. Danach ist sie auf " +
+      "GitHub gelöscht.",
     inputSchema: {
       type: "object",
       properties: {
@@ -505,12 +514,15 @@ async function callTool(name, a, { env, store, origin }) {
         "für mehrere Dateien:\n" +
         `PDF:      curl -sS -X POST "${link}?title=Übungsblatt%203" --data-binary @blatt.pdf\n` +
         `Markdown: curl -sS -X POST "${link}?type=md" -H "Content-Type: text/markdown; charset=utf-8" --data-binary @notizen.md\n\n` +
-        `2) ${await gitWay(env, store)}\n\n` +
+        `2) ${await gitWay(env, store, a)}\n\n` +
         "Adressen und Schlüssel sind Zugänge: nicht ins Repo, in Dateien oder in deine Antwort schreiben.",
       );
     }
-    case "notizbuch_github_abholen":
-      return fetchFromGitHub(a, { env, store });
+    case "notizbuch_github_abholen": {
+      const ticket = str(a.ticket, "ticket").trim().toLowerCase();
+      if (!TICKET_RE.test(ticket)) throw new Error("ticket genau so, wie notizbuch_hochlade_link es nennt");
+      return text(await githubPickup(env, store, ticket, a, "abholen"));
+    }
     case "notizbuch_ausgang_liste": {
       const { data } = await api(store, "GET", "/api/outbox/claude");
       if (!data.files.length) return text("Der Ausgang ist leer.");
@@ -634,45 +646,73 @@ async function callTool(name, a, { env, store, origin }) {
 
 /// Weg 2 von notizbuch_hochlade_link: ein Ticket und ein GitHub-Schlüssel (eine Stunde, nur das Übergabe-Repo) samt
 /// git-Befehl. Ist der GitHub-Weg nicht eingerichtet oder GitHub nicht erreichbar, steht da, was statt dessen geht
-async function gitWay(env, store) {
+async function gitWay(env, store, a) {
   const head = "Nur GitHub erreichbar (etwa die Sandbox eines claude.ai-Chats): ";
   let gh;
   try {
-    ({ data: gh } = await api(store, "POST", "/api/github/schluessel"));
+    ({ data: gh } = await api(store, "POST", "/api/github/ticket",
+      JSON.stringify({ title: a?.title, projekt: a?.projekt }), "application/json; charset=utf-8"));
   } catch (e) {
     return `${head}geht gerade nicht (${e.message}). Dann ein selbst gebautes Dokument als Markdown schicken ` +
       "(notizbuch_markdown_senden), oder Mathias bitten, das PDF in der Claude-App über Teilen → Notizbuch zu öffnen.";
   }
-  const ticket = newTicket();
   const remote = `${ghWeb(env).replace("://", `://x-access-token:${gh.token}@`)}/${gh.repo}.git`;
-  return `${head}mit git hochladen, danach notizbuch_github_abholen mit ticket "${ticket}" (dazu title, oder projekt für ` +
-    "einen Projekt-Ordner). Mehrere Dateien: alle in den Ordner kopieren.\n" +
+  return `${head}mit diesem git-Befehl hochladen (mehrere Dateien: alle in den Ordner kopieren). Der Server holt sie ` +
+    `dann von selbst ins Notizbuch; danach notizbuch_github_abholen mit ticket "${gh.ticket}" zur Bestätigung.\n` +
     `D=$(mktemp -d) && cp blatt.pdf "$D"/ && cd "$D" && git init -q && git add -A && ` +
     "git -c user.name=Claude -c user.email=claude@notizbuch.invalid commit -qm Notizbuch && " +
-    `git push -q "${remote}" HEAD:refs/heads/${GH_BRANCH}${ticket} && echo hochgeladen\n` +
+    `git push -q "${remote}" HEAD:refs/heads/${GH_BRANCH}${gh.ticket} && echo hochgeladen\n` +
     `(Der GitHub-Schlüssel gilt bis ${gh.expires_at} und nur für das Übergabe-Repo.)`;
 }
 
-/// notizbuch_github_abholen: alle Dateien im Zweig eingang-<Ticket> ins Notizbuch (PDF und Markdown), dann den Zweig
-/// löschen. Scheitert nur GitHub kurz (und kam noch nichts an), bleibt der Zweig für einen zweiten Versuch
-async function fetchFromGitHub(a, { env, store }) {
-  const ticket = str(a.ticket, "ticket").trim().toLowerCase();
-  if (!TICKET_RE.test(ticket)) throw new Error("ticket genau so, wie notizbuch_hochlade_link es nennt");
+const postJSON = (store, path, data) => api(store, "POST", path, JSON.stringify(data), "application/json; charset=utf-8");
+
+/// Ein Ticket abholen, von der Meldung von GitHub (via "hook", im Hintergrund) oder von notizbuch_github_abholen. Das
+/// Durable Object sorgt dafür, dass nur einer holt (gh_tickets); wer zu spät kommt, bekommt das Ergebnis des anderen.
+/// Gibt den Text fürs Modell zurück oder wirft (isError)
+export async function githubPickup(env, store, ticket, opts, via) {
+  const { data: claim } = await postJSON(store, "/api/github/holen", { ticket, title: opts?.title, projekt: opts?.projekt });
+  if (claim.state === "fertig") {
+    if (!claim.ok) throw new Error(claim.ergebnis);
+    return claim.ergebnis;
+  }
+  if (claim.state === "laeuft") {
+    if (via === "hook") return null;
+    // Die Meldung von GitHub war schneller und holt gerade: kurz warten, dann ihr Ergebnis
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const { data: st } = await api(store, "GET", `/api/github/ticket/${ticket}`);
+      if (st.status === "fertig") {
+        if (!st.ok) throw new Error(st.ergebnis);
+        return st.ergebnis;
+      }
+      if (st.status !== "holt") return githubPickup(env, store, ticket, opts, via);
+    }
+    return "Wird gerade abgeholt (GitHub hat den Upload gemeldet); in einer Minute ist es im Notizbuch.";
+  }
+  const out = await deliverBranch(env, store, ticket, claim).catch((e) => ({ ok: false, retry: true, text: String(e?.message || e) }));
+  await postJSON(store, "/api/github/ergebnis", { ticket, status: out.retry ? "neu" : "fertig", ok: out.ok, ergebnis: out.text });
+  if (!out.ok) throw new Error(out.text);
+  return out.text;
+}
+
+/// Alle Dateien im Zweig eingang-<Ticket> ins Notizbuch (PDF und Markdown), dann den Zweig löschen. Ergebnis
+/// {ok, retry, text}: retry heißt, es kam nichts an und ein zweiter Versuch kann klappen (der Zweig bleibt dann)
+async function deliverBranch(env, store, ticket, { title: wantTitle, projekt: wantProjekt }) {
   const { data: gh } = await api(store, "POST", "/api/github/schluessel");
   const branch = `${GH_BRANCH}${ticket}`;
   const tree = await ghFetch(env, "GET", `/repos/${gh.repo}/git/trees/${branch}?recursive=1`, gh.token);
   if (tree.status === 404 || tree.status === 409) {
-    throw new Error("Unter diesem Ticket ist noch nichts angekommen. Lief der git-Befehl bis „hochgeladen“ durch?");
+    return { ok: false, retry: true, text: "Unter diesem Ticket ist noch nichts angekommen. Lief der git-Befehl bis „hochgeladen“ durch?" };
   }
-  if (!tree.ok || !Array.isArray(tree.data?.tree)) throw new Error(`GitHub antwortet ${tree.status}; bitte gleich noch einmal`);
+  if (!tree.ok || !Array.isArray(tree.data?.tree)) return { ok: false, retry: true, text: `GitHub antwortet ${tree.status}; bitte gleich noch einmal` };
   const files = tree.data.tree.filter((e) => e.type === "blob");
-  if (!files.length) throw new Error("Im Zweig liegt keine Datei");
-  if (files.length > MAX_GH_FILES) throw new Error(`Höchstens ${MAX_GH_FILES} Dateien auf einmal`);
-  const projekt = typeof a.projekt === "string" && a.projekt.trim() ? encodeURIComponent(a.projekt.trim()) : null;
-  const title = typeof a.title === "string" && a.title.trim() && files.length === 1 ? a.title.trim() : null;
   const done = [], skipped = [];
   let retry = false;
-  for (const f of files) {
+  if (files.length > MAX_GH_FILES) skipped.push(`höchstens ${MAX_GH_FILES} Dateien auf einmal`);
+  const projekt = wantProjekt ? encodeURIComponent(wantProjekt) : null;
+  const title = wantTitle && files.length === 1 ? wantTitle : null;
+  for (const f of files.length > MAX_GH_FILES ? [] : files) {
     const name = f.path.split("/").pop();
     const md = /\.(md|markdown|txt)$/i.test(name);
     if (!md && !/\.pdf$/i.test(name)) { skipped.push(`${f.path} (nur PDF oder Markdown)`); continue; }
@@ -694,15 +734,17 @@ async function fetchFromGitHub(a, { env, store }) {
       skipped.push(`${f.path} (${e.message})`);
     }
   }
-  if (!done.length && retry) throw new Error(`GitHub hakt gerade: ${skipped.join("; ")}. Bitte notizbuch_github_abholen gleich noch einmal.`);
+  if (!done.length && retry) {
+    return { ok: false, retry: true, text: `GitHub hakt gerade: ${skipped.join("; ")}. Bitte notizbuch_github_abholen gleich noch einmal.` };
+  }
   // Abgeholt: Zweig weg, und was andere Chats nie abgeholt haben, nach einem Tag gleich mit
   const del = await ghFetch(env, "DELETE", `/repos/${gh.repo}/git/refs/heads/${branch}`, gh.token);
   await cleanupBranches(env, gh).catch(() => 0);
-  if (!done.length) throw new Error(`Nichts angekommen: ${skipped.join("; ")}`);
-  const where = projekt ? `im Ordner „${decodeURIComponent(projekt)}“` : "im Ordner „temp“";
-  return text(`Im Notizbuch angekommen ${where}: ${done.join(", ")}. Mathias sieht es in etwa 20 Sekunden.` +
+  if (!done.length) return { ok: false, retry: false, text: `Nichts angekommen: ${skipped.join("; ") || "keine Datei im Zweig"}` };
+  const where = projekt ? `im Ordner „${wantProjekt}“` : "im Ordner „temp“";
+  return { ok: true, retry: false, text: `Im Notizbuch angekommen ${where}: ${done.join(", ")}. Mathias sieht es in etwa 20 Sekunden.` +
     (skipped.length ? ` Nicht angekommen: ${skipped.join("; ")}.` : "") +
-    (del.ok ? "" : " (Den Zweig auf GitHub konnte ich nicht löschen; das nächste Abholen räumt ihn weg.)"));
+    (del.ok ? "" : " (Den Zweig auf GitHub konnte ich nicht löschen; das nächste Abholen räumt ihn weg.)") };
 }
 
 const uploadSig = (env, exp) => hmac(env.SECRET, `upload:${exp}` + (env.MCP_VERSION ? `:${env.MCP_VERSION}` : ""), 32);

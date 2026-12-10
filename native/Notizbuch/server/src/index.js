@@ -20,7 +20,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import viewerHTML from "./viewer.html";
-import { handleMCP, handleUpload, listKeyFor } from "./mcp.js";
+import { githubPickup, handleMCP, handleUpload, listKeyFor } from "./mcp.js";
 import listenHTML from "./liste.html";
 import { LIST_ICONS } from "./listen-icons.js";
 import { SCHRIFT } from "./schrift.js";
@@ -28,7 +28,7 @@ import { listenMethods, setupListen } from "./listen.js";
 import { projekteMethods, setupProjekte } from "./projekte.js";
 import { HAUPT, kontenMethods, setupKonten, isKontoToken } from "./konten.js";
 import { lueckenMethods, setupLuecken } from "./luecken.js";
-import { githubMethods, handleGitHubPage } from "./github.js";
+import { githubMethods, handleGitHubPage, setupGitHub } from "./github.js";
 
 const CHUNK = 1024 * 1024;
 const RECIPIENTS = ["claude", "chatgpt"];
@@ -101,7 +101,7 @@ function listPage(key, name) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const store = env.STORE.get(env.STORE.idFromName("main"));
     // Geteilte Dokumente: /s/<token> ist die Web-Ansicht für Gäste, der Token ist die Berechtigung
@@ -122,8 +122,12 @@ export default {
     if (m) return handleMCP(request, env, store, m[1], url.origin);
     m = url.pathname.match(/^\/up\/(\d{1,12})\/([A-Za-z0-9_-]{16,64})\/?$/);
     if (m) return handleUpload(request, env, store, m[1], m[2]);
-    // GitHub-Weg für große Dateien aus claude.ai-Chats einrichten (signierte Links, siehe github.js)
-    if (url.pathname.startsWith("/gh/")) return handleGitHubPage(request, env, store, url);
+    // GitHub-Weg für große Dateien aus claude.ai-Chats: Einrichten (signierte Links) und Meldungen von GitHub über einen
+    // Upload, den der Server dann im Hintergrund abholt (siehe github.js)
+    if (url.pathname.startsWith("/gh/")) {
+      return handleGitHubPage(request, env, store, url,
+        (ticket) => ctx.waitUntil(githubPickup(env, store, ticket, {}, "hook").catch(() => {})));
+    }
     // Listen-Seite fürs iPhone: /l/<Listen-Schlüssel>/ (die Seite), …/api (Listen lesen, Aufträge), …/ws (Neuigkeiten)
     m = url.pathname.match(/^\/l\/([A-Za-z0-9_-]{16,64})(\/.*)?$/);
     if (m) {
@@ -226,6 +230,7 @@ export class Store extends DurableObject {
     setupProjekte(this.sql);
     setupKonten(this.sql);
     setupLuecken(this.sql);
+    setupGitHub(this.sql);
     // Lebenszeichen des Helfers am Mac: beantwortet, ohne das Objekt zu wecken (kostet so gut wie nichts)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -309,7 +314,7 @@ export class Store extends DurableObject {
       if (area === "projekte" && !who.admin) return await this.projekteAs(who, request, url, id, sub);
       if (area === "projekte") return await this.projekteRoute(request, url, id, sub, extra, who);
       // GitHub-Weg für große Dateien (github.js): Schlüssel holen, einrichten, Stand (Konten nie, siehe kontoDenied)
-      if (area === "github" && who.admin) return await this.githubRoute(request, url, id);
+      if (area === "github" && who.admin) return await this.githubRoute(request, url, id, sub);
       // Eine neue Fassung eines Dokuments (projekte.js): die App holt sie und legt das übernommene PDF ab
       if (area === "neu" && id && !sub && method === "GET") return this.blobResponse(`neu/${id}`);
       if (area === "neu" && id && !sub && method === "PUT") {
