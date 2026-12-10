@@ -172,6 +172,13 @@ if (prompt.startsWith("Liste „")) {
 const finish = () => {
   // Wann der Lauf fertig war (mehrere Claudes gleichzeitig: lief ein anderer Lauf schon, bevor dieser fertig war?)
   fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ ended: process.pid, t: Date.now() }) + "\n");
+  // mode.edit: [{datei, alt, neu}] ändert Dateien im Arbeitsordner wie Claudes Edit (alt → neu, einmal), bevor er antwortet
+  for (const e of Array.isArray(mode.edit) ? mode.edit : []) {
+    const p = path.join(process.cwd(), e.datei);
+    const t = fs.readFileSync(p, "utf8");
+    if (!t.includes(e.alt)) { fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ editFehlt: e }) + "\n"); continue; }
+    fs.writeFileSync(p, t.replace(e.alt, e.neu));
+  }
   if (mode.mode !== "error") init();
   if (mode.mode === "limit") {
     // Wie Claude Code heute: Ende in Ortszeit (hier vor zwei Minuten, also gleich wieder frei)

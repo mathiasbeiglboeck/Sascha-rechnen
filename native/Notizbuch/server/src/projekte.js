@@ -30,8 +30,9 @@ export const MAX_FILE_CHARS = 400000;
 const MAX_MIRROR_CHARS = 3000000;
 const MAX_OPEN_OPS = 100;
 const MAX_PDF_BYTES = 30 * 1024 * 1024;
-// Was in einen Mac-Ordner geschrieben werden darf (der Helfer prüft es noch einmal)
-export const WRITE_EXT = [".tex", ".bib", ".md", ".txt", ".sty", ".cls", ".bst", ".csv"];
+// Was in einen Mac-Ordner geschrieben werden darf (der Helfer prüft es noch einmal). .py seit 10.12.: Python-Dateien in
+// LaTeX-Ordnern sind Dokumente (ein Helfer von davor nimmt Lieferungen davon nur nicht an)
+export const WRITE_EXT = [".tex", ".bib", ".md", ".txt", ".sty", ".cls", ".bst", ".csv", ".py"];
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });

@@ -263,6 +263,32 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
 Tests: `node test/latex-test.mjs` (braucht latexmk) und gegen den lokalen Server
 `BASE=http://127.0.0.1:8791 KEY=testkey node native/Notizbuch/claude-fragen/test/latex-server-test.mjs`.
 
+### Python-Dateien als Dokumente (python.mjs, Wunsch 10.12.)
+
+Mathias: „in latex foldern im notizbuch auch python files anzeigen, notizen dazu machen, mit ask fragen stellen, mit
+edit dich zu edits auffordern“.
+
+- Jede .py direkt in einem LaTeX-Ordner wird ein eigenes Dokument (Titel = Dateiname samt `.py`). LaTeX-Ordner heißt:
+  mindestens eine .tex mit `\documentclass` direkt darin, oder ein iCloud-Projekt; `"python": true` in `notizbuch.json`
+  auch sonst, `"python": false` nie. In `"dateien"` dürfen .py stehen (nur direkt im Ordner).
+- Gesetzt wird ein Listing, das python.mjs erzeugt (`.notizbuch/<Name>.py/python.tex`, reines ASCII, pdfLaTeX mit
+  Latin Modern Mono 9 pt): Zeilennummern, Farben (Schlüsselwörter, Strings, Kommentare, Zahlen, Dekoratoren),
+  Umlaute/Griechisch/Pfeile als Zeichen einer Spalte, Unbekanntes (Emoji) als graues Kästchen, lange Zeilen nach 80
+  Spalten umgebrochen (Fortsetzung mit ↪). A4 mit breitem rechten Rand (~5 cm) für Notizen, immer Ansicht „a4“ (auch in
+  Projekten mit `"ansicht": "lang"`). Jede Codezeile ist genau eine Zeile von python.tex; `pySync` rechnet SyncTeX auf
+  die Zeilen der .py um. Danach geht alles wie bei LaTeX: Striche und Sprechblasen wandern mit ihren Codezeilen,
+  Lücken, Typeset, Annotate (`datei` = die .py), die graue Zeile. Kein PDF neben der .py, `__pycache__` wird weder
+  gespiegelt noch archiviert.
+- Ask/Edit/Suggestion an einer Stelle nennen dem Claude des Ordners die .py und ihre Zeilen (bei Code nur die Zeilen,
+  deren Mitte in der Markierung liegt). Systemhinweis `PYTHON_RULES` (helfer.mjs): Edit hält den Code lauffähig,
+  Suggestion schreibt einen Kommentarblock `# Suggestion:` mit dem auskommentierten Ersatzcode unter die Zeilen (das
+  Listing zeigt ihn grün), Hakerl/X + Edit übernimmt bzw. verwirft ihn. Ausführen kann der Claude den Code nicht.
+- Größer als 5000 Zeilen oder 400 KB: Fehler in `fehler.txt` (wie eine .tex, die sich nicht setzen lässt).
+- Connector: `.py` darf gelesen und geschrieben werden (Server `WRITE_EXT`, projekte.mjs `TEXT_EXT`); virtuelle
+  Umgebungen (`venv`, `env`, `site-packages`) werden nicht gespiegelt.
+
+Tests: `node test/python-test.mjs` (der zweite Teil braucht latexmk und lmodern).
+
 ### iCloud-Projekte (Wunsch 5.12.) und die Ansicht „a4“ (seit 6.12. für alle LaTeX-Dokumente)
 
 Eine eigene Ordnerart: Notizbuch-Ordner ↔ `iCloud Drive/Claude icloud/Notizbuch/<Name>`, mit eigenem Claude am Mac.

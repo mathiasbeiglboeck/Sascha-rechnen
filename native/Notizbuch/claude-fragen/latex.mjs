@@ -23,6 +23,14 @@ import path from "node:path";
 import zlib from "node:zlib";
 import * as Stapel from "./stapel.mjs";
 
+// Python-Dateien als Dokumente (python.mjs, Mathias' Wunsch 10.12.). Fehlt das Modul, setzt der Helfer nur .tex wie bisher
+let Py = null;
+try { Py = await import("./python.mjs"); } catch { Py = null; }
+/// Eine .py, die als Dokument ins Notizbuch kommt (statt einer .tex)
+export const isPy = (file) => /\.py$/i.test(String(file || ""));
+/// Ob .py-Dateien Dokumente werden (python.mjs geladen)
+export const pythonOn = () => Boolean(Py);
+
 // ---------- Die lange Seite ----------
 
 /// Wird vor das Dokument gesetzt (latexmk -usepretex). Erste Runde: Seite 14450 pt hoch, am Ende die gebrauchte Höhe
@@ -457,7 +465,7 @@ export function shifted(wire, dx, dy) {
 
 // ---------- Projekte und Dokumente ----------
 
-const SOURCE_EXT = new Set([".tex", ".bib", ".sty", ".cls", ".bst", ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".tikz"]);
+const SOURCE_EXT = new Set([".tex", ".bib", ".sty", ".cls", ".bst", ".png", ".jpg", ".jpeg", ".pdf", ".eps", ".tikz", ".py"]);
 
 /// Projektordner: direkte Unterordner der Wurzeln mit einer notizbuch.json
 const rootErrors = new Map(); // Wurzel → zuletzt gemeldeter Fehler (nur einmal ins Protokoll)
@@ -490,19 +498,29 @@ export function findProjects(roots, log = null) {
   return out;
 }
 
-/// Haupt-.tex eines Projekts: die in notizbuch.json genannten, sonst jede .tex direkt im Ordner mit \documentclass
+/// Haupt-.tex eines Projekts: die in notizbuch.json genannten, sonst jede .tex direkt im Ordner mit \documentclass.
+/// Dazu jede .py direkt im Ordner (Mathias' Wunsch 10.12.), in LaTeX-Ordnern: einem iCloud-Projekt oder einem Ordner
+/// mit mindestens einer solchen .tex ("python": true auch sonst, "python": false nie)
 export function mainFiles(project) {
   // Jeder Projekt-Ordner setzt seine .tex (seit 2.12. eine Sorte Projekt-Ordner; "latex": false schaltet es ab)
   if (project.cfg?.latex === false) return [];
-  if (Array.isArray(project.files)) return project.files.filter((f) => typeof f === "string" && f.endsWith(".tex"));
+  const py = Py && project.cfg?.python !== false;
+  if (Array.isArray(project.files)) {
+    return project.files.filter((f) => typeof f === "string" && (f.endsWith(".tex") || (py && isPy(f) && !/[/\\]/.test(f))));
+  }
   let names = [];
   try { names = fs.readdirSync(project.dir); } catch { return []; }
-  return names.filter((n) => n.endsWith(".tex") && !n.startsWith(".")).filter((n) => {
+  const tex = names.filter((n) => n.endsWith(".tex") && !n.startsWith(".")).filter((n) => {
     try {
       const head = fs.readFileSync(path.join(project.dir, n), "utf8").slice(0, 20000);
       return /^[^%\n]*\\documentclass/m.test(head);
     } catch { return false; }
-  }).sort();
+  });
+  const latexFolder = tex.length > 0 || Boolean(project.cfg?.icloudOrdner) || project.cfg?.python === true;
+  const pys = py && latexFolder ? names.filter((n) => isPy(n) && !n.startsWith(".")).filter((n) => {
+    try { return fs.statSync(path.join(project.dir, n)).isFile(); } catch { return false; }
+  }) : [];
+  return [...tex, ...pys].sort();
 }
 
 /// Die Quelldateien, die ein Lauf gelesen hat und die im Projekt liegen (aus der .fls von latexmk), relativ
@@ -743,6 +761,9 @@ This folder belongs to the notebook folder "${folder}" in ${who}'s notebook app 
   example a wide right margin on every page for handwritten comments: oneside, geometry right=6.5cm) reads the main file
   with \\input instead of copying its text. The A4 PDF is typeset again after every change of the .tex or of a file it
   reads; if LaTeX fails, the error is in .notizbuch/<name>/fehler.txt and the notebook keeps the last good version.
+- Every .py directly in this folder is a document too (title: the file name with .py): the code with line numbers and
+  colours on A4, a wide right margin for ${who}'s notes, which stay with their code lines. Suggestions there are a
+  comment block "# Suggestion:" below the lines it would replace.
 - Threads of a claude.ai project work here through the notebook connector: notizbuch_projekt_datei_lesen/_schreiben for
   the files, notizbuch_projekte to check that a .tex was typeset (gesetzt, latex_fehler), and
   notizbuch_projekt_dokument_entfernen to remove a document that has no handwritten notes. A PDF or Markdown put into the
@@ -757,10 +778,10 @@ Decisions and conventions for this project go here.
 
 // Was der Ordnerabgleich nicht anfasst: Verstecktes, die Einstellungen, Hilfsdateien von LaTeX
 const SYNC_SKIP_EXT = new Set([".aux", ".log", ".fls", ".fdb_latexmk", ".out", ".toc", ".lof", ".lot", ".blg", ".bcf",
-  ".nav", ".snm", ".vrb", ".xdv", ".dvi", ".nbgeo", ".synctex", ".tmp"]);
+  ".nav", ".snm", ".vrb", ".xdv", ".dvi", ".nbgeo", ".synctex", ".tmp", ".pyc"]);
 function syncSkip(name) {
   if (name.startsWith(".") || name === "notizbuch.json" || name.endsWith(".nb-tmp") || name.endsWith(".synctex.gz") ||
-      name.endsWith(".run.xml") || name === "Icon\r") return true;
+      name.endsWith(".run.xml") || name === "Icon\r" || name === "__pycache__") return true;
   return SYNC_SKIP_EXT.has(path.extname(name).toLowerCase());
 }
 
@@ -996,7 +1017,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const state = readJSON(stateFile, {});
     const files = state.files || {};
     const local = syncFiles(project.dir), remote = syncFiles(remoteDir);
-    const mains = new Set(mainFiles(project).map((f) => f.replace(/\.tex$/, ".pdf")));
+    // Das A4-PDF einer .tex (eine .py hat keines neben sich)
+    const mains = new Set(mainFiles(project).filter((f) => f.endsWith(".tex")).map((f) => f.replace(/\.tex$/, ".pdf")));
     let copied = 0, dirty = false;
     const stamp = () => new Date(now()).toISOString().replace(/[:.]/g, "-");
     const when = () => { const d = new Date(now()); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, "0")}.${String(d.getMinutes()).padStart(2, "0")}`; };
@@ -1183,6 +1205,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   }
   /// Ansicht „a4“ (Standard): das A4-PDF ohne obere und untere Ränder gestapelt; „lang“: eine lange Seite (viewOf)
   const isA4 = (project) => viewOf(project.cfg) === "a4";
+  /// Ansicht eines Dokuments: eine .py immer „a4“ (ihr Listing hat keine lange Seite)
+  const a4For = (project, file) => isPy(file) || isA4(project);
   /// SyncTeX des Stands, der gerade im Notizbuch liegt (sync.json: Ansicht „a4“, synctex.gz: lange Seite), oder null
   function standSync(dir) {
     try {
@@ -1338,7 +1362,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         const { project, file } = found;
         const key = path.join(project.dir, file);
         if (busy.has(key) || held.has(project.dir)) { retry = true; continue; }
-        if (!isA4(project)) {
+        if (!a4For(project, file)) {
           await report({ fehler: list.map((op) => ({ id: op.id, note: "Spaces only work in the A4 view." })) });
           continue;
         }
@@ -1417,10 +1441,10 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     }
   }
 
-  /// latexmk im Projektordner (Ausgabe nach outdir, mit SyncTeX; pretex: vor das Dokument)
-  function latexmk(project, file, outdir, pretex, force = false) {
+  /// latexmk im Projektordner (Ausgabe nach outdir, mit SyncTeX; pretex: vor das Dokument). file: die .tex relativ zum
+  /// Projekt (bei einer .py ihr Listing unter .notizbuch), job: Name der Ausgabe
+  function latexmk(project, file, outdir, pretex, force = false, job = file.replace(/\.tex$/, "")) {
     const c = cfg();
-    const job = file.replace(/\.tex$/, "");
     const src = fs.readFileSync(path.join(project.dir, file), "utf8").slice(0, 3000);
     const engine = /%\s*!TEX\s+(?:TS-)?program\s*=\s*xelatex/i.test(src) ? "-xelatex"
       : /%\s*!TEX\s+(?:TS-)?program\s*=\s*lualatex/i.test(src) ? "-lualatex" : "-pdf";
@@ -1437,20 +1461,40 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   /// dazu sync (SyncTeX-Zeilen, schon auf den hohen Seiten) und pages. Geht das Stapeln nicht, das A4-PDF wie es ist
   async function compileA4(project, file, stand, gaps = []) {
     const dir = docDir(project, file);
-    const job = file.replace(/\.tex$/, "");
     const a4dir = path.join(dir, "a4");
     fs.mkdirSync(a4dir, { recursive: true });
     fs.writeFileSync(path.join(project.dir, ".notizbuch", "nb-geo.tex"), Stapel.GEO_PRETEX);
+    // Eine .py: ihr Listing (python.mjs) als python.tex daneben setzen; SyncTeX danach auf die Zeilen der .py umrechnen
+    let main = file, job = file.replace(/\.tex$/, ""), py = null;
+    if (isPy(file)) {
+      if (!Py) return { ok: false, fls: "", log: "", inputs: [file], error: "python.mjs fehlt im Helfer" };
+      let text;
+      try { text = fs.readFileSync(path.join(project.dir, file), "utf8"); } catch (e) {
+        return { ok: false, fls: "", log: "", inputs: [file], error: `${file} not readable (${e.code || e.message})` };
+      }
+      const lst = Py.listing(text, file);
+      if (lst.error) return { ok: false, fls: "", log: "", inputs: [file], error: lst.error };
+      const wrapper = path.join(dir, "python.tex");
+      let had = null;
+      try { had = fs.readFileSync(wrapper, "utf8"); } catch {}
+      if (had !== lst.tex) fs.writeFileSync(wrapper, lst.tex);
+      main = path.relative(project.dir, wrapper);
+      job = "python";
+      py = { text, offset: lst.offset, wrapper };
+    }
     // Ohne Satzspiegel (<job>.nbgeo) neu setzen lassen: Lag die lange Seite davor, steht in a4/ ihr A4-Lauf ohne ihn, und
     // latexmk hielte ihn für aktuell (ein anderes -usepretex merkt es nicht). Dann käme jede Seite samt Rändern ins Notizbuch
     const geoMissing = !fs.existsSync(path.join(a4dir, job + ".nbgeo"));
-    const res = await latexmk(project, file, a4dir, "\\input{.notizbuch/nb-geo.tex}", geoMissing);
+    const res = await latexmk(project, main, a4dir, "\\input{.notizbuch/nb-geo.tex}", geoMissing, job);
     const read = (ext) => { try { return fs.readFileSync(path.join(a4dir, job + ext), "utf8"); } catch { return ""; } };
     const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
     const logText = read(".log");
     const ok = res.ok && fs.existsSync(a4pdf) && fs.existsSync(a4sync);
-    if (!ok) return { ok: false, fls: read(".fls"), log: logText, error: logErrors(logText) || res.output.slice(-1500) };
-    const sync = readSynctex(a4sync);
+    // Eine .py liest TeX nicht selbst (das Listing enthält ihren Text): Quelle ist sie allein
+    const pyOut = py ? { inputs: [file], quellen: { [file]: py.text } } : {};
+    if (!ok) return { ok: false, fls: read(".fls"), log: logText, ...pyOut, error: logErrors(logText) || res.output.slice(-1500) };
+    let sync = readSynctex(a4sync);
+    if (py) sync = Py.pySync(sync, project.dir, py.wrapper, path.join(project.dir, file), py.offset);
     const bytes = fs.readFileSync(a4pdf);
     const a4pages = Math.max(1, ...sync.rows.map((x) => x.page));
     const out = path.join(dir, "gestapelt.pdf");
@@ -1461,7 +1505,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       fs.writeFileSync(out + ".tmp", st.pdf);
       fs.renameSync(out + ".tmp", out);
       return { ok: true, pdf: out, sync: Stapel.stackRows(sync, st.place, st.segments), pages: st.pages, fls: read(".fls"),
-        log: logText, a4pdf, a4pages: st.a4, stacked: true, gapsOut: st.gaps, error: "" };
+        log: logText, a4pdf, a4pages: st.a4, stacked: true, gapsOut: st.gaps, ...pyOut, error: "" };
     } catch (e) {
       log(`LaTeX: ${project.name}/${file}: Stapeln ging nicht (${e.message}), das A4-PDF kommt so ins Notizbuch`);
       let pages = null;
@@ -1473,7 +1517,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         });
       } catch {}
       if (!pages || pages.length < a4pages) pages = Array.from({ length: a4pages }, () => ({ width: 595.276, height: 841.89 }));
-      return { ok: true, pdf: a4pdf, sync, pages, fls: read(".fls"), log: logText, a4pdf, a4pages, stacked: false, error: "" };
+      return { ok: true, pdf: a4pdf, sync, pages, fls: read(".fls"), log: logText, a4pdf, a4pages, stacked: false, ...pyOut, error: "" };
     }
   }
 
@@ -1609,7 +1653,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const t0 = now();
       // Graue Zeile: nur neu, wenn sich die Quellen geändert haben (sonst setzt latexmk nicht neu und das PDF bleibt gleich)
       const before = (watched.get(key) || {}).inputs || zustand.inputs || [file];
-      const a4mode = isA4(project);
+      const a4mode = a4For(project, file);
       const view = a4mode ? "a4" : "lang";
       // Ansicht, in der das Dokument gerade im Notizbuch liegt (ältere zustand.json kennen sie nicht: am Stand ablesen)
       const prevView = zustand.ansicht || (fs.existsSync(path.join(dir, "stand", "sync.json")) ? "a4"
@@ -1625,7 +1669,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const gapState = a4mode ? lueckenLaden(dir) : null;
       const gaps = gapState && gapState.gaps.length ? gapsRemapped(project, dir, gapState.gaps) : [];
       const r = a4mode ? await compileA4(project, file, fs.readFileSync(standFile, "utf8").trim(), gaps) : await compile(project, file);
-      const inputs = r.fls ? projectInputs(r.fls, project.dir) : [file];
+      const inputs = r.inputs || (r.fls ? projectInputs(r.fls, project.dir) : [file]);
       watched.set(key, { stamp: stamp(project.dir, inputs), inputs });
       if (!r.ok) {
         fs.writeFileSync(path.join(dir, "fehler.txt"), r.error || "Setzen fehlgeschlagen");
@@ -1635,8 +1679,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       try { fs.rmSync(path.join(dir, "fehler.txt")); } catch {}
       // Wie die A4-Seiten jetzt liegen (nur Ansicht „a4“): „seiten“, „hoch“, oder „ohne“, wenn das Stapeln nicht ging
       const stackNow = a4mode ? (r.stacked ? stackOf(project.cfg) : "ohne") : null;
-      // Das A4-PDF zum Einreichen neben die .tex (gleicher Name)
-      if (r.a4pdf) {
+      // Das A4-PDF zum Einreichen neben die .tex (gleicher Name); eine .py bekommt keines (es ersetzte sonst sie selbst)
+      if (r.a4pdf && !isPy(file)) {
         try { fs.copyFileSync(r.a4pdf, path.join(project.dir, file.replace(/\.tex$/, ".pdf"))); } catch {}
       }
       const hash = hashFiles(project.dir, inputs) + ":" + createHash("sha256").update(fs.readFileSync(r.pdf)).digest("hex");
@@ -1667,7 +1711,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const lib = (await api("GET", "/api/library")).data.docs || [];
       let meta = zustand.doc && lib.find((d) => d.id === zustand.doc);
       if (meta && meta.deleted) meta = null; // in der App gelöscht: neu anlegen
-      const title = file.replace(/\.tex$/, "");
+      // Titel: der Dateiname ohne .tex, eine .py mit Endung (so sieht man, dass es Code ist)
+      const title = isPy(file) ? file : file.replace(/\.tex$/, "");
       const nowS = now() / 1000;
       const version = Math.max(now(), (meta?.pagesVersion || 0) + 1, (meta?.pdfVersion || 0) + 1);
       let moved = 0, changed = 0, erased = 0, asksMoved = 0;
@@ -1779,6 +1824,12 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         const to = path.join(stand + ".neu", "quellen", rel);
         fs.mkdirSync(path.dirname(to), { recursive: true });
         try { fs.copyFileSync(path.join(project.dir, rel), to); } catch {}
+      }
+      // Eine .py genau so, wie sie gesetzt wurde (sie kann sich seither geändert haben; dann rückt der nächste Lauf nach)
+      for (const [rel, text] of Object.entries(r.quellen || {})) {
+        const to = path.join(stand + ".neu", "quellen", rel);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.writeFileSync(to, text);
       }
       if (r.sync) fs.writeFileSync(path.join(stand + ".neu", "sync.json"), Stapel.syncToJSON(sync));
       else fs.copyFileSync(r.synctex, path.join(stand + ".neu", "synctex.gz"));
@@ -1900,6 +1951,14 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     }
     const rows = sync.rows.filter((r) => r.page === anchor.page + 1 && files.has(r.tag) && r.n > 0);
     let hit = rows.filter((r) => r.bottom >= y0 - 4 && r.top <= y1 + 4);
+    // Code (eine .py): genau die Zeilen, deren Mitte in der Stelle liegt (die Zeilen liegen dicht, 4 pt Spielraum nähmen
+    // die Nachbarzeile mit); liegt keine Mitte darin, die Zeile, die die Stelle am meisten überdeckt
+    if (isPy(file) && hit.length > 1) {
+      const centered = hit.filter((r) => (r.top + r.bottom) / 2 >= y0 - 1 && (r.top + r.bottom) / 2 <= y1 + 1);
+      const cover = (r) => Math.min(r.bottom, y1) - Math.max(r.top, y0);
+      const best = hit.reduce((a, b) => (cover(b) > cover(a) ? b : a));
+      hit = centered.length ? centered : [best];
+    }
     if (!hit.length) {
       // Daneben geschrieben (am Rand, zwischen Absätzen): die nächste Zeile darüber, sonst darunter
       const above = rows.filter((r) => r.top <= y0).pop();
@@ -1921,7 +1980,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         if (e.name.startsWith(".")) continue;
         const p = path.join(d, e.name);
         if (e.isDirectory() && depth < 4) walk(p, depth + 1);
-        else if (e.isFile() && [".tex", ".bib", ".sty", ".cls", ".md"].includes(path.extname(e.name).toLowerCase())) {
+        else if (e.isFile() && [".tex", ".bib", ".sty", ".cls", ".md", ".py"].includes(path.extname(e.name).toLowerCase())) {
           try { const st = fs.statSync(p); out.push(`${path.relative(project.dir, p)}:${st.size}:${st.mtimeMs}`); } catch {}
         }
       }
@@ -1951,7 +2010,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const ignore = path.join(project.dir, ".gitignore");
       if (!fs.existsSync(ignore)) {
         fs.writeFileSync(ignore, ".notizbuch/\n*.aux\n*.log\n*.synctex.gz\n*.fls\n*.fdb_latexmk\n" +
-          mainFiles(project).map((f) => "/" + f.replace(/\.tex$/, ".pdf")).join("\n") + "\n");
+          mainFiles(project).filter((f) => f.endsWith(".tex")).map((f) => "/" + f.replace(/\.tex$/, ".pdf")).join("\n") +
+          "\n__pycache__/\n");
       }
     }
     await git(["add", "-A", "."]);
@@ -1982,7 +2042,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       if (!rel.startsWith("..") && !path.isAbsolute(rel) && !rel.startsWith(".notizbuch")) files.set(tag, rel);
     }
     let a4rows = null;
-    if (!sync.rows.some((r) => Number.isFinite(r.x) && Number.isFinite(r.w))) {
+    if (!isPy(file) && !sync.rows.some((r) => Number.isFinite(r.x) && Number.isFinite(r.w))) {
       try { a4rows = readSynctex(path.join(dir, "a4", file.replace(/\.tex$/, "") + ".synctex.gz")).rows; } catch {}
     }
     // Die Quellen dieses Stands (stand/quellen/): Formeln stehen in SyncTeX bei der Zeile ihres Endes (annotate.mjs

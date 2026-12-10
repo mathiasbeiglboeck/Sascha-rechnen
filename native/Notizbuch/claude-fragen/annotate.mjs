@@ -389,7 +389,8 @@ export function latexNotes(items, { info, file = null, anchor = null, spot = nul
   const rowsFor = (f, from, to) => {
     const list = byFile.get(f) || [];
     const src = sourceLines(f);
-    if (src) [from, to] = mathSpan(src, from, to);
+    // Formeln gibt es nur in LaTeX (eine .py als Dokument, Wunsch 10.12.: jede Zeile steht für sich)
+    if (src && !/\.py$/i.test(f)) [from, to] = mathSpan(src, from, to);
     let hit = list.filter((r) => r.line >= from && r.line <= to), near = 0;
     if (!hit.length) {
       // Die nächste gesetzte Zeile; gleich weit: davor, außer die genannte Zeile beginnt eine Umgebung (\begin{lemma})

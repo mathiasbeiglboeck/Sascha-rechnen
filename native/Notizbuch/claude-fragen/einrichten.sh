@@ -42,6 +42,8 @@ chmod 700 "$DEST"
 cp "$HERE/weitere-seiten.mjs" "$DEST/weitere-seiten.mjs"
 # LaTeX-Modus (latex.mjs): ebenso ein eigener Teil, mit stapel.mjs (A4-Seiten ohne Ränder gestapelt, iCloud-Projekte)
 cp "$HERE/stapel.mjs" "$DEST/stapel.mjs"
+# Python-Dateien in LaTeX-Ordnern als eigene Dokumente (python.mjs setzt sie als Code); fehlt es, bleiben .py außen vor
+cp "$HERE/python.mjs" "$DEST/python.mjs"
 cp "$HERE/latex.mjs" "$DEST/latex.mjs"
 # Listen (Todo, Einkauf) mit der Schreibschrift: ebenso eigene Teile
 cp "$HERE/listen.mjs" "$DEST/listen.mjs"

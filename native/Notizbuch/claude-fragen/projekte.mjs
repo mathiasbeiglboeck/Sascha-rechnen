@@ -14,12 +14,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
-// Wie WRITE_EXT im Server: Diese Endungen werden gespiegelt und dürfen geschrieben werden
-export const TEXT_EXT = [".tex", ".bib", ".md", ".txt", ".sty", ".cls", ".bst", ".csv"];
+// Wie WRITE_EXT im Server: Diese Endungen werden gespiegelt und dürfen geschrieben werden (.py seit 10.12.: Python-Dateien
+// in LaTeX-Ordnern sind Dokumente; ein Server ohne .py in WRITE_EXT nimmt nur keine Lieferungen davon an)
+export const TEXT_EXT = [".tex", ".bib", ".md", ".txt", ".sty", ".cls", ".bst", ".csv", ".py"];
 const MAX_FILE_BYTES = 400000;
 const MAX_MIRROR_BYTES = 2500000;
 const MAX_FILES = 400;
-const SKIP_DIRS = new Set(["node_modules", "__pycache__"]);
+// Nicht spiegeln: Pakete und virtuelle Python-Umgebungen (venv: tausende .py, die niemand liest)
+const SKIP_DIRS = new Set(["node_modules", "__pycache__", "venv", "env", "site-packages", "dist-packages"]);
 
 /// Wie safePath im Server: relativ, ohne .., nichts Verstecktes, nicht notizbuch.json, nur Textendungen
 export function safePath(p) {
@@ -34,7 +36,8 @@ export function safePath(p) {
   return clean;
 }
 
-/// Die Textdateien eines Projekts: [{pfad, size, modified}] (Tiefe bis 4, ohne Verstecktes, höchstens MAX_FILES)
+/// Die Textdateien eines Projekts: [{pfad, size, modified}] (Tiefe bis 4, ohne Verstecktes, höchstens MAX_FILES). Gibt es
+/// mehr, fallen zuerst .py in Unterordnern weg (ein Ordner voller Skripte soll keine .tex verdrängen)
 export function textFiles(dir) {
   const out = [];
   const walk = (sub, depth) => {
@@ -42,7 +45,7 @@ export function textFiles(dir) {
     try { entries = fs.readdirSync(path.join(dir, sub), { withFileTypes: true }); } catch { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const e of entries) {
-      if (out.length >= MAX_FILES) return;
+      if (out.length >= MAX_FILES * 5) return;
       if (e.name.startsWith(".") || SKIP_DIRS.has(e.name)) continue;
       const rel = sub ? `${sub}/${e.name}` : e.name;
       if (e.isDirectory()) {
@@ -57,7 +60,10 @@ export function textFiles(dir) {
     }
   };
   walk("", 0);
-  return out;
+  if (out.length <= MAX_FILES) return out;
+  const later = (f) => (/\.py$/i.test(f.pfad) && f.pfad.includes("/") ? 1 : 0);
+  const keep = new Set(out.slice().sort((a, b) => later(a) - later(b)).slice(0, MAX_FILES));
+  return out.filter((f) => keep.has(f));
 }
 
 export function create({ api, log, projects, latexDocs, latexSetzt = null, commit, createProject = null, newTex = null, now = Date.now }) {
