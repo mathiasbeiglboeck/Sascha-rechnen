@@ -1767,7 +1767,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const gaps = gapState && gapState.gaps.length ? gapsRemapped(project, dir, gapState.gaps) : [];
       const r = a4mode ? await compileA4(project, file, fs.readFileSync(standFile, "utf8").trim(), gaps) : await compile(project, file);
       const inputs = r.inputs || (r.fls ? projectInputs(r.fls, project.dir) : [file]);
-      watched.set(key, { stamp: stamp(project.dir, inputs), inputs });
+      // failed: Code, der sich nicht setzen ließ (zu groß, keiner da): erst nach einer Änderung wieder versuchen
+      watched.set(key, { stamp: stamp(project.dir, inputs), inputs, failed: !r.ok && isCode(file) });
       if (!r.ok) {
         fs.writeFileSync(path.join(dir, "fehler.txt"), r.error || "Setzen fehlgeschlagen");
         log(`LaTeX: ${project.name}/${file} lässt sich nicht setzen (${why})`);
@@ -1979,7 +1980,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         // Ein Code-Ordner: welche .py er gerade hat (eine neue darin setzt ihn neu)
         const inputs = isPyDir(file) ? codeFiles(project, file) : w ? w.inputs : [file];
         const s = stamp(project.dir, inputs);
-        if (w && w.stamp === s && zustand) continue;
+        if (w && w.stamp === s && (zustand || w.failed)) continue;
         // Erst wenn sich eine Weile nichts mehr ändert (Claude schreibt oft mehrere Dateien nacheinander)
         const pending = w && w.pending;
         if (!pending || pending.stamp !== s) {

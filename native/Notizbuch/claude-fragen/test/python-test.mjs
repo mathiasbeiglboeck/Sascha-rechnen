@@ -663,6 +663,14 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
       const rbig = await H.build(ap, "code/big/", "Test");
       ok(!rbig.ok && /too large/.test(fs.readFileSync(path.join(an, ".notizbuch", "code--big.py-ordner", "fehler.txt"), "utf8")) &&
         ![...lib.values()].some((d) => d.title === "code › big (Python)"), "zu viel Code: Fehler, kein Dokument", rbig);
+      const fails = () => logs.filter((l) => l.includes("Analyse/code/big/ lässt sich nicht setzen")).length;
+      const f0 = fails();
+      for (let i = 0; i < 3; i++) { clock += 61000; await H.tick(); }
+      ok(f0 === 1 && fails() === 1, "nicht immer wieder versucht, solange sich nichts ändert", { f0, now: fails() });
+      fs.writeFileSync(path.join(big, "p2.py"), "x = 1\n".repeat(100));
+      for (let i = 0; i < 3; i++) { clock += 61000; await H.tick(); }
+      ok(fails() === 1 && [...lib.values()].some((d) => d.title === "code › big (Python)"), "nach einer Änderung wieder: jetzt klein genug",
+        logs.slice(-4).join("\n"));
       fs.rmSync(big, { recursive: true });
       L.forgetScans();
 
