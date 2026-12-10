@@ -9,8 +9,9 @@ Ist in claude.ai der Connector „Notizbuch“ eingetragen, hat jeder Claude (Ch
 | Werkzeug | wofür |
 |---|---|
 | `notizbuch_markdown_senden` | Markdown in den Eingang (der Normalfall für Notizen und Antworten mit Formeln) |
-| `notizbuch_pdf_senden` | PDF in den Eingang, über `pdf_url` (öffentlich) oder `pdf_base64` (nur kleine Dateien) |
-| `notizbuch_hochlade_link` | Adresse (1 Stunde gültig) samt curl-Befehl, um eine größere Datei aus der Shell hochzuladen |
+| `notizbuch_pdf_senden` | PDF in den Eingang, über `pdf_url` (öffentlich) oder `pdf_base64` (nur bis etwa 30 KB: Claude schreibt jedes Zeichen selbst) |
+| `notizbuch_hochlade_link` | für eine größere Datei bei Claude: Adresse (1 Stunde gültig) samt curl-Befehl, und ein Ticket mit git-Befehl für Sandboxen, die nur GitHub erreichen (claude.ai-Chats) |
+| `notizbuch_github_abholen` | holt, was ein Chat mit dem git-Befehl hochgeladen hat, ins Notizbuch (temp oder ein Projekt-Ordner) und löscht es auf GitHub |
 | `notizbuch_ausgang_liste` / `_holen` / `_loeschen` | Ausgang `claude`: Liste, Datei holen (PNG kommt als Bild), aufräumen |
 | `notizbuch_lernwoerter_ablegen` / `notizbuch_lernstand` | Lernwörter für Sascha (Regeln wie unten) |
 | `notizbuch_projekte` | die Projekt-Ordner: Dokumente (aus welcher .tex, wann gesetzt), LaTeX-Fehler, welche .tex der Ordner setzt, Textdateien am Mac, Lieferungen |
@@ -25,6 +26,17 @@ Mathias' Notizen wandern über SyncTeX mit. Jede .tex mit `\documentclass` direk
 (Titel = Dateiname), das Layout bestimmt die .tex selbst; eine reine Layout-Variante (etwa breiter Rand rechts für Notizen)
 liest den Text der Hauptdatei mit `\input`. Abgelegte PDFs und Markdown sind feste Abzüge. Das Wichtigste dazu steht in
 den Anweisungen des Connectors (mcp.js, INSTRUCTIONS), damit jeder Claude es ohne Nachfragen weiß.
+
+**Große Dateien aus claude.ai-Chats (seit 10.12., GitHub-Weg):** Ein Chat kann dem Connector keine Datei übergeben
+(`pdf_base64` müsste Claude Zeichen für Zeichen schreiben, 684 KB wären rund 900.000 Zeichen), und seine Sandbox erreicht
+nur GitHub, PyPI, npm und ein paar andere Adressen, diesen Server nicht; eigene Adressen lassen sich bei Pro/Max nicht
+freigeben. Darum gibt `notizbuch_hochlade_link` zusätzlich ein Ticket und einen GitHub-Schlüssel (eine Stunde gültig, nur
+für das private Repo `mathiasbeiglboeck/notizbuch-eingang`): Der Chat lädt mit `git push` als Zweig `eingang-<Ticket>`
+hoch, dann holt `notizbuch_github_abholen` es ins Notizbuch und löscht den Zweig (nie abgeholte nach einem Tag). Den
+Schlüssel gibt eine GitHub-App, deren privater Schlüssel nur im Server liegt (`server/src/github.js`). Einrichten (einmal,
+nach dem Server-Update): `GET /api/github/link?owner=mathiasbeiglboeck` mit dem Hauptschlüssel gibt einen Link (24 h); die
+Seite dahinter führt durch Repo anlegen, App anlegen und installieren („Only select repositories“ → `notizbuch-eingang`)
+und zeigt am Ende, ob alles passt. Stand: `GET /api/github`.
 
 Gibt es den Connector, nimm ihn. Die curl-Aufrufe unten bleiben für Agenten ohne Connector (etwa Codex).
 

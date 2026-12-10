@@ -32,9 +32,14 @@ Adresse und Schlüssel trägst du dann in der App ein (Zahnrad in der Übersicht
 | GET (WebSocket) | `/api/doc/:id/ws` | Live-Verbindung der App (Änderungen, Gäste, Ansicht) |
 | POST | `/mcp/:schlüssel` | Connector für Claude (MCP, Streamable HTTP ohne Sitzungen, nur JSON-Antworten), ohne Header: Schlüssel = HMAC(SECRET, `mcp-connector[:MCP_VERSION]`), siehe `src/mcp.js` und `../claude-fragen/connector-link.sh` |
 | POST | `/up/:ablauf/:signatur` | Hochlade-Adresse aus dem Connector-Werkzeug `notizbuch_hochlade_link` (1 Stunde gültig), Parameter wie `/api/inbox` |
+| GET | `/api/github` | GitHub-Weg für große Dateien aus claude.ai-Chats (`src/github.js`): Stand `{eingerichtet, bereit, repo, problem}` |
+| GET | `/api/github/link?owner=` | Einrichtungs-Link (24 h, nur für eine App dieses GitHub-Kontos) |
+| POST | `/api/github/schluessel` | GitHub-Schlüssel für das Übergabe-Repo (1 h, nur contents); nutzt der Connector |
+| GET | `/gh/einrichten/:ablauf/:konto/:signatur`, `/gh/fertig`, `/gh/installiert/:konto/:signatur` | Seiten zum Einrichten (GitHub-App-Manifest), ohne Schlüssel, signiert |
 | GET | `/s/:token` | Web-Ansicht für Gäste (ohne Schlüssel; dazu `/s/:token/data`, `/pdf`, `/ws`) |
 
-Lokal testen: `echo SECRET=test > .dev.vars && npx wrangler dev`. Connector: `test/mcp.mjs` (Aufruf im Kopf der Datei).
+Lokal testen: `echo SECRET=test > .dev.vars && npx wrangler dev`. Connector: `test/mcp.mjs`, GitHub-Weg mit nachgebautem
+GitHub: `test/github.mjs` (Aufruf jeweils im Kopf der Datei).
 
 Sprache: Web-Ansicht (`src/viewer.html`) und Listen-Seite (`src/liste.html`) sind wie die App auf Englisch (Wunsch 5.12.). Die Meldungen der API bleiben deutsch (Helfer, Connector); die Listen-Seite übersetzt die, die sie zeigen kann, nach `code`. Namen der Listen (Todo, Einkauf) sind seine Namen und bleiben.
 

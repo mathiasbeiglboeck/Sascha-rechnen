@@ -28,6 +28,7 @@ import { listenMethods, setupListen } from "./listen.js";
 import { projekteMethods, setupProjekte } from "./projekte.js";
 import { HAUPT, kontenMethods, setupKonten, isKontoToken } from "./konten.js";
 import { lueckenMethods, setupLuecken } from "./luecken.js";
+import { githubMethods, handleGitHubPage } from "./github.js";
 
 const CHUNK = 1024 * 1024;
 const RECIPIENTS = ["claude", "chatgpt"];
@@ -121,6 +122,8 @@ export default {
     if (m) return handleMCP(request, env, store, m[1], url.origin);
     m = url.pathname.match(/^\/up\/(\d{1,12})\/([A-Za-z0-9_-]{16,64})\/?$/);
     if (m) return handleUpload(request, env, store, m[1], m[2]);
+    // GitHub-Weg für große Dateien aus claude.ai-Chats einrichten (signierte Links, siehe github.js)
+    if (url.pathname.startsWith("/gh/")) return handleGitHubPage(request, env, store, url);
     // Listen-Seite fürs iPhone: /l/<Listen-Schlüssel>/ (die Seite), …/api (Listen lesen, Aufträge), …/ws (Neuigkeiten)
     m = url.pathname.match(/^\/l\/([A-Za-z0-9_-]{16,64})(\/.*)?$/);
     if (m) {
@@ -305,6 +308,8 @@ export class Store extends DurableObject {
       // Projekt-Ordner: Stand vom Helfer, Lieferungen vom Connector (siehe projekte.js)
       if (area === "projekte" && !who.admin) return await this.projekteAs(who, request, url, id, sub);
       if (area === "projekte") return await this.projekteRoute(request, url, id, sub, extra, who);
+      // GitHub-Weg für große Dateien (github.js): Schlüssel holen, einrichten, Stand (Konten nie, siehe kontoDenied)
+      if (area === "github" && who.admin) return await this.githubRoute(request, url, id);
       // Eine neue Fassung eines Dokuments (projekte.js): die App holt sie und legt das übernommene PDF ab
       if (area === "neu" && id && !sub && method === "GET") return this.blobResponse(`neu/${id}`);
       if (area === "neu" && id && !sub && method === "PUT") {
@@ -1684,3 +1689,4 @@ Object.assign(Store.prototype, listenMethods);
 Object.assign(Store.prototype, projekteMethods);
 Object.assign(Store.prototype, kontenMethods);
 Object.assign(Store.prototype, lueckenMethods);
+Object.assign(Store.prototype, githubMethods);
