@@ -1263,11 +1263,20 @@ function prompt(job, files, fresh) {
 
 /// Wie die Dokumente des Projekts im Notizbuch aussehen (wie viewOf in latex.mjs: A4 ist seit 6.12. Standard, die lange
 /// Seite nur mit notizbuch.json "ansicht": "lang"); iCloud-Projekte sagen dazu, dass Koautoren in iCloud mitarbeiten
-const LATEX_VIEW = (project) => (/^(lang|long)$/i.test(String(project.cfg?.ansicht ?? "").trim())
-  ? "eine lange Seite je Dokument; gestrichelte Linien mit „p. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt"
-  : "das A4-PDF, dessen Seiten ohne oberen und unteren Rand nahtlos untereinander liegen; gestrichelte Linien mit „p. n“ am \
-Rand zeigen, wo A4-Seite n beginnt" + (project.cfg?.icloudOrdner ? ". Die Dateien liegen auch in iCloud Drive und werden \
-abgeglichen, Koautoren und Claude-Threads am Laptop arbeiten dort mit" : ""));
+const LATEX_VIEW = (project) => {
+  const ansicht = String(project.cfg?.ansicht ?? "").trim();
+  if (/^(lang|long)$/i.test(ansicht)) {
+    return "eine lange Seite je Dokument; gestrichelte Linien mit „p. n“ am Rand zeigen, wo im A4-PDF eine Seite beginnt";
+  }
+  // Seit 10.12. jede A4-Seite eine eigene Seite (Mathias: „ganz normale Länge“); "ansicht": "a4-hoch" wie 6.–10.12.
+  const a4 = /^a4[-_ ]?(hoch|tall)$/i.test(ansicht)
+    ? "das A4-PDF, dessen Seiten ohne oberen und unteren Rand nahtlos untereinander auf hohen Seiten liegen; gestrichelte \
+Linien mit „p. n“ am Rand zeigen, wo A4-Seite n beginnt"
+    : "das A4-PDF, jede A4-Seite ohne oberen und unteren Rand (Kopf- und Fußzeile) als eigene Seite; „p. n“ oben am Rand \
+nennt die A4-Seite";
+  return a4 + (project.cfg?.icloudOrdner ? ". Die Dateien liegen auch in iCloud Drive und werden abgeglichen, Koautoren \
+und Claude-Threads am Laptop arbeiten dort mit" : "");
+};
 
 /// Welche .tex zu eigenen Dokumenten werden und was ein neues Dokument ist (Mathias' Wunsch 7.12.: „sollten das nicht
 /// alle selber wissen?“, nachdem ein Projekt erst klären wollte, wie der Mac LaTeX setzt). Wie mainFiles in latex.mjs

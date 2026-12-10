@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { strokeID } from "../latex.mjs";
+import { pageFrames, strokeID } from "../latex.mjs";
 
 const S = path.dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.BASE || "http://127.0.0.1:8791";
@@ -203,7 +203,10 @@ async function main() {
   const sync2 = JSON.parse(fs.readFileSync(path.join(PROJ, ".notizbuch", "main", "stand", "sync.json"), "utf8"));
   const tag2 = sync2.inputs.find(([, p]) => p.endsWith("main.tex"))?.[0];
   const row20b = sync2.rows.find((r) => r.tag === tag2 && r.line === lineOf(src2, 20) && r.n > 0);
-  const dy = (row20b.v - row20.v) * sc;
+  // Höhen im ganzen Dokument (Koordinaten der App): Seit 10.12. ist jede A4-Seite eine eigene Seite, Satz 20 kann dabei
+  // auf die nächste rücken
+  const yAll = (zz, r) => { const f = pageFrames(zz.pages)[r.page - 1]; return f.top + r.v * f.scale; };
+  const dy = yAll(z2, row20b) - yAll(z, row20);
   // Jeder Strich der Anmerkung zu Satz 20 liegt danach genau um dy tiefer (gleiche Form, gleiches x)
   const movedAll = (s) => near20.every((w) => [...s.values()].some((w2) => w2.p.length === w.p.length &&
     Math.abs(w2.p[0][0] - w.p[0][0]) < 0.01 && Math.abs(w2.p[0][1] - w.p[0][1] - dy) < 1.5));

@@ -650,9 +650,9 @@ export function newestSource(dir, files) {
 // Ein iCloud-Projekt hat seine Dateien in iCloud Drive unter „Claude icloud/Notizbuch/<Name>“ (am Air, von Koautoren
 // oder von Claude-Threads bearbeitet) und eine Kopie am Mac mit dem Helfer unter ~/Documents/ClaudeCode/Notizbuch/<Name>,
 // wo git, .notizbuch und der Claude des Ordners arbeiten. Beide Seiten werden ganz abgeglichen (folderSync). Jede .tex
-// mit \documentclass erscheint im Notizbuch, gesetzt als das normale A4-PDF und dort ohne obere und untere Ränder
-// gestapelt (stapel.mjs; seit 6.12. die Ansicht aller Projekte). Anlegen: aus der App (Auftrag über den Server) oder einfach
-// einen Ordner in „Claude icloud/Notizbuch“ anlegen.
+// mit \documentclass erscheint im Notizbuch, gesetzt als das normale A4-PDF und dort ohne obere und untere Ränder, jede
+// A4-Seite eine eigene Seite (stapel.mjs; seit 6.12. die Ansicht aller Projekte, je Seite eine seit 10.12.). Anlegen: aus
+// der App (Auftrag über den Server) oder einfach einen Ordner in „Claude icloud/Notizbuch“ anlegen.
 
 export const ICLOUD_BASE = "Claude icloud/Notizbuch";
 
@@ -660,6 +660,13 @@ export const ICLOUD_BASE = "Claude icloud/Notizbuch";
 /// Ränder gestapelt, stapel.mjs) oder „lang“ (eine lange Seite je Dokument, nur noch mit notizbuch.json "ansicht": "lang")
 export function viewOf(cfg) {
   return /^(lang|long)$/i.test(String(cfg?.ansicht ?? "").trim()) ? "lang" : "a4";
+}
+
+/// Wie die A4-Seiten in der Ansicht „a4“ liegen: „seiten“ (seit 10.12., Mathias' Wunsch „alle LaTeX-Dokumente sollen ganz
+/// normale Länge haben“: jede A4-Seite ohne oberen und unteren Rand eine eigene Seite im Notizbuch) oder „hoch“ (wie
+/// 6.–10.12.: die Streifen nahtlos auf hohen Seiten bis 14 400 pt, nur noch mit notizbuch.json "ansicht": "a4-hoch")
+export function stackOf(cfg) {
+  return /^a4[-_ ]?(hoch|tall)$/i.test(String(cfg?.ansicht ?? "").trim()) ? "hoch" : "seiten";
 }
 
 /// Ordnername am Mac aus dem Namen im Notizbuch: ohne / \ : und führende Punkte, höchstens 80 Zeichen
@@ -723,8 +730,8 @@ export function claudeTemplate(folder, icloudRel, owner = null) {
 This folder belongs to the notebook folder "${folder}" in ${who}'s notebook app (BetterNotes, iPad and iPhone).
 
 - Every .tex file directly in this folder that has a \\documentclass is typeset on the MacBook Pro and shown in the
-  notebook: the normal A4 PDF, with the top and bottom margins (header, footer) cut away and the pages stacked
-  seamlessly; dashed lines marked "p. n" show where A4 page n begins. The A4 PDF itself lies next to the .tex.
+  notebook: the normal A4 PDF, every A4 page as a page of its own with the top and bottom margins (header, footer) cut
+  away; a small "p. n" at the top of each page gives its A4 page number. The A4 PDF itself lies next to the .tex.
 - ${who} writes notes in the side margins; they stay attached to their lines when the document is typeset again. New
   text can be handwritten into a space opened between two lines (or at the end) and typeset into the source ("Typeset").
 - The files live in iCloud Drive ("${icloudRel}") and are mirrored to a copy on the MacBook Pro
@@ -1450,7 +1457,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     try {
       const geo = Stapel.parseGeo(read(".nbgeo"));
       const st = Stapel.stack(bytes, { stand, crops: (heights) => Stapel.cropsFrom(geo, sync.rows, heights),
-        gaps: gapCuts(project, sync, gaps), endSpace: END_SPACE });
+        gaps: gapCuts(project, sync, gaps), endSpace: END_SPACE, perPage: stackOf(project.cfg) === "seiten" });
       fs.writeFileSync(out + ".tmp", st.pdf);
       fs.renameSync(out + ".tmp", out);
       return { ok: true, pdf: out, sync: Stapel.stackRows(sync, st.place, st.segments), pages: st.pages, fls: read(".fls"),
@@ -1607,6 +1614,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       // Ansicht, in der das Dokument gerade im Notizbuch liegt (ältere zustand.json kennen sie nicht: am Stand ablesen)
       const prevView = zustand.ansicht || (fs.existsSync(path.join(dir, "stand", "sync.json")) ? "a4"
         : fs.existsSync(path.join(dir, "stand", "synctex.gz")) ? "lang" : null);
+      // Wie die A4-Seiten bisher lagen (zustand.stapel seit 10.12.; ein älterer A4-Stand: nahtlos auf hohen Seiten)
+      const prevStack = prevView === "a4" ? (zustand.stapel || "hoch") : null;
       const standFile = path.join(dir, a4mode ? "stand.txt" : "stand.tex");
       if (!fs.existsSync(standFile) || String(zustand.hash || "").split(":")[0] !== hashFiles(project.dir, before)) {
         fs.writeFileSync(standFile, a4mode ? standText(t0, newestSource(project.dir, before), true)
@@ -1624,6 +1633,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         return { ok: false, error: r.error };
       }
       try { fs.rmSync(path.join(dir, "fehler.txt")); } catch {}
+      // Wie die A4-Seiten jetzt liegen (nur Ansicht „a4“): „seiten“, „hoch“, oder „ohne“, wenn das Stapeln nicht ging
+      const stackNow = a4mode ? (r.stacked ? stackOf(project.cfg) : "ohne") : null;
       // Das A4-PDF zum Einreichen neben die .tex (gleicher Name)
       if (r.a4pdf) {
         try { fs.copyFileSync(r.a4pdf, path.join(project.dir, file.replace(/\.tex$/, ".pdf"))); } catch {}
@@ -1674,14 +1685,18 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         let all = null;
         // Andere Ansicht als bisher (etwa lange Seite → A4, seit 6.12. Standard): Alles rückt weit, darum vorher jeden
         // Strich mit seinen Daten sichern (.notizbuch/<Name>/vor-ansicht/<Zeit>-<alte Ansicht>.json, Format wie geloescht/)
-        if (prevView && prevView !== view) {
+        // Ebenso, wenn die A4-Seiten anders liegen als bisher (hohe Seiten → je A4-Seite eine, seit 10.12.)
+        if (prevView && (prevView !== view || prevStack !== stackNow)) {
           all = await strokes(meta.id);
           const backup = path.join(dir, "vor-ansicht");
           fs.mkdirSync(backup, { recursive: true });
-          fs.writeFileSync(path.join(backup, `${new Date(now()).toISOString().replace(/[:.]/g, "-")}-${prevView}.json`),
+          const was = prevView === "a4" && prevStack !== "seiten" ? `a4-${prevStack}` : prevView;
+          fs.writeFileSync(path.join(backup, `${new Date(now()).toISOString().replace(/[:.]/g, "-")}-${was}.json`),
             JSON.stringify([...all.strokes].map(([id, data]) => ({ id, data }))));
-          log(`LaTeX: ${project.name}/${file}: Ansicht ${prevView === "a4" ? "A4" : "lange Seite"} → ` +
-            `${view === "a4" ? "A4" : "lange Seite"}, ${all.strokes.size} Striche vorher gesichert`);
+          const name = (v, s) => (v !== "a4" ? "lange Seite" : s === "seiten" ? "A4, je Seite eine"
+            : s === "hoch" ? "A4 auf hohen Seiten" : "A4-PDF ungestapelt");
+          log(`LaTeX: ${project.name}/${file}: Ansicht ${name(prevView, prevStack)} → ${name(view, stackNow)}, ` +
+            `${all.strokes.size} Striche vorher gesichert`);
         }
         const gone = []; // Striche, die nach einem Auftrag wegkommen
         let askMoves = {}; // neue Stellen der Fragen (askAnchorMoves)
@@ -1770,8 +1785,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       fs.rmSync(stand, { recursive: true, force: true });
       fs.renameSync(stand + ".neu", stand);
       const lage = r.stacked ? gapsForApp(r.gapsOut, pages) : [];
-      writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, ansicht: view, gesetzt: new Date(now()).toISOString(),
-        ...(lage.length ? { luecken: lage } : {}) });
+      writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, ansicht: view, ...(stackNow ? { stapel: stackNow } : {}),
+        gesetzt: new Date(now()).toISOString(), ...(lage.length ? { luecken: lage } : {}) });
       if (gapState && gaps.length) {
         // Nachgeführte Zeilen speichern; was inzwischen dazukam oder wegfiel (Auftrag, Typeset), bleibt so
         const cur = lueckenLaden(dir), byId = new Map(gaps.map((g) => [g.id, g]));

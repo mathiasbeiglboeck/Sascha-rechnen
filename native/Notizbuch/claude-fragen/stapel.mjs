@@ -1,14 +1,17 @@
 // BetterNotes – A4-Seiten ohne Rand untereinander (LaTeX-Ansicht „a4“, geladen von latex.mjs).
 //
 // Mathias' Wunsch (5.12.): Statt das Dokument eigens auf eine lange Seite zu setzen, wird das ganz normale A4-PDF
-// gesetzt. Von jeder Seite bleibt nur der Satzspiegel (oberer und unterer Rand samt Kopf- und Fußzeile fallen weg), und
-// diese Streifen liegen nahtlos untereinander auf hohen Seiten (höchstens 14 400 pt, die Grenze von PDF). So sieht man
-// genau das PDF, das die Koautoren sehen, nur fortlaufend; links und rechts bleibt der Rand für Notizen.
+// gesetzt. Von jeder Seite bleibt nur der Satzspiegel (oberer und unterer Rand samt Kopf- und Fußzeile fallen weg). So
+// sieht man genau das PDF, das die Koautoren sehen; links und rechts bleibt der Rand für Notizen.
+// Bis 10.12. lagen diese Streifen nahtlos untereinander auf hohen Seiten (höchstens 14 400 pt, die Grenze von PDF): Ein
+// Antrag mit 24 A4-Seiten waren im Notizbuch 2 Seiten von je bis zu 5 m. Mathias' Wunsch 10.12.: „alle LaTeX-Dokumente
+// sollen ganz normale Länge haben“. Seitdem ist jeder Streifen eine eigene Seite (perPage); die hohen Seiten gibt es nur
+// noch mit perPage: false (notizbuch.json "ansicht": "a4-hoch").
 //
 // Dieses Modul liest das A4-PDF (pdfTeX, XeTeX, LuaTeX: auch mit Objekt- und Querverweis-Strömen), macht aus jeder
 // Seite ein Formular-XObject, das auf den Streifen beschnitten ist, und schreibt ein neues PDF. Links (\ref, \cite,
-// URLs) wandern mit, ebenso die benannten Sprungziele. Dazu kommen die Linien „p. n“ an jeder Naht, die Sprungmarken
-// nbS<n> (Seitenübersicht der App) und nbTeX (Lasso-Menü Edit …), und oben rechts die graue Zeile „Built …“.
+// URLs) wandern mit, ebenso die benannten Sprungziele. Dazu kommen die Linien „p. n“ am Anfang jeder A4-Seite, die
+// Sprungmarken nbS<n> (Seitenübersicht der App) und nbTeX (Lasso-Menü Edit …), und oben rechts die graue Zeile „Built …“.
 // Keine Abhängigkeiten außer Node.
 
 import zlib from "node:zlib";
@@ -540,6 +543,8 @@ const num = (v, fallback = 0) => (typeof v === "number" && Number.isFinite(v) ? 
 ///   crops: je A4-Seite {top, bottom} in bp ab der Oberkante der Seite (fehlt: ganze Seite), oder eine Funktion, die
 ///          sie aus den Höhen der Seiten (bp) berechnet
 ///   stand: Text der grauen Zeile oben rechts (oder null), maxHeight (14 400), marks (Linien „p. n“, an)
+///   perPage: jede A4-Seite (ihr Streifen samt seinen Lücken) auf eine eigene Seite, statt so viele Streifen wie
+///          passen nahtlos auf eine hohe Seite (seit 10.12. im Notizbuch)
 ///   gaps: Lücken (Mathias' Wunsch 6.12.): [{id, a4 (Index der A4-Seite), at (bp ab Oberkante der A4-Seite), h (bp)}]. Der
 ///          Streifen der Seite wird bei `at` geteilt und dort h leerer Raum eingefügt (gedrehte Seiten: am Ende der Seite)
 ///   endSpace: leerer Raum (bp) nach dem letzten Streifen, zum Weiterschreiben am Ende des Dokuments
@@ -552,7 +557,10 @@ export function stack(a4bytes, opts = {}) {
   const pages = r.pages();
   if (!pages.length) throw new Error("PDF ohne Seiten");
   const maxHeight = opts.maxHeight || 14400;
-  const topFirst = opts.topFirst ?? 24, topNext = opts.topNext ?? 16, bottomBand = opts.bottomBand ?? 12;
+  const perPage = !!opts.perPage;
+  // Oben auf der ersten Seite Platz für die graue Zeile, auf jeder weiteren für „p. n“; unten etwas Luft (je Seite eine
+  // A4-Seite: weniger, die App setzt ohnehin 6 Punkte Abstand zwischen die Seiten)
+  const topFirst = opts.topFirst ?? 24, topNext = opts.topNext ?? 16, bottomBand = opts.bottomBand ?? (perPage ? 8 : 12);
   const w = new Writer(r);
 
   // Maße je A4-Seite
@@ -603,7 +611,7 @@ export function stack(a4bytes, opts = {}) {
     if (seg.bottom - seg.top > 0.01 || seg.lead || !segs.some((x) => x.i === i)) segs.push(seg);
   });
 
-  // Verteilen auf hohe Seiten
+  // Verteilen auf die Seiten: je A4-Seite eine (perPage), sonst so viele Streifen wie auf eine hohe Seite passen
   const talls = [];
   let cur = { items: [], y: topFirst };
   const place = [];
@@ -613,11 +621,16 @@ export function stack(a4bytes, opts = {}) {
     talls.push(cur);
     cur = { items: [], y: topNext };
   };
+  let prevA4 = -1;
   for (const s of segs) {
     const h = s.bottom - s.top;
     const lead = (s.lead || []).reduce((a, g) => a + g.h, 0);
     const after = s.gaps.reduce((a, g) => a + g.h, 0);
-    if (cur.items.length && cur.y + lead + h + after + bottomBand > maxHeight) newTall();
+    // Das erste Stück einer A4-Seite beginnt mit perPage eine neue Seite; die übrigen Stücke derselben A4-Seite (an Lücken
+    // geteilt) bleiben auf ihr, solange sie unter der Grenze von PDF bleibt
+    const freshA4 = perPage && s.i !== prevA4;
+    prevA4 = s.i;
+    if (cur.items.length && (freshA4 || cur.y + lead + h + after + bottomBand > maxHeight)) newTall();
     for (const g of s.lead || []) { gapsOut.push({ id: g.id, tall: talls.length + 1, y: cur.y, h: g.h }); cur.y += g.h; }
     s.tall = talls.length + 1;
     s.y = cur.y;

@@ -160,9 +160,13 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   const a4 = new S.PDFReader(fs.readFileSync(path.join(proj, "paper.pdf")));
   const a4n = a4.pages().length;
   ok(a4n >= 2, "A4-PDF mit mehreren Seiten neben der .tex", String(a4n));
-  ok(z.pages.length === 1 && z.pages[0].height < a4n * 841.89 - 150 && z.pages[0].height > a4n * 500, "eine hohe Seite, kürzer als alle A4-Seiten",
-    JSON.stringify(z.pages) + " " + a4n);
-  ok(lib.get(r.doc).folder === "Optimal Transport" && lib.get(r.doc).pageCount === 1 && lib.get(r.doc).title === "paper", "im Ordner",
+  // Seit 10.12. jede A4-Seite eine eigene Seite (Mathias: „ganz normale Länge“), ohne oberen und unteren Rand kürzer als
+  // A4; die letzte trägt dazu den Raum am Ende
+  ok(z.pages.length === a4n && z.stapel === "seiten" &&
+    z.pages.slice(0, -1).every((p) => p.height < 841.89 - 100 && p.height > 500) &&
+    z.pages[a4n - 1].height > L.END_SPACE && z.pages[a4n - 1].height < 841.89 - 100 + L.END_SPACE,
+    "je A4-Seite eine Seite, kürzer als A4", JSON.stringify(z.pages) + " " + a4n);
+  ok(lib.get(r.doc).folder === "Optimal Transport" && lib.get(r.doc).pageCount === a4n && lib.get(r.doc).title === "paper", "im Ordner",
     JSON.stringify(lib.get(r.doc)));
   ok(fs.existsSync(path.join(proj, ".notizbuch", "paper", "stand", "sync.json")), "Stand als sync.json");
   const out = new S.PDFReader(pdfs.get(`/api/pdf/${r.doc}`));
@@ -183,6 +187,13 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     const f = L.pageFrames(zz.pages)[row.page - 1];
     return { y: f.top + row.v * f.scale, a4: row.a4 };
   };
+  // Stelle der App (Seite ab 0, y auf ihr) zu einer Höhe im ganzen Dokument (Koordinaten wie die Striche)
+  const at = (yAll) => {
+    const frames = L.pageFrames(JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "zustand.json"), "utf8")).pages);
+    let page = 0;
+    frames.forEach((f, i) => { if (f.top <= yAll) page = i; });
+    return { page, y: yAll - frames[page].top };
+  };
   const before = rowY("ZIELZEILE");
   const wire = (x, y) => ({ ink: "pen", c: [0, 0, 0, 1], p: [[x, y, 0, 2, 2, 1, 1, 0, 0], [x + 20, y + 3, 0.1, 2, 2, 1, 1, 0, 0]], pk: "QQ==" });
   const put = (w) => { const id = L.strokeID(w); strokes.set(id, { doc: r.doc, data: JSON.stringify(w), seq: ++seq }); return id; };
@@ -199,14 +210,15 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   const ys = [...strokes.values()].map((v) => JSON.parse(v.data)).map((w) => w.p[0][1]);
   ok(ys.some((y) => Math.abs(y - (after.y - 3)) < 0.6), "Wort sitzt wieder neben der Zielzeile", `${JSON.stringify(before)} → ${JSON.stringify(after)}: ${ys}`);
   ok(after.a4 > before.a4, "auf einer späteren A4-Seite", `${before.a4} → ${after.a4}`);
-  const spot = H.sourceSpot(project, "paper.tex", { page: 0, x: 690, y: after.y - L.PAGE_GAP - 6, w: 40, h: 10 });
+  const spotAt = at(after.y - 6);
+  const spot = H.sourceSpot(project, "paper.tex", { page: spotAt.page, x: 690, y: spotAt.y, w: 40, h: 10 });
   const zline = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n").findIndex((l) => l.startsWith("ZIELZEILE")) + 1;
   ok(spot && spot.file === "paper.tex" && spot.from <= zline && spot.to >= zline, "Stelle → Quellzeile", JSON.stringify(spot) + " " + zline);
 
   // ---------- Lücken (6.12.) ----------
   {
     const zf = () => JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "zustand.json"), "utf8"));
-    const frame0 = () => L.pageFrames(zf().pages)[0];
+    const frameOf = (page) => L.pageFrames(zf().pages)[page];
     const lastPub = () => gapReports.filter((g) => Array.isArray(g.gaps)).pop();
     const ys2 = () => [...strokes.entries()].filter(([, v]) => v.doc === r.doc).map(([id, v]) => ({ id, y: JSON.parse(v.data).p[0][1] }));
     // Raum am Ende: unter der letzten Zeile mindestens END_SPACE (in Punkten der App)
@@ -221,14 +233,14 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     put(wire(700, below.y - 3));
     const yBelow = below.y - 3;
     // Linie nach unten knapp unter der ersten Zeile der Zielzeile, 150 lang
-    const z0 = zf();
-    gapOps.push({ id: "op1", doc: r.doc, op: "open", page: 0, y: target.y - frame0().top + 4, h: 150, pv: z0.version });
+    const z0 = zf(), tAt = at(target.y);
+    gapOps.push({ id: "op1", doc: r.doc, op: "open", page: tAt.page, y: tAt.y + 4, h: 150, pv: z0.version });
     clock += 60000;
     await H.lueckenTick();
     const pub1 = lastPub();
     const g1 = pub1?.gaps?.find((g) => g.id === "op1");
     ok(gapOps[0].fertig === "erledigt" && g1 && Math.abs(g1.h - 150) < 0.6, "Lücke geöffnet und gemeldet", JSON.stringify({ op: gapOps[0], pub1 }) + logs.slice(-4).join("\n"));
-    ok(g1 && g1.y > target.y - frame0().top && g1.y < target.y - frame0().top + 30, "Lücke direkt unter der Zeile", JSON.stringify({ g1, t: target.y - frame0().top }));
+    ok(g1 && g1.page === tAt.page && g1.y > tAt.y && g1.y < tAt.y + 30, "Lücke direkt unter der Zeile", JSON.stringify({ g1, tAt }));
     ok(ys2().some((s) => Math.abs(s.y - (yBelow + 150)) < 0.8), "Strich darunter um die Lücke gerückt", JSON.stringify({ yBelow, ys: ys2() }));
     ok(Math.abs(rowY(par(11).slice(0, 30)).y - (below.y + 150)) < 0.8, "Zeilen darunter um die Lücke gerückt");
     ok(JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "luecken.json"), "utf8")).gaps[0]?.line === zline, "Lücke hängt an der Zielzeile");
@@ -240,7 +252,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     ok(gapOps[1].fertig === "erledigt" && g2 && Math.abs(g2.h - 80) < 0.6, "Lücke verkleinert", JSON.stringify(g2));
     ok(ys2().some((s) => Math.abs(s.y - (yBelow + 80)) < 0.8), "Strich rückt hinauf", JSON.stringify(ys2()));
     // Tinte in der Lücke: schließen geht nicht, verkleinern nur bis unter die Tinte
-    const gTop = frame0().top + g2.y;
+    const gTop = frameOf(g2.page).top + g2.y;
     const inkId = put(wire(200, gTop + 40));
     gapOps.push({ id: "op3", doc: r.doc, op: "close", gap: "op1" });
     gapOps.push({ id: "op4", doc: r.doc, op: "resize", gap: "op1", h: 10 });
@@ -256,10 +268,10 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     r = await H.build(project, "paper.tex", "Test");
     const zl2 = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n").findIndex((l) => l.startsWith("ZIELZEILE")) + 1;
     const g5 = lastPub()?.gaps?.find((g) => g.id === "op1");
-    const t2 = rowY("ZIELZEILE");
+    const t2 = rowY("ZIELZEILE"), t2At = at(t2.y);
     ok(r.ok && JSON.parse(fs.readFileSync(path.join(proj, ".notizbuch", "paper", "luecken.json"), "utf8")).gaps[0]?.line === zl2,
       "Lücke folgt ihrer Zeile in der Quelle", zl2);
-    ok(g5 && g5.y > t2.y - frame0().top && g5.y < t2.y - frame0().top + 30, "… und liegt wieder direkt darunter", JSON.stringify({ g5, t2 }));
+    ok(g5 && g5.page === t2At.page && g5.y > t2At.y && g5.y < t2At.y + 30, "… und liegt wieder direkt darunter", JSON.stringify({ g5, t2At }));
     // Typeset (wie latexClaudeHeld): Lücke weg, Text in die Quelle, Handschrift darin gelöscht
     const lage = H.luecke(project, "paper.tex", "op1");
     ok(lage && lage.rect && lage.gap.line === zl2, "Lage der Lücke für Typeset", JSON.stringify(lage));
@@ -440,7 +452,7 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     const savedList = saved.length ? JSON.parse(fs.readFileSync(path.join(zdir, "vor-ansicht", saved[0]), "utf8")) : [];
     ok(saved.length === 1 && saved[0].endsWith("-lang.json") && savedList.length === 4 && savedList.every((it) => it.id && JSON.parse(it.data).p),
       "vorher alle Striche gesichert", saved.join(","));
-    ok(logs.some((l) => /alt\.tex: Ansicht lange Seite → A4, 4 Striche vorher gesichert/.test(l)), "im Protokoll", logs.slice(-4).join("\n"));
+    ok(logs.some((l) => /alt\.tex: Ansicht lange Seite → A4, je Seite eine, 4 Striche vorher gesichert/.test(l)), "im Protokoll", logs.slice(-4).join("\n"));
     const check = (label) => {
       const after = Object.fromEntries(Object.keys(marks).map((k) => [k, where(k === "figure" ? "A figure that floats" : k)]));
       const bad = [];
@@ -470,6 +482,136 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     const backLang = check("wieder lang");
     ok(Math.abs(askY() - (backLang.ZEILEC.y - 10)) < 0.6, "Sprechblase auch zurück an ihrer Zeile",
       JSON.stringify({ want: backLang.ZEILEC.y - 10, got: askY() }));
+  }
+
+  // Hohe Seiten (6.–10.12.) → je A4-Seite eine eigene Seite (Mathias 10.12.: „alle LaTeX-Dokumente sollen ganz normale
+  // Länge haben“): Beim ersten Start nach dem Update rücken Striche und Sprechblasen mit, vorher alles gesichert.
+  // notizbuch.json "ansicht": "a4-hoch" behält die hohen Seiten
+  {
+    const hochDir = path.join(root, "ClaudeCode", "Hoch");
+    fs.mkdirSync(hochDir, { recursive: true });
+    const setView = (extra) => fs.writeFileSync(path.join(hochDir, "notizbuch.json"), JSON.stringify({ ordner: "Hoch", ...extra }));
+    ok(L.stackOf({}) === "seiten" && L.stackOf({ ansicht: "a4" }) === "seiten" && L.stackOf({ ansicht: "a4-hoch" }) === "hoch" &&
+      L.stackOf({ ansicht: "A4 hoch" }) === "hoch" && L.viewOf({ ansicht: "a4-hoch" }) === "a4" && L.viewOf({ ansicht: "lang" }) === "lang",
+      "je A4-Seite eine Seite ist Standard, a4-hoch bleibt Ansicht A4");
+    setView({ ansicht: "a4-hoch" });
+    fs.writeFileSync(path.join(hochDir, "hoch.tex"), [
+      "\\documentclass[11pt]{amsart}", "\\usepackage[a4paper]{geometry}", "\\begin{document}",
+      "ZEILEA " + par(1, 120), "", par(2, 120), "", par(3, 120), "",
+      "\\begin{figure}[t]\\centering\\rule{5cm}{4cm}\\caption{A figure that floats on A4}\\end{figure}", "",
+      par(4, 120), "", par(5, 120), "", "ZEILEB " + par(6, 120), "", par(7, 120), "", par(8, 120), "", par(9, 120), "",
+      par(10, 120), "", par(11, 120), "", "ZEILEC " + par(12, 120), "", "\\end{document}", ""].join("\n"));
+    const hochProject = () => L.findProjects(H.cfg().roots).find((p) => p.dir === hochDir);
+    const zdir = path.join(hochDir, ".notizbuch", "hoch");
+    const zustandHoch = () => JSON.parse(fs.readFileSync(path.join(zdir, "zustand.json"), "utf8"));
+    // Wo eine Quellzeile gerade im Notizbuch steht (erste gesetzte Zeile, Koordinaten der App), aus dem Stand
+    const where = (needle) => {
+      const sync = S.syncFromJSON(fs.readFileSync(path.join(zdir, "stand", "sync.json"), "utf8"));
+      const line = fs.readFileSync(path.join(hochDir, "hoch.tex"), "utf8").split("\n").findIndex((l) => l.includes(needle)) + 1;
+      const rows = sync.rows.filter((x) => x.line === line && x.n > 0);
+      const frames = L.pageFrames(zustandHoch().pages);
+      const f = frames[rows[0].page - 1];
+      return { y: f.top + rows[0].v * f.scale, page: rows[0].page, a4: rows[0].a4 };
+    };
+    const ra = await H.build(hochProject(), "hoch.tex", "Test");
+    const a4n = new S.PDFReader(fs.readFileSync(path.join(hochDir, "hoch.pdf"))).pages().length;
+    ok(ra.ok && zustandHoch().stapel === "hoch" && zustandHoch().pages.length === 1 && a4n >= 3,
+      "a4-hoch: alle A4-Seiten auf einer hohen Seite", JSON.stringify({ ra, pages: zustandHoch().pages, a4n }));
+    const marks = { ZEILEA: where("ZEILEA"), ZEILEB: where("ZEILEB"), ZEILEC: where("ZEILEC") };
+    const wireAt = (x, y) => ({ ink: "pen", c: [0, 0, 0, 1], p: [[x, y, 0, 2, 2, 1, 1, 0, 0], [x + 20, y + 3, 0.1, 2, 2, 1, 1, 0, 0]], pk: "QQ==" });
+    const mine = new Map();
+    let x = 700;
+    for (const [name, m] of Object.entries(marks)) {
+      const w = wireAt(x, m.y - 3);
+      strokes.set(L.strokeID(w), { doc: ra.doc, data: JSON.stringify(w), seq: ++seq });
+      mine.set(x, name);
+      x += 10;
+    }
+    const docStrokes = () => [...strokes.values()].filter((v) => v.doc === ra.doc).map((v) => JSON.parse(v.data));
+    const askAt = (m, pages) => {
+      const frames = L.pageFrames(pages);
+      let page = 0;
+      frames.forEach((f, i) => { if (f.top <= m.y - 10) page = i; });
+      return { page, x: 650, y: m.y - 10 - frames[page].top, w: 40, h: 12 };
+    };
+    asks.set("ASK-H", { id: "ASK-H", doc: ra.doc, status: "answered", anchor: askAt(marks.ZEILEC, zustandHoch().pages),
+      pv: zustandHoch().version });
+    const askY = () => { const a = asks.get("ASK-H"); return L.pageFrames(zustandHoch().pages)[a.anchor.page].top + a.anchor.y; };
+    const check = (label) => {
+      const after = Object.fromEntries(Object.keys(marks).map((k) => [k, where(k)]));
+      const bad = [];
+      for (const w of docStrokes()) {
+        const name = mine.get(w.p[0][0]), m = after[name];
+        if (Math.abs(w.p[0][1] - (m.y - 3)) >= 0.6) bad.push({ name, y: w.p[0][1], want: m.y - 3 });
+      }
+      ok(docStrokes().length === 3 && !bad.length, `${label}: jeder Strich neben seiner Zeile`, JSON.stringify(bad));
+      return after;
+    };
+
+    // Erster Start nach dem Update: notizbuch.json ohne „ansicht“
+    clock += 60000;
+    setView({});
+    const rb = await H.build(hochProject(), "hoch.tex", "Start");
+    const z2 = zustandHoch();
+    // Auf der ersten A4-Seite bleibt alles, wo es war; ab der zweiten rückt jede um die Abstände zwischen den Seiten
+    const later = Object.values(marks).filter((m) => m.a4 > 1).length;
+    ok(rb.ok && !rb.unchanged && rb.doc === ra.doc && later >= 2 && rb.moved === later && rb.asksMoved === 1,
+      "umgestellt, Striche und Sprechblase ab der zweiten A4-Seite gerückt", JSON.stringify({ rb, marks }) + logs.slice(-3).join("\n"));
+    ok(z2.ansicht === "a4" && z2.stapel === "seiten" && z2.pages.length === a4n && lib.get(ra.doc).pageCount === a4n,
+      "jetzt je A4-Seite eine Seite", JSON.stringify({ pages: z2.pages, a4n, meta: lib.get(ra.doc) }));
+    const saved = fs.readdirSync(path.join(zdir, "vor-ansicht"));
+    const savedList = JSON.parse(fs.readFileSync(path.join(zdir, "vor-ansicht", saved[0]), "utf8"));
+    ok(saved.length === 1 && saved[0].endsWith("-a4-hoch.json") && savedList.length === 3, "vorher alle Striche gesichert", saved.join(","));
+    ok(logs.some((l) => /hoch\.tex: Ansicht A4 auf hohen Seiten → A4, je Seite eine, 3 Striche vorher gesichert/.test(l)), "im Protokoll",
+      logs.slice(-4).join("\n"));
+    const afterSeiten = check("je Seite eine");
+    ok(afterSeiten.ZEILEC.page > afterSeiten.ZEILEA.page, "ZEILEC jetzt auf einer späteren Seite als ZEILEA", JSON.stringify(afterSeiten));
+    ok(Math.abs(askY() - (afterSeiten.ZEILEC.y - 10)) < 0.6 && asks.get("ASK-H").anchor.page === afterSeiten.ZEILEC.page - 1,
+      "Sprechblase auf der Seite ihrer Zeile", JSON.stringify({ ask: asks.get("ASK-H"), want: afterSeiten.ZEILEC }));
+    ok((await H.build(hochProject(), "hoch.tex", "Start")).unchanged, "zweiter Start: nichts neu");
+    // Die Seitenübersicht der App: an jedem Seitenanfang ab der zweiten die Sprungmarke nbS<n>, oben auf ihrer Seite
+    {
+      const out = new S.PDFReader(pdfs.get(`/api/pdf/${ra.doc}`));
+      const pageRefs = out.pages().map((pg) => pg.ref.num);
+      const names = out.resolve(out.resolve(out.catalog().get("Names")).get("Dests"));
+      const arr = out.resolve(names.get("Names"));
+      const bad = [];
+      for (let n = 2; n <= a4n; n++) {
+        const k = arr.findIndex((v) => v instanceof S.Str && v.bytes.toString("latin1") === `nbS${n}`);
+        const dest = k >= 0 ? out.resolve(arr[k + 1]) : null;
+        const page = dest ? pageRefs.indexOf(dest[0].num) : -1;
+        const top = dest ? out.resolve(dest[3]) : null;
+        if (page !== n - 1 || !(Math.abs(z2.pages[n - 1].height - top - 16) < 0.5)) bad.push({ n, page, top, h: z2.pages[n - 1].height });
+      }
+      ok(!bad.length, "nbS<n> oben auf Seite n (unter dem Band mit „p. n“)", JSON.stringify(bad));
+    }
+
+    // Zurück zu den hohen Seiten ("ansicht": "a4-hoch"): ebenso gesichert und gerückt
+    clock += 60000;
+    setView({ ansicht: "a4-hoch" });
+    const rc = await H.build(hochProject(), "hoch.tex", "Start");
+    ok(rc.ok && rc.moved === later && zustandHoch().stapel === "hoch" && zustandHoch().pages.length === 1, "zurück zu den hohen Seiten",
+      JSON.stringify(rc));
+    ok(fs.readdirSync(path.join(zdir, "vor-ansicht")).some((f) => /Z-a4\.json$/.test(f)), "auch dann gesichert",
+      fs.readdirSync(path.join(zdir, "vor-ansicht")).join(","));
+    check("wieder hoch");
+  }
+
+  // Seiten mit Lücken (perPage): Lücken verlängern ihre Seite, jede A4-Seite bleibt eine Seite
+  {
+    const a4bytes = fs.readFileSync(path.join(proj, "paper.pdf"));
+    const n = new S.PDFReader(a4bytes).pages().length;
+    const crops = (hs) => hs.map((h) => ({ top: 70, bottom: h - 80 }));
+    const plain = S.stack(a4bytes, { crops, perPage: true });
+    const gaps = [{ id: "a", a4: 0, at: 300, h: 100 }, { id: "b", a4: 0, at: 520, h: 60 }, { id: "c", a4: 1, at: 200, h: 40 }];
+    const withGaps = S.stack(a4bytes, { crops, perPage: true, gaps, endSpace: 320 });
+    ok(plain.pages.length === n && withGaps.pages.length === n, "perPage: so viele Seiten wie A4-Seiten", `${plain.pages.length} ${withGaps.pages.length} ${n}`);
+    ok(Math.abs(withGaps.pages[0].height - plain.pages[0].height - 160) < 0.01 && Math.abs(withGaps.pages[1].height - plain.pages[1].height - 40) < 0.01,
+      "Lücken verlängern ihre Seite", JSON.stringify([plain.pages, withGaps.pages]));
+    ok(withGaps.gaps.map((g) => g.tall).join() === "1,1,2", "Lücken auf der Seite ihrer A4-Seite", JSON.stringify(withGaps.gaps));
+    ok(withGaps.end && withGaps.end.tall === n && Math.abs(withGaps.pages[n - 1].height - plain.pages[n - 1].height - 320) < 0.01,
+      "Raum am Ende auf der letzten Seite", JSON.stringify(withGaps.end));
+    ok(plain.place.every((pl, i) => pl.tall === i + 1 && pl.y === (i ? 16 : 24)), "jede A4-Seite oben auf ihrer Seite", JSON.stringify(plain.place));
   }
 
   // Ein PDF, das sich nicht lesen lässt: das A4-PDF kommt so ins Notizbuch (Stapeln geht nicht)

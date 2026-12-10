@@ -209,14 +209,17 @@ Notizbuch wie der am Mac, ohne `dateien` zählt jede .tex direkt im Ordner mit `
 
 - Der Helfer sieht alle 3 s nach, ob sich Quellen geändert haben (gleich von wem), und setzt das Dokument nach 2 s Ruhe
   neu: wie gewohnt auf A4 (`<Name>.pdf` neben der .tex, zum Einreichen), und ins Notizbuch kommt seit 6.12. für alle
-  Dokumente dieses A4-PDF ohne obere und untere Ränder, die Seiten nahtlos gestapelt (Ansicht „a4“, siehe
-  iCloud-Projekte unten), mit gestrichelten Linien „p. n“ am Rand, wo eine A4-Seite beginnt. Die Präambel bleibt
+  Dokumente dieses A4-PDF ohne obere und untere Ränder (Ansicht „a4“, siehe iCloud-Projekte unten). Seit 10.12. ist
+  jede A4-Seite eine eigene, normal lange Seite im Notizbuch (Mathias: „alle LaTeX-Dokumente sollen ganz normale Länge
+  haben“), oben am Rand klein „p. n“. Bis dahin lagen die Seiten nahtlos auf hohen Seiten bis 14 400 pt (ein Antrag mit
+  24 A4-Seiten: 2 Seiten im Notizbuch); das gibt es nur noch mit `"ansicht": "a4-hoch"`. Die Präambel bleibt
   unverändert (`.notizbuch/nb-geo.tex` wird mit `latexmk -usepretex` davorgesetzt und meldet nur die Seitenmaße).
   `% !TEX program = xelatex` bzw. `lualatex` in den ersten Zeilen wählt die Engine.
 - Mit `"ansicht": "lang"` in `notizbuch.json` gibt es statt dessen wie bis 5.12. eine lange Seite je Dokument (eigener
-  Satz mit `.notizbuch/nb-lang.tex` davor). Wechselt die Ansicht (bestehende Projekte beim ersten Start des Helfers nach
-  dem Update), wandern die Striche über SyncTeX mit; vorher sichert der Helfer sie in
-  `.notizbuch/<Name>/vor-ansicht/<Zeit>-<alte Ansicht>.json`.
+  Satz mit `.notizbuch/nb-lang.tex` davor). Wechselt die Ansicht oder die Aufteilung der A4-Seiten (bestehende
+  Dokumente beim ersten Start des Helfers nach dem Update; `zustand.json` hält sie in `ansicht` und `stapel` fest:
+  `seiten`, `hoch`, `ohne`), wandern Striche und Sprechblasen über SyncTeX mit; vorher sichert der Helfer alle Striche in
+  `.notizbuch/<Name>/vor-ansicht/<Zeit>-<alte Ansicht>.json` (`lang`, `a4-hoch`, `a4`).
 - Oben rechts im Notizbuch steht klein und grau „Built 3 Dec 14:05 · source saved 14:04“: wann gesetzt wurde und
   wann die Quellen zuletzt gespeichert wurden (Zeit des Macs). Neu nur, wenn sich die Quellen geändert haben. Das
   A4-PDF neben der .tex bekommt die Zeile nicht.
@@ -273,8 +276,10 @@ Eine eigene Ordnerart: Notizbuch-Ordner ↔ `iCloud Drive/Claude icloud/Notizbuc
   (Sicherung in `.notizbuch/icloud-geloescht/`). Die A4-PDFs gehen nur nach iCloud. git und `.notizbuch` bleiben am Pro.
 - Jede .tex mit `\documentclass` erscheint im Notizbuch. „New LaTeX Document“ in der App (`POST
   /api/projekte/<Ordner>/tex {name}`) legt eine .tex aus einer englischen amsart-Vorlage an.
-- Ansicht: normal auf A4 setzen, dann (stapel.mjs, reines Node) je Seite Kopf-/Fußzeile und leere Ränder abschneiden und
-  nahtlos untereinander stapeln (hohe Seiten bis 14 400 pt), mit Linien „p. n“ an den Nähten. Links, benannte Ziele und
+- Ansicht: normal auf A4 setzen, dann (stapel.mjs, reines Node) je Seite Kopf-/Fußzeile und leere Ränder abschneiden; jede
+  A4-Seite wird eine eigene Seite (`perPage`, seit 10.12.; mit `"ansicht": "a4-hoch"` wie vorher nahtlos auf hohen Seiten
+  bis 14 400 pt), mit Linie „p. n“ oben auf jeder Seite ab der zweiten. Lücken verlängern ihre Seite, der Raum zum
+  Weiterschreiben hängt an der letzten. Links, benannte Ziele und
   `nbTeX`/`nbS<n>` bleiben; SyncTeX wird umgerechnet (`stand/sync.json`), die Striche wandern wie auf der langen Seite.
   Geht das Stapeln schief, kommt das A4-PDF ins Notizbuch.
 
@@ -282,4 +287,5 @@ Tests: `node test/latex-a4-test.mjs` (braucht latexmk), Server `server/test/proj
 Probe der Umstellung lange Seite → A4 an einem echten Dokument (Kopie in einem Wegwerf-Ordner, kein Server, kein iCloud):
 `node test/ansicht-probe.mjs <Projektordner> <Datei.tex> <aus>` legt Probestriche neben Quellzeilen, stellt um und
 prüft, ob jeder danach neben seiner Zeile steht (bericht.json, lang.pdf, a4.pdf in `<aus>`). Dichter mit
-`ABSTAND=6 PROBEN=2000` davor (neben fast jeder Quellzeile ein Strich).
+`ABSTAND=6 PROBEN=2000` davor (neben fast jeder Quellzeile ein Strich). `VON=a4-hoch` davor probt statt dessen die
+Umstellung vom 10.12.: hohe Seiten → je A4-Seite eine (a4-hoch.pdf, a4.pdf).

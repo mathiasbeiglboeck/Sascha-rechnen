@@ -7,6 +7,8 @@
 // Mit ABSTAND=<Punkte> und PROBEN=<Zahl> dichter (etwa ABSTAND=6 PROBEN=2000: neben fast jeder Zeile ein Strich, dann
 // in vier Spalten, damit benachbarte Striche keine Gruppe bilden). ZEILEN=1633,117 schreibt zusätzlich diagnose.txt:
 // welche alte Zeile die Striche an diesen Quellzeilen als Anker nehmen und welche Zeilen dort ineinander liegen.
+// VON=a4-hoch probt statt dessen die Umstellung vom 10.12. (Mathias: „ganz normale Länge“): vorher die A4-Seiten nahtlos
+// auf hohen Seiten, danach jede A4-Seite eine eigene Seite (Bericht unter „vorher“, PDF a4-hoch.pdf).
 // Schreibt nur in den Wegwerf-Ordner (auch das Schreib-Budget des Helfers) und nach <aus>; kein Server, kein iCloud.
 import fs from "node:fs";
 import os from "node:os";
@@ -122,14 +124,16 @@ const finish = (code) => {
   process.exit(code);
 };
 
-// 1. Wie bisher: lange Seite
-setView({ ansicht: "lang" });
+// 1. Wie bisher: lange Seite (oder mit VON=a4-hoch: A4 auf hohen Seiten)
+const from = /^a4[-_ ]?hoch$/i.test(process.env.VON || "") ? "a4-hoch" : "lang";
+setView({ ansicht: from });
 let t = Date.now();
 const ra = await H.build(project(), file, "Test");
-report.lang = { ok: !!ra.ok, sekunden: (Date.now() - t) / 1000, seiten: ra.ok ? zustand().pages.length : 0,
-  hoehe: ra.ok ? total(zustand().pages) : 0, fehler: ra.error ? String(ra.error).slice(0, 400) : undefined };
+report[from === "lang" ? "lang" : "vorher"] = { ansicht: from, ok: !!ra.ok, sekunden: (Date.now() - t) / 1000,
+  seiten: ra.ok ? zustand().pages.length : 0, hoehe: ra.ok ? total(zustand().pages) : 0,
+  fehler: ra.error ? String(ra.error).slice(0, 400) : undefined };
 if (!ra.ok) finish(1);
-if (lastPDF) fs.writeFileSync(path.join(outDir, "lang.pdf"), lastPDF);
+if (lastPDF) fs.writeFileSync(path.join(outDir, `${from}.pdf`), lastPDF);
 
 // 2. Probestriche am rechten Rand neben Quellzeilen, mindestens 30 Punkte auseinander, über das Dokument verteilt
 const before = rowsNow(), flatBefore = process.env.ZEILEN ? rowsFlat() : null;
@@ -154,7 +158,8 @@ t = Date.now();
 const rb = await H.build(project(), file, "Start");
 report.a4 = { ok: !!rb.ok, sekunden: (Date.now() - t) / 1000, gerueckt: rb.moved ?? null,
   seiten: rb.ok ? zustand().pages.length : 0, hoehe: rb.ok ? total(zustand().pages) : 0,
-  ansicht: rb.ok ? zustand().ansicht : null, fehler: rb.error ? String(rb.error).slice(0, 400) : undefined,
+  ansicht: rb.ok ? zustand().ansicht : null, stapel: rb.ok ? zustand().stapel || null : null,
+  fehler: rb.error ? String(rb.error).slice(0, 400) : undefined,
   gestapelt: rb.ok ? fs.existsSync(path.join(zdir, "stand", "sync.json")) : false,
   gesichert: fs.existsSync(path.join(zdir, "vor-ansicht")) ? fs.readdirSync(path.join(zdir, "vor-ansicht")) : [] };
 if (!rb.ok) finish(1);

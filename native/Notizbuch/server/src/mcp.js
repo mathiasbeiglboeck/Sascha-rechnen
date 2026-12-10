@@ -44,8 +44,8 @@ ist. Wie der Mac mit dem Ordner arbeitet, steht hier; das musst du nicht erst he
   Mac sie neu (meist binnen einer Minute, auch wenn sich eine Datei ändert, die sie mit \\input liest) und tauscht das PDF
   aus; seine handschriftlichen Notizen wandern mit ihren Zeilen mit. Neues Dokument, neue Fassung oder Variante = neue
   .tex (notizbuch_projekt_datei_schreiben, ganzer Inhalt); Dateien ohne \\documentclass oder in Unterordnern sind
-  Bausteine, kein eigenes Dokument. Gezeigt wird das A4-PDF mit abgeschnittenem oberem und unterem Rand, die Seiten
-  nahtlos untereinander; alles übrige Layout (Seitenränder, oneside/twoside, Schriftgröße) bestimmt die .tex selbst. Eine
+  Bausteine, kein eigenes Dokument. Gezeigt wird das A4-PDF, jede Seite als eigene Seite mit abgeschnittenem oberem und
+  unterem Rand; alles übrige Layout (Seitenränder, oneside/twoside, Schriftgröße) bestimmt die .tex selbst. Eine
   Variante, die sich nur im Layout unterscheidet (etwa auf jeder Seite rechts ein breiter Rand für seine Notizen:
   oneside und geometry right=6.5cm), liest den Text der Hauptdatei mit \\input, statt ihn zu kopieren (Vorlage:
   antrag_full_v4_breiter_rand.tex im Projekt „Exciting Games LaTeX“). Nur Textdateien (.tex .bib .md .txt .sty .cls
