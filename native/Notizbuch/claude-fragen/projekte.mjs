@@ -158,8 +158,9 @@ export function create({ api, log, projects, latexDocs, latexSetzt = null, commi
       if (!removeProject) return done(false, "Dieser Helfer kann keine Projekte löschen");
       const r = await removeProject(p, { when: Math.round((Number(op.created) || now() / 1000) * 1000) });
       if (r.later) return; // läuft gerade ein Setzlauf oder Auftrag, oder der Server war weg: beim nächsten Durchgang
-      if (r.ok) log(`Projekt ${p.name}: gelöscht (aus der App), ${r.dokumente} Dokumente gesichert, beiseite: ${r.wohin}`);
-      return done(r.ok, r.ok ? `beiseitegelegt: ${r.wohin}${r.icloud ? ` (iCloud: ${r.icloud})` : ""}; ${r.dokumente} Dokumente ` +
+      const n = `${r.dokumente} Dokument${r.dokumente === 1 ? "" : "e"}`;
+      if (r.ok) log(`Projekt ${p.name}: gelöscht (aus der App), ${n} gesichert, beiseite: ${r.wohin}`);
+      return done(r.ok, r.ok ? `beiseitegelegt: ${r.wohin}${r.icloud ? ` (iCloud: ${r.icloud})` : ""}; ${n} ` +
         `gesichert, ${r.geloescht} im Notizbuch gelöscht` : r.error);
     }
     if (!p) return done(false, "Diesen Projekt-Ordner gibt es am Mac nicht (mehr)");

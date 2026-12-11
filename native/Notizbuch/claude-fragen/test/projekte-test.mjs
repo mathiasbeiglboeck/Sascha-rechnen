@@ -146,7 +146,7 @@ async function main() {
   res = await api("POST", `/api/projekte/${encodeURIComponent(F)}/loeschen`);
   ok(res.status === 200 && res.data?.ok, "Auftrag angenommen", res);
   ops = await waitFor(async () => { const o = (await opsOf()).filter((x) => x.kind === "loeschen"); return o.length && o.every((x) => x.status !== "offen") && o; }, 30000);
-  ok(ops && ops[0].status === "erledigt" && new RegExp(`${inF.length} Dokumente gesichert, ${inF.length} im Notizbuch gelöscht`).test(ops[0].meldung || ""),
+  ok(ops && ops[0].status === "erledigt" && new RegExp(`${inF.length} Dokumente? gesichert, ${inF.length} im Notizbuch gelöscht`).test(ops[0].meldung || ""),
     `erledigt gemeldet (${inF.length} Dokumente)`, ops);
   const renamed = fs.readdirSync(SKR).filter((n) => /^notizbuch \(gelöscht \d{4}-\d\d-\d\d \d\d\.\d\d\)\.json$/.test(n));
   ok(!fs.existsSync(path.join(SKR, "notizbuch.json")) && renamed.length === 1 && fs.existsSync(path.join(SKR, "CLAUDE.md")),
