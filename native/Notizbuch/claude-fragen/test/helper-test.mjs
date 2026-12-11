@@ -1089,9 +1089,10 @@ async function main() {
 main().catch((e) => { console.error(e); helper?.kill(); process.exit(2); });
 
 // ---------- Mehrere Claudes gleichzeitig (Mathias' Wunsch 7.12.) ----------
-// Je Dokument ein eigener Chat: Fragen aus verschiedenen Dokumenten laufen gleichzeitig (höchstens config.parallel), eine
-// weitere Frage im selben Dokument wartet offen am Server, bis die vorige fertig ist, und setzt dann denselben Chat fort.
-// Lernwörter warten auf niemanden. (Projekt-Ordner: themen-test.mjs)
+// Je Dokument ein eigener Chat: Fragen aus verschiedenen Dokumenten laufen gleichzeitig (höchstens config.parallel), ein
+// Auftrag (Edit …) im selben Dokument wartet offen am Server, bis die vorige Frage fertig ist, und setzt dann denselben
+// Chat fort (eine weitere Frage beantwortet seit 10.12. ein zweiter Claude nebenher: nebenher-test.mjs). Lernwörter warten
+// auf niemanden. (Projekt-Ordner: themen-test.mjs)
 async function parallelTests(restartWith, now) {
   const docs = [];
   for (let i = 1; i <= 4; i++) {
@@ -1107,22 +1108,22 @@ async function parallelTests(restartWith, now) {
     return true;
   };
 
-  console.log("== several Claudes at once: another document's Claude works at the same time, the same document's waits");
+  console.log("== several Claudes at once: another document's Claude works at the same time, an Edit in the same document waits");
   setMode({ mode: "ok", delayMs: 3000 });
   let from = calls().length;
   const q1 = await createAsk(docs[0], "quick", 0);
   ok(await waitFor(async () => (await askOf(docs[0], q1.id)).status === "claimed", 5000, 50), "first question claimed");
-  const q1b = await createAsk(docs[0], "quick", 1);
+  const q1b = await createAsk(docs[0], "quick", 1, { mode: "write" });
   const q2 = await createAsk(docs[1], "quick", 0);
   await sleep(700);
   ok((await askOf(docs[0], q1b.id)).status === "open" && (await askOf(docs[1], q2.id)).status === "claimed",
-    "meanwhile: the other document's question is claimed, the second one in the same document stays open at the server");
+    "meanwhile: the other document's question is claimed, the Edit in the same document stays open at the server");
   ok(await waitFor(() => statusAll([[docs[0], q1], [docs[0], q1b], [docs[1], q2]], "answered"), 20000, 200), "all three answered");
   let runs = runsFrom(from);
   const same = runs.filter(inDoc(docs[0])), other = runs.find(inDoc(docs[1]));
   ok(same.length === 2 && other && other.t < endOf(same[0]), "the other document's Claude started while the first one still worked",
     { first: [same[0]?.t, endOf(same[0])], other: other?.t });
-  ok(same.length === 2 && same[1].t >= endOf(same[0]), "the second question in the same document started only after the first was done",
+  ok(same.length === 2 && same[1].t >= endOf(same[0]), "the Edit in the same document started only after the first was done",
     same.map((x) => [x.t, endOf(x)]));
   const sid0 = same[0]?.args[same[0].args.indexOf("--session-id") + 1];
   ok(sid0 && same[1].args[same[1].args.indexOf("--resume") + 1] === sid0, "and continued the same chat", same[1]?.args.slice(0, 4));

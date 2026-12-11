@@ -446,7 +446,8 @@ function readIndex() {
   }
 }
 function writeIndex(ix) {
-  const tmp = INDEX() + ".tmp";
+  // Je Lauf eine eigene Zwischendatei: Zwei Claudes können denselben PDF-Ordner gleichzeitig nutzen (eine Frage nebenher)
+  const tmp = `${INDEX()}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(ix, null, 1));
   fs.renameSync(tmp, INDEX());
 }
@@ -532,7 +533,7 @@ async function laden(raw) {
         continue;
       }
       const name = fileName(u);
-      const file = path.join(opts.ordner, name), part = file + ".part";
+      const file = path.join(opts.ordner, name), part = `${file}.${process.pid}.part`;
       let got;
       try {
         got = await save(res, part, opts.mb * 1e6);
@@ -691,7 +692,7 @@ async function seiten(datei, von, bis) {
     fresh = fs.statSync(out).mtimeMs >= pdf.st.mtimeMs;
   } catch {}
   if (!fresh) {
-    const tmp = out + ".part.pdf";
+    const tmp = `${out}.${process.pid}.part.pdf`;
     try {
       const r = await jxa(["seiten", pdf.real, tmp, String(a), String(b)]);
       a = r.first;

@@ -74,6 +74,12 @@ async function main() {
   ok(r.status === 200 && r.data.asks.find((a) => a.id === w)?.mode === "write", "mode write kommt an", r.data);
   r = await createAsk(doc, q, { anchor, pv: 0, effort: "quick", created: 2, from: "iPad", mode: "quatsch" });
   ok(r.status === 200 && !("mode" in r.data.asks.find((a) => a.id === q)), "unbekannter mode fällt weg", r.data);
+  {
+    // Die offenen Fragen nennen dem Helfer die Art (Fragen nebenher, 10.12.): Auftrag oder Frage (null)
+    const open = (await api("GET", "/api/asks/open")).data.asks;
+    ok(open.find((a) => a.id === w)?.mode === "write" && open.find((a) => a.id === q)?.mode === null,
+      "offene Fragen nennen mode (write, sonst null)", open.filter((a) => a.id === w || a.id === q));
+  }
   // Vorschlag im LaTeX-Modus (Suggestion): mode kommt an, aber Notizen speichert der Server dafür nicht
   const sg = uuid();
   r = await createAsk(doc, sg, { anchor, pv: 0, effort: "thorough", created: 3, from: "iPad", mode: "suggest" });

@@ -1008,12 +1008,20 @@ export class Store extends DurableObject {
 
   /// Für den Helfer: offene Fragen und übernommene, deren Frist abgelaufen ist, die älteste zuerst. Liest nur über den
   /// Index asks_status, also nie die beantworteten (die sich ansammeln). `next`: in wie vielen Sekunden die nächste
-  /// zurückgestellte oder übernommene Frage fällig wird (null, wenn keine)
+  /// zurückgestellte oder übernommene Frage fällig wird (null, wenn keine). `mode` je Frage (null: eine Frage, Ask): Der
+  /// Helfer beantwortet Fragen nebenher, auch wenn ihr Claude gerade an etwas anderem arbeitet, Aufträge warten (10.12.)
   openAsks() {
     const now = Date.now() / 1000;
     const rows = this.sql
-      .exec("SELECT id, doc, status, effort, created, lease FROM asks WHERE status IN ('open', 'claimed')")
+      .exec("SELECT id, doc, status, effort, created, lease, info FROM asks WHERE status IN ('open', 'claimed')")
       .toArray();
+    const modeOf = (r) => {
+      try {
+        return JSON.parse(r.info || "{}").mode || null;
+      } catch {
+        return null;
+      }
+    };
     const later = rows.filter((r) => r.lease > now).map((r) => r.lease - now);
     return {
       asks: rows
@@ -1022,7 +1030,7 @@ export class Store extends DurableObject {
         // danach Vokabelfotos (Mio wartet in der Lernkarten-App)
         .sort((a, b) => (b.effort === LERN_EFFORT) - (a.effort === LERN_EFFORT) ||
           (b.effort === KARTEN_EFFORT) - (a.effort === KARTEN_EFFORT) || a.created - b.created)
-        .map((r) => ({ id: r.id, doc: r.doc, effort: r.effort, created: r.created, retry: r.status === "claimed" })),
+        .map((r) => ({ id: r.id, doc: r.doc, effort: r.effort, created: r.created, retry: r.status === "claimed", mode: modeOf(r) })),
       next: later.length ? Math.ceil(Math.min(...later)) : null,
     };
   }
