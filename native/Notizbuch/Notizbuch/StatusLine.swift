@@ -31,31 +31,57 @@ struct StatusLine: View {
             .frame(height: Self.height)
     }
 
+    /// Vor iPadOS 26: frei gelassene Mitte der Zeile, dort liegt der Knopf fürs Multitasking („•••“)
+    private static let multitaskingGap: CGFloat = 100
+
     @ViewBuilder private var row: some View {
-        let line = HStack(spacing: 12) {
-            // Waagrecht so breit wie der Inhalt, senkrecht über die ganze Zeile: Dort nehmen Uhrzeit und Datum das
-            // Tippen an
-            clock.fixedSize(horizontal: true, vertical: false)
-            ZStack {
-                if showTabs {
-                    TabStrip(tabs: tabs)
-                        .transition(.opacity)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            // Die Fläche zum Tippen reicht bis an den Rand, die Zeichnung bleibt, wo sie ist
-            deviceState.fixedSize()
-                .padding(.trailing, Self.edge)
-                .tappable(onDevice, hint: "Pen or eraser")
-                .padding(.trailing, -Self.edge)
-        }
         if #available(iOS 26, *) {
+            let line = HStack(spacing: 12) {
+                // Waagrecht so breit wie der Inhalt, senkrecht über die ganze Zeile: Dort nehmen Uhrzeit und Datum das
+                // Tippen an
+                clock.fixedSize(horizontal: true, vertical: false)
+                ZStack {
+                    if showTabs {
+                        TabStrip(tabs: tabs)
+                            .transition(.opacity)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                deviceArea
+            }
             // Im Fenster sitzen links oben die Fensterknöpfe von iPadOS: Die Zeile beginnt dann rechts davon und wird
             // entsprechend schmaler; ohne Knöpfe bleibt alles, wo es ist
             line.containerCornerOffset(.leading, sizeToFit: true)
         } else {
-            line
+            // Vor iPadOS 26 liegt oben in der Mitte der Knopf fürs Multitasking („•••“), ein Tippen dort gehört iPadOS:
+            // Die Mitte bleibt frei, die Tabs stehen links neben Uhrzeit und Datum (passen sie nicht, lässt sich die
+            // Reihe seitlich schieben), WLAN und Akku rechts. Beide Hälften sind gleich breit, so liegt die Lücke genau
+            // in der Mitte des Fensters
+            HStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    clock.fixedSize(horizontal: true, vertical: false)
+                    ZStack(alignment: .leading) {
+                        if showTabs {
+                            TabStrip(tabs: tabs)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity)
+                Color.clear.frame(width: Self.multitaskingGap)
+                deviceArea
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
+    }
+
+    /// WLAN und Akku. Die Fläche zum Tippen reicht bis an den Rand, die Zeichnung bleibt, wo sie ist
+    private var deviceArea: some View {
+        deviceState.fixedSize()
+            .padding(.trailing, Self.edge)
+            .tappable(onDevice, hint: "Pen or eraser")
+            .padding(.trailing, -Self.edge)
     }
 
     /// Im schmalen Fenster nur die Uhrzeit, damit für die Tabs Platz bleibt; ohne Tabs (etwa bei mit dem Datum

@@ -176,13 +176,12 @@ struct EditorView: View {
     static let tabRowHeight: CGFloat = 32
 
     /// Am iPad zeichnet die App die Zeile über der Leiste selbst (Uhrzeit, Tabs, Akku) statt der Statusleiste des
-    /// Systems: So stehen die Tabs oben zwischen Uhrzeit und Akku, und eine Zeile wird frei. Erst ab iPadOS 26: Davor
-    /// läge oben in der Mitte der Knopf fürs Multitasking („•••“) über den Tabs; ab 26 sitzen die Fensterknöpfe links,
-    /// und die Zeile weicht ihnen aus (StatusLine)
+    /// Systems: So stehen die Tabs oben zwischen Uhrzeit und Akku, und eine Zeile wird frei. Ab iPadOS 26 sitzen die
+    /// Fensterknöpfe links, und die Zeile weicht ihnen aus. Davor liegt oben in der Mitte der Knopf fürs Multitasking
+    /// („•••“): Dort lässt die Zeile die Mitte frei, und die Tabs stehen links neben der Uhrzeit (StatusLine). Seit dem
+    /// Wunsch vom 11.12. auch so (altes iPad Pro mit iPadOS 18: die Leiste lag dort unter Statusleiste und Tabs tiefer)
     private var ownStatusLine: Bool {
-        guard UIDevice.current.userInterfaceIdiom == .pad else { return false }
-        if #available(iOS 26, *) { return true }
-        return false
+        UIDevice.current.userInterfaceIdiom == .pad
     }
     private var collapsed: Bool { UIDevice.current.userInterfaceIdiom == .pad && tools.menuCollapsed }
     /// Tabs stehen über der Leiste, wenn sie eingeblendet und ausgeklappt ist; auch ein einzelner, damit sich jeder
