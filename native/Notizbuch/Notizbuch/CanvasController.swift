@@ -1476,6 +1476,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             old.selection.cancel()
         }
         guard k > 0, let selection = PencilKitSelection.find(in: canvas, pages: pagesView, k: k) else { return }
+        selection.report = { [weak self] text in self?.reshapeLog(text) }
         canvas.selectionReshaped()
         lockScrolling()
         let stopped = selection.cancelRunningGestures(keeping: [selectionPinch, canvas.drawingGestureRecognizer])
@@ -3899,8 +3900,9 @@ extension CanvasController {
     /// - `info`: was PencilKit gerade hat (Methoden, Auswahl, ihre Abbildungen)
     /// - `select`: alles auswählen (ohne Menü), `undo`: Rückgängig
     /// - `use=route,convention`: das nimmt die Geste (und debug/pinch) ab jetzt, `use=default`: wieder die Vorgabe
-    /// - `glow=after|before|reselect|off`: so zeigt die Auswahl nach dem Verformen ihren Schein wieder
-    ///   (PencilKitSelection.Glow), `glow=default`: wieder die Vorgabe; `glowinfo`: wie der Schein gerade steht
+    /// - `glow=reselect|deselect|end|off`: das geschieht nach dem Verformen mit der Auswahl (PencilKitSelection.Glow),
+    ///   `glow=default`: wieder die Vorgabe; `glowinfo`: Auswahl und Schein gerade (Ebenen im Fenster, versteckt?);
+    ///   `ivars`: Namen und Typen der Instanzvariablen der Ansicht der Auswahl und ihrer Schein-Renderer
     private func debugLassoTransform(_ items: [URLQueryItem]) {
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
         func has(_ name: String) -> Bool { items.contains { $0.name == name } }
@@ -3919,13 +3921,23 @@ extension CanvasController {
         }
         if has("select") { return log(debugSelectAll()) }
         if has("glowinfo") { return log("Schein: " + PencilKitSelection.describeGlow(canvas: canvas)) }
+        if has("ivars") {
+            guard let tiled = PencilKitSelection.tiledView(in: canvas) else { return log("ivars: keine PKTiledView") }
+            if let view = PencilKitSelection.selectionView(in: tiled) {
+                log("ivars Auswahl-Ansicht: " + PencilKitSelection.ivarTypes(of: view))
+            }
+            for (path, renderer) in PencilKitSelection.glowRenderers(tiled: tiled, canvas: canvas) {
+                log("ivars \(path): " + PencilKitSelection.ivarTypes(of: renderer))
+            }
+            return
+        }
         if let glow = value("glow") {
             if glow == "default" {
                 UserDefaults.standard.removeObject(forKey: PencilKitSelection.glowKey)
             } else if PencilKitSelection.Glow(rawValue: glow) != nil {
                 UserDefaults.standard.set(glow, forKey: PencilKitSelection.glowKey)
             } else {
-                return log("glow=after|before|reselect|off|default")
+                return log("glow=reselect|deselect|end|off|default")
             }
             let standard = PencilKitSelection.standardGlow.rawValue
             return log("Schein nach dem Verformen: \(PencilKitSelection.glow.rawValue) (Vorgabe der App: \(standard))")
@@ -3952,7 +3964,7 @@ extension CanvasController {
             debugReshape = nil
             let glow = finish == "cancel" ? waiting.selection.cancel() : waiting.selection.end()
             log("finish=\(finish): \(glow)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 guard let self else { return }
                 log("finish=\(finish): " + self.debugReshapeResult(before: waiting.before, desired: waiting.desired).text)
             }
@@ -4018,6 +4030,7 @@ extension CanvasController {
             return done(false, false)
         }
         let before = canvas.drawing
+        selection.report = { log("\(name): danach " + $0) }
         let center = CGPoint(x: box.midX, y: box.midY)
         let z = max(canvas.zoomScale, 0.01)
         /// Die Abbildung nach dem Anteil `t` der Geste, in Leinwandpunkten der Zeichnung
@@ -4068,7 +4081,7 @@ extension CanvasController {
                 return done(preview, false)
             }
             log("\(name): Ende, " + selection.end())
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 guard let self else { return }
                 let result = self.debugReshapeResult(before: before, desired: target)
                 log("\(name): " + result.text)
@@ -4157,7 +4170,7 @@ extension CanvasController {
                                                       CGPoint(x: start.1.x * k, y: start.1.y * k)),
                                                to: (CGPoint(x: end.0.x * k, y: end.0.y * k),
                                                     CGPoint(x: end.1.x * k, y: end.1.y * k)))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 guard let self else { return }
                 log(self.debugReshapeResult(before: before, desired: desired).text)
             }

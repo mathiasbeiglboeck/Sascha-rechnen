@@ -207,9 +207,8 @@ enum Similarity {
 /// Ergebnis 13.12. (iOS 27, Zoom 1 und 2, alle acht Wahlen): Nur `tiled` mit `drawing` stimmt. PKTiledView
 /// transformingSelectionChanged: nimmt die Abbildung in Leinwandpunkten der Zeichnung um deren Ursprung, stellt die
 /// Ansicht der Auswahl passend dazu, und …Ended legt die Striche genau so ab (PKTransformStrokesCommand, mit
-/// Rückgängig). Der Weg `view` lässt die Ansicht der Auswahl auf Größe 0 schrumpfen. Was …Ended nicht tut: den Schein
-/// der Auswahl wieder zeigen (PencilKits eigenes Verschieben tut das am Ende seiner Animation); das übernimmt die App
-/// (`Glow`, `endGlowDrag`).
+/// Rückgängig). Der Weg `view` lässt die Ansicht der Auswahl auf Größe 0 schrumpfen. Danach hat die Auswahl aber keine
+/// passende Markierung mehr; was die App dann tut, sagt `Glow`.
 ///
 /// Fehlt eine dieser Methoden oder hat sie eine andere Form (anderes iPadOS), gibt es keine Auswahl zum Verformen
 /// (`find` liefert nil): Dann zoomen zwei Finger die Seite wie bisher
@@ -247,18 +246,25 @@ final class PencilKitSelection {
         return standardConvention
     }
 
-    /// Wie die App den Schein der Auswahl nach dem Verformen wieder zeigt. PKTiledView transformingSelectionBegan ruft
-    /// (über PKSelectionView transformBegan und _dragWillBegin) beim Schein der Auswahl, PKSelectionGlowRenderer,
-    /// _didBeginDraggingSelection: Er verschwindet, solange gezogen wird. …Ended ruft das Gegenstück
-    /// _didEndDraggingSelection aber nicht (PencilKits eigenes Verschieben ruft es am Ende seiner Animation, in
-    /// PKSelectionView didEndGestureWithTranslation:), also bliebe die Auswahl ohne Schein (Trace 13.12.). Darum:
-    /// - `after`: die App ruft es selbst, gleich nachdem PencilKit die Striche abgelegt hat
-    /// - `before`: kurz davor (in der Reihenfolge von PencilKits eigenem Verschieben)
-    /// - `reselect`: danach dieselben Striche neu auswählen (PKCanvasView selectedStrokeIDs), PencilKit baut die
-    ///   Auswahl samt Schein neu auf
-    /// - `off`: nichts (wie in der ersten Runde)
-    enum Glow: String, CaseIterable { case after, before, reselect, off }
-    static let standardGlow = Glow.after
+    /// Was nach dem Verformen mit der Auswahl geschieht. PKTiledView transformingSelectionBegan lässt PencilKit den Schein
+    /// der Auswahl verstecken (PKSelectionView _dragWillBegin → PKSelectionGlowRenderer _didBeginDraggingSelection), und
+    /// …Ended zeigt ihn nicht wieder; auch wenn man ihn wieder zeigt, hätte er die Form vom Auswählen (er bewegt sich nur
+    /// mit dem Rahmen der Auswahl mit, Runde 2 am 13.12.). Darum:
+    /// - `reselect` (Vorgabe): sobald PencilKit die verformten Striche abgelegt hat (sie bekommen dabei neue IDs), die
+    ///   Auswahl leeren und gleich wieder genau diese Striche auswählen (PKCanvasView selectedStrokeIDs): PencilKit baut
+    ///   sie neu auf, mit einer Markierung, die zu ihnen passt. Die Auswahl bleibt, zwei Finger können weitermachen
+    /// - `deselect`: dann die Auswahl beenden (keine Markierung, keine Auswahl)
+    /// - `end`: _didEndDraggingSelection an den Schein-Renderern, die an der Ansicht der Auswahl hängen
+    /// - `off`: nichts (die Auswahl bleibt, unsichtbar)
+    /// Ein Paket kann die Wahl in seiner Info.plist festlegen (BNSelectionGlow), im Debug-Build auch
+    /// debug/lassoxform?glow=…
+    enum Glow: String, CaseIterable { case reselect, deselect, end, off }
+    static var standardGlow: Glow {
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "BNSelectionGlow") as? String, let value = Glow(rawValue: raw) {
+            return value
+        }
+        return .reselect
+    }
     #if DEBUG
     static let glowKey = "debugSelectionGlow"
     #endif
@@ -285,6 +291,14 @@ final class PencilKitSelection {
     private var centerView = CGPoint.zero
     private var centerDrawing = CGPoint.zero
     private(set) var running = false
+    /// Welche Striche PencilKit beim Beginn ausgewählt hatte (ihre IDs): Ändern sie sich nach dem Ende, hat PencilKit die
+    /// verformten Striche abgelegt
+    private var idsAtBegin: NSObject?
+    /// Zählt jeden Beginn: Was nach einem Ende noch aussteht (neu auswählen, beenden), entfällt, sobald wieder verformt wird
+    private static var generation = 0
+    private var myGeneration = 0
+    /// Fürs Protokoll: was nach dem Ende noch geschah (setzt CanvasController)
+    var report: ((String) -> Void)?
 
     private init(canvas: PKCanvasView, tiled: UIView, view: UIView, route: Route, convention: Convention, pages: UIView,
                  k: CGFloat, calls: (began: Selector, changed: Selector, ended: Selector, cancelled: Selector)) {
@@ -336,6 +350,9 @@ final class PencilKitSelection {
         toView = Similarity.affine { superview.convert(CGPoint(x: $0.x / k, y: $0.y / k), from: pages) }
         centerView = view.center
         centerDrawing = centerView.applying(toView.inverted())
+        idsAtBegin = Self.selectedIDs(canvas)
+        Self.generation += 1
+        myGeneration = Self.generation
         running = true
         Self.call(target, calls.began)
         return true
@@ -347,8 +364,8 @@ final class PencilKitSelection {
         Self.call(target, calls.changed, pencilKitTransform(for: s))
     }
 
-    /// Fertig: PencilKit legt die Striche so ab, wie die Auswahl jetzt steht (mit Rückgängig), und die Auswahl bekommt
-    /// ihren Schein wieder (`Glow`). Liefert fürs Protokoll, was dafür geschah
+    /// Fertig: PencilKit legt die Striche so ab, wie die Auswahl jetzt steht (mit Rückgängig); was danach mit der Auswahl
+    /// geschieht, sagt `Glow`. Liefert fürs Protokoll, was geschah
     @discardableResult
     func end() -> String {
         guard running else { return "" }
@@ -356,7 +373,7 @@ final class PencilKitSelection {
         return finish(calls.ended)
     }
 
-    /// Abgebrochen: Die Auswahl springt zurück und bekommt ihren Schein wieder
+    /// Abgebrochen: Die Auswahl springt zurück; danach wie bei `end`
     @discardableResult
     func cancel() -> String {
         guard running else { return "" }
@@ -366,95 +383,153 @@ final class PencilKitSelection {
 
     private func finish(_ call: Selector) -> String {
         let glow = Self.glow
-        var note = "Schein \(glow.rawValue)"
-        if glow == .before { note += ": " + endGlowDrag() }
         Self.call(target, call)
         switch glow {
-        case .after: note += ": " + endGlowDrag()
-        case .reselect: note += ": " + reselect()
-        case .before, .off: break
+        case .end:
+            return "danach end: " + endGlowDrag()
+        case .reselect, .deselect:
+            whenPlaced { [self] ids, changed in
+                if glow == .reselect { reselect(ids, changed: changed) } else { deselect(ids, changed: changed) }
+            }
+            return "danach \(glow.rawValue), sobald PencilKit die Striche abgelegt hat"
+        case .off:
+            return "danach off"
         }
-        return note
     }
 
-    // MARK: Der Schein der Auswahl
+    // MARK: Nach dem Ende: die Auswahl neu aufbauen oder beenden
 
-    /// Holt PencilKits Schein der Auswahl aus dem Zustand „wird gezogen“ (siehe `Glow`). Liefert fürs Protokoll, bei wem
+    /// Wartet, bis PencilKit die Striche abgelegt hat (die IDs der Auswahl ändern sich, meist nach 30–50 ms), höchstens
+    /// 0,6 s (beim Abbrechen ändern sie sich nicht), und ruft dann `work` mit den IDs von jetzt. Beginnt inzwischen eine
+    /// neue Verformung, entfällt es
+    private func whenPlaced(_ work: @escaping (NSObject?, Bool) -> Void) {
+        let start = idsAtBegin
+        func check(_ attempt: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in
+                guard Self.generation == myGeneration, !running else {
+                    report?("neu auswählen entfällt: es wird wieder verformt"); return
+                }
+                let ids = Self.selectedIDs(canvas)
+                let changed: Bool
+                if let ids, let start { changed = !ids.isEqual(start) } else { changed = (ids == nil) != (start == nil) }
+                if changed || attempt >= 11 { return work(ids, changed) }
+                check(attempt + 1)
+            }
+        }
+        check(0)
+    }
+
+    /// Leert die Auswahl und wählt 50 ms später dieselben Striche wieder aus: PencilKit baut die Auswahl mit einer
+    /// passenden Markierung neu auf
+    private func reselect(_ ids: NSObject?, changed: Bool) {
+        let which = changed ? "neue IDs" : "IDs wie beim Beginn"
+        guard let ids, let empty = Self.emptyLike(ids) else { report?("neu auswählen: keine Auswahl da"); return }
+        let count = Self.count(ids)
+        guard count > 0 else { report?("neu auswählen: Auswahl leer"); return }
+        Self.setSelectedIDs(canvas, empty)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in
+            guard Self.generation == myGeneration, !running else { return }
+            Self.setSelectedIDs(canvas, ids)
+            report?("neu ausgewählt: \(count) Striche (\(which))")
+        }
+    }
+
+    /// Beendet die Auswahl (leere Auswahl)
+    private func deselect(_ ids: NSObject?, changed: Bool) {
+        guard let ids, let empty = Self.emptyLike(ids) else { report?("beenden: keine Auswahl da"); return }
+        Self.setSelectedIDs(canvas, empty)
+        report?("Auswahl beendet (\(changed ? "nach neuen IDs" : "IDs unverändert"))")
+    }
+
+    /// Ruft _didEndDraggingSelection an den Schein-Renderern der Auswahl. Liefert fürs Protokoll, an welchen
     func endGlowDrag() -> String {
         let renderers = Self.glowRenderers(tiled: tiled, canvas: canvas)
-        guard !renderers.isEmpty else { return "kein Schein gefunden" }
+        guard !renderers.isEmpty else { return "kein Schein-Renderer gefunden" }
         var called: [String] = []
-        for renderer in renderers {
-            let name = NSStringFromClass(type(of: renderer))
+        for (path, renderer) in renderers {
             guard let sel = Self.voidMethod(renderer, "_didEndDraggingSelection") else {
-                called.append(name + " ohne _didEndDraggingSelection")
+                called.append(path + " ohne _didEndDraggingSelection")
                 continue
             }
             Self.call(renderer, sel)
-            called.append(name + " _didEndDraggingSelection")
+            called.append(path)
         }
-        return called.joined(separator: ", ")
+        return "_didEndDraggingSelection an " + called.joined(separator: ", ")
     }
 
-    /// Wählt dieselben Striche neu aus: erst keine, kurz darauf wieder dieselben (PKCanvasView selectedStrokeIDs und
-    /// setSelectedStrokeIDs:). Liefert fürs Protokoll, ob es ging
-    func reselect() -> String {
-        let key = "selectedStrokeIDs"
-        guard Self.objectGetter(canvas, key), canvas.responds(to: NSSelectorFromString("setSelectedStrokeIDs:")),
-              let ids = canvas.value(forKey: key) as? NSObject
-        else { return "PKCanvasView kann selectedStrokeIDs nicht" }
-        let empty: AnyObject
-        let count: Int
-        if let list = ids as? NSArray {
-            empty = NSArray()
-            count = list.count
-        } else if let set = ids as? NSSet {
-            empty = NSSet()
-            count = set.count
-        } else if let ordered = ids as? NSOrderedSet {
-            empty = NSOrderedSet()
-            count = ordered.count
-        } else {
-            return "selectedStrokeIDs ist \(type(of: ids))"
-        }
-        guard count > 0 else { return "selectedStrokeIDs leer" }
-        canvas.setValue(empty, forKey: key)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [canvas] in
-            canvas.setValue(ids, forKey: key)
-        }
-        return "\(count) Striche (\(type(of: ids))) neu ausgewählt"
+    /// Die IDs der ausgewählten Striche (PKCanvasView selectedStrokeIDs), nil ohne diese Methode
+    static func selectedIDs(_ canvas: PKCanvasView) -> NSObject? {
+        guard objectGetter(canvas, "selectedStrokeIDs") else { return nil }
+        return canvas.value(forKey: "selectedStrokeIDs") as? NSObject
     }
 
-    /// PencilKits Schein der Auswahl: was PKSelectionInteraction in _glowRenderer hält (über PKTiledView
-    /// selectionInteraction oder PKCanvasView _selectionInteraction); fehlt das, jeder PKSelectionGlowRenderer und
-    /// PKSelectionHighlightRenderer, der an der Auswahl hängt
-    static func glowRenderers(tiled: UIView, canvas: PKCanvasView) -> [AnyObject] {
-        var interaction: AnyObject?
-        if objectGetter(tiled, "selectionInteraction") {
-            interaction = tiled.value(forKey: "selectionInteraction") as? NSObject
-        }
-        if interaction == nil, objectGetter(canvas, "_selectionInteraction") {
-            interaction = canvas.value(forKey: "_selectionInteraction") as? NSObject
-        }
-        if let interaction, let renderer = ivarObject(interaction, "_glowRenderer") {
-            return [renderer]
-        }
-        var roots: [AnyObject] = [tiled]
-        if let interaction { roots.append(interaction) }
-        if let view = selectionView(in: tiled) { roots.append(view) }
-        return related(to: roots, depth: 2).map { $0.object }.filter {
-            let name = NSStringFromClass(type(of: $0))
-            return name.contains("SelectionGlowRenderer") || name.contains("SelectionHighlightRenderer")
-        }
+    /// Setzt die ausgewählten Striche (PKCanvasView setSelectedStrokeIDs:)
+    static func setSelectedIDs(_ canvas: PKCanvasView, _ ids: NSObject) {
+        guard canvas.responds(to: NSSelectorFromString("setSelectedStrokeIDs:")) else { return }
+        canvas.setValue(ids, forKey: "selectedStrokeIDs")
     }
 
-    /// Das Objekt in der Instanzvariable `name` (auch einer Oberklasse), nur wenn sie ein Objekt hält
-    static func ivarObject(_ target: AnyObject, _ name: String) -> AnyObject? {
-        guard let cls = object_getClass(target), let ivar = class_getInstanceVariable(cls, name),
-              let typePointer = ivar_getTypeEncoding(ivar) else { return nil }
-        let type = String(cString: typePointer)
-        guard type.hasPrefix("@"), !type.hasPrefix("@?"), let value = object_getIvar(target, ivar) else { return nil }
-        return value as AnyObject
+    /// Eine leere Sammlung derselben Art (PencilKit liefert eine Menge)
+    static func emptyLike(_ ids: NSObject) -> NSObject? {
+        if ids is NSSet { return NSSet() }
+        if ids is NSArray { return NSArray() }
+        if ids is NSOrderedSet { return NSOrderedSet() }
+        return nil
+    }
+
+    static func count(_ ids: NSObject) -> Int {
+        if let set = ids as? NSSet { return set.count }
+        if let list = ids as? NSArray { return list.count }
+        if let ordered = ids as? NSOrderedSet { return ordered.count }
+        return 0
+    }
+
+    /// Die Schein-Renderer der Auswahl: was die Ansicht der Auswahl (mit ihren Oberklassen von PencilKit) und
+    /// PKSelectionInteraction in Instanzvariablen halten, deren Typ ein Renderer ist (nur diese werden gelesen), und die
+    /// ein PKSelectionGlowRenderer oder PKSelectionHighlightRenderer sind; jeder einmal, mit Herkunft fürs Protokoll
+    static func glowRenderers(tiled: UIView, canvas: PKCanvasView) -> [(path: String, object: AnyObject)] {
+        var owners: [AnyObject] = []
+        if let view = selectionView(in: tiled) { owners.append(view) }
+        if objectGetter(tiled, "selectionInteraction"),
+           let interaction = tiled.value(forKey: "selectionInteraction") as? NSObject {
+            owners.append(interaction)
+        }
+        var seen = Set<ObjectIdentifier>()
+        var found: [(path: String, object: AnyObject)] = []
+        for owner in owners {
+            for (name, value) in ivars(of: owner, typeContaining: "Renderer") {
+                let className = NSStringFromClass(type(of: value))
+                guard className.contains("SelectionGlowRenderer") || className.contains("SelectionHighlightRenderer"),
+                      seen.insert(ObjectIdentifier(value)).inserted else { continue }
+                found.append((path: NSStringFromClass(type(of: owner)) + "." + name, object: value))
+            }
+        }
+        return found
+    }
+
+    /// Die Instanzvariablen von `object` (über alle Klassen von PencilKit hinauf), deren Typ ein Objekt ist und `part`
+    /// im Namen trägt (etwa @"PKSelectionGlowRenderer"), mit ihrem Wert. Andere Variablen liest sie nicht
+    static func ivars(of object: AnyObject, typeContaining part: String) -> [(name: String, value: AnyObject)] {
+        var result: [(name: String, value: AnyObject)] = []
+        var cls: AnyClass? = object_getClass(object)
+        while let current = cls {
+            let className = NSStringFromClass(current)
+            guard className.hasPrefix("PK") || className.hasPrefix("_PK") else { break }
+            var count: UInt32 = 0
+            if let list = class_copyIvarList(current, &count) {
+                for i in 0..<Int(count) {
+                    let ivar = list[i]
+                    guard let typePointer = ivar_getTypeEncoding(ivar) else { continue }
+                    let type = String(cString: typePointer)
+                    guard type.hasPrefix("@\""), type.contains(part), let value = object_getIvar(object, ivar) else { continue }
+                    let name = ivar_getName(ivar).map { String(cString: $0) } ?? "?"
+                    result.append((name: name, value: value as AnyObject))
+                }
+                free(list)
+            }
+            cls = class_getSuperclass(current)
+        }
+        return result
     }
 
     /// Die Abbildung so, wie PencilKit sie auf diesem Weg erwartet (`convention`)
@@ -492,69 +567,6 @@ final class PencilKitSelection {
     }
 
     private var target: AnyObject { route == .view ? view : tiled }
-
-    // MARK: PencilKits Objekte rund um die Auswahl
-
-    /// Die Objekte von PencilKit, die an `roots` hängen: sie selbst und was sie in ihren Instanzvariablen halten (auch
-    /// in Listen), nur Klassen von PencilKit, bis `depth` Schritte weit, jedes einmal. `path` sagt fürs Protokoll, über
-    /// welche Variablen
-    static func related(to roots: [AnyObject], depth: Int = 2) -> [(path: String, object: AnyObject)] {
-        func pencilKit(_ object: AnyObject) -> Bool {
-            let name = NSStringFromClass(type(of: object))
-            return name.hasPrefix("PK") || name.hasPrefix("_PK")
-        }
-        var seen = Set<ObjectIdentifier>()
-        var found: [(path: String, object: AnyObject)] = []
-        var queue: [(path: String, object: AnyObject, depth: Int)] = roots.map {
-            (path: NSStringFromClass(type(of: $0)), object: $0, depth: 0)
-        }
-        while !queue.isEmpty {
-            let next = queue.removeFirst()
-            guard seen.insert(ObjectIdentifier(next.object)).inserted else { continue }
-            found.append((path: next.path, object: next.object))
-            guard next.depth < depth else { continue }
-            for (name, value) in objectIvars(next.object) {
-                let path = next.path + "." + name
-                var members: [AnyObject] = []
-                if let list = value as? NSArray {
-                    members = list.map { $0 as AnyObject }
-                } else if let set = value as? NSSet {
-                    members = set.allObjects.map { $0 as AnyObject }
-                } else {
-                    members = [value]
-                }
-                for member in members.prefix(20) where pencilKit(member) {
-                    queue.append((path: path, object: member, depth: next.depth + 1))
-                }
-            }
-        }
-        return found
-    }
-
-    /// Die Instanzvariablen von `object`, die Objekte halten (keine Blöcke), über alle Klassen von PencilKit hinauf
-    static func objectIvars(_ object: AnyObject) -> [(name: String, value: AnyObject)] {
-        var result: [(name: String, value: AnyObject)] = []
-        var cls: AnyClass? = object_getClass(object)
-        while let current = cls {
-            let className = NSStringFromClass(current)
-            guard className.hasPrefix("PK") || className.hasPrefix("_PK") else { break }
-            var count: UInt32 = 0
-            if let list = class_copyIvarList(current, &count) {
-                for i in 0..<Int(count) {
-                    let ivar = list[i]
-                    guard let typePointer = ivar_getTypeEncoding(ivar) else { continue }
-                    let type = String(cString: typePointer)
-                    guard type.hasPrefix("@"), !type.hasPrefix("@?") else { continue }
-                    guard let value = object_getIvar(object, ivar) else { continue }
-                    let name = ivar_getName(ivar).map { String(cString: $0) } ?? "?"
-                    result.append((name: name, value: value as AnyObject))
-                }
-                free(list)
-            }
-            cls = class_getSuperclass(current)
-        }
-        return result
-    }
 
     // MARK: Zugang zu PencilKits Innerem
 
@@ -621,6 +633,23 @@ final class PencilKitSelection {
         return unsafeBitCast(method_getImplementation(m), to: F.self)(target, sel)
     }
 
+    /// Ein Getter, der eine ganze Zahl liefert, und ihr Wert (nil: gibt es nicht)
+    static func integerValue(_ target: AnyObject, _ name: String) -> Int? {
+        let sel = NSSelectorFromString(name)
+        guard let cls = object_getClass(target), let m = class_getInstanceMethod(cls, sel),
+              method_getNumberOfArguments(m) == 2 else { return nil }
+        typealias Signed = @convention(c) (AnyObject, Selector) -> Int
+        typealias Unsigned = @convention(c) (AnyObject, Selector) -> UInt
+        typealias Small = @convention(c) (AnyObject, Selector) -> Int32
+        let imp = method_getImplementation(m)
+        switch returnType(m) {
+        case "q", "l": return unsafeBitCast(imp, to: Signed.self)(target, sel)
+        case "Q", "L": return Int(truncatingIfNeeded: unsafeBitCast(imp, to: Unsigned.self)(target, sel))
+        case "i", "I": return Int(unsafeBitCast(imp, to: Small.self)(target, sel))
+        default: return nil
+        }
+    }
+
     static func returnType(_ m: Method) -> String {
         let type = method_copyReturnType(m)
         defer { free(type) }
@@ -646,49 +675,108 @@ final class PencilKitSelection {
     }
 
     #if DEBUG
-    /// Fürs Protokoll: wie PencilKits Schein der Auswahl gerade steht (seine Ebenen und Griffe: versteckt, Deckkraft,
-    /// Rahmen in den Koordinaten der inneren Fläche)
+    /// Fürs Protokoll: die Auswahl (Ansicht, Art, Zahl der Striche) und ihre Schein-Renderer: wo ihre Ebenen und Griffe
+    /// im Fenster liegen und ob sie oder eine Ebene darüber versteckt oder durchsichtig sind
     static func describeGlow(canvas: PKCanvasView) -> String {
         guard let tiled = tiledView(in: canvas) else { return "keine PKTiledView" }
-        let renderers = glowRenderers(tiled: tiled, canvas: canvas)
-        guard !renderers.isEmpty else { return "kein Schein" }
+        func address(_ object: AnyObject) -> String { "\(Unmanaged.passUnretained(object).toOpaque())" }
+        var parts: [String] = []
+        if let ids = selectedIDs(canvas) {
+            parts.append("IDs \(count(ids)) (\(String(format: "%lx", UInt(bitPattern: ids.hash) & 0xffffff)))")
+        } else {
+            parts.append("keine IDs")
+        }
+        if let view = selectionView(in: tiled) {
+            var text = "Auswahl-Ansicht \(address(view)) \(view.frame.integral)"
+            if let type = integerValue(view, "selectionType") { text += ", selectionType \(type)" }
+            if view.isHidden || view.alpha < 0.01 { text += ", versteckt" }
+            parts.append(text)
+        } else {
+            parts.append("keine Auswahl-Ansicht")
+        }
+        let window = canvas.window?.layer
+        /// Wo eine Ebene im Fenster liegt, und die erste Ebene ab ihr nach oben, die versteckt oder durchsichtig ist
         func layerText(_ layer: CALayer) -> String {
-            var text = layer.isHidden ? "versteckt" : "sichtbar"
-            text += String(format: ", Deckkraft %.2f", Double(layer.opacity))
-            if let presented = layer.presentation(), abs(presented.opacity - layer.opacity) > 0.01 {
-                text += String(format: " (gezeigt %.2f)", Double(presented.opacity))
-            }
-            if let superlayer = layer.superlayer {
-                text += ", \(superlayer.convert(layer.frame, to: tiled.layer).integral)"
+            var text = ""
+            if let window {
+                if let sublayers = layer.sublayers, !sublayers.isEmpty {
+                    let box = sublayers.reduce(CGRect.null) { $0.union($1.frame) }
+                    text += "Unterebenen im Fenster \(layer.convert(box, to: window).integral)"
+                } else if let superlayer = layer.superlayer {
+                    text += "im Fenster \(superlayer.convert(layer.frame, to: window).integral)"
+                } else {
+                    text += "ohne Oberebene"
+                }
             } else {
-                text += ", ohne Oberebene"
+                text += "ohne Fenster"
             }
             if let sublayers = layer.sublayers, !sublayers.isEmpty { text += ", \(sublayers.count) Unterebenen" }
+            var current: CALayer? = layer
+            var last = layer
+            var depth = 0
+            var blocked: String?
+            while let l = current, depth < 32 {
+                if l.isHidden || l.opacity < 0.01 {
+                    var name = NSStringFromClass(type(of: l))
+                    if let delegate = l.delegate, let cls = object_getClass(delegate) { name = NSStringFromClass(cls) }
+                    blocked = name + (l.isHidden ? " versteckt" : " durchsichtig") + " (Stufe \(depth))"
+                    break
+                }
+                last = l
+                current = l.superlayer
+                depth += 1
+            }
+            text += blocked.map { ", " + $0 } ?? ", sichtbar"
+            if blocked == nil, let window, last !== window { text += ", aber nicht im Fenster" }
             return text
         }
-        var parts: [String] = []
-        for renderer in renderers {
+        for (path, renderer) in glowRenderers(tiled: tiled, canvas: canvas) {
             var items: [String] = []
             if objectGetter(renderer, "adornmentLayer"),
                let layer = (renderer as? NSObject)?.value(forKey: "adornmentLayer") as? CALayer {
                 items.append("adornmentLayer " + layerText(layer))
             }
-            for name in ["_highlightLayer", "_strokePathsTilesLayer", "_leftKnob", "_rightKnob"] {
+            for name in ["_highlightLayer", "_leftKnob", "_rightKnob"] {
                 guard let value = ivarObject(renderer, name) else { continue }
                 if let layer = value as? CALayer {
                     items.append(name + " " + layerText(layer))
                 } else if let view = value as? UIView {
-                    var text = name + (view.isHidden ? " versteckt" : " sichtbar")
-                    text += String(format: ", alpha %.2f", Double(view.alpha))
-                    text += view.window == nil ? ", ohne Fenster" : ", \(view.convert(view.bounds, to: tiled).integral)"
-                    items.append(text)
-                } else {
-                    items.append(name + " " + NSStringFromClass(type(of: value)))
+                    items.append(name + " " + layerText(view.layer))
                 }
             }
-            parts.append(NSStringFromClass(type(of: renderer)) + ": " + items.joined(separator: "; "))
+            parts.append(path + " " + address(renderer) + ": " + items.joined(separator: "; "))
         }
         return parts.joined(separator: " | ")
+    }
+
+    /// Fürs Protokoll: Name und Typ aller Instanzvariablen von PencilKit-Klassen eines Objekts (nur gelesen: die Typen,
+    /// nicht die Werte)
+    static func ivarTypes(of object: AnyObject) -> String {
+        var items: [String] = []
+        var cls: AnyClass? = object_getClass(object)
+        while let current = cls {
+            let className = NSStringFromClass(current)
+            guard className.hasPrefix("PK") || className.hasPrefix("_PK") else { break }
+            var count: UInt32 = 0
+            if let list = class_copyIvarList(current, &count) {
+                for i in 0..<Int(count) {
+                    let name = ivar_getName(list[i]).map { String(cString: $0) } ?? "?"
+                    let type = ivar_getTypeEncoding(list[i]).map { String(cString: $0) } ?? "?"
+                    items.append(className + "." + name + " " + type)
+                }
+                free(list)
+            }
+            cls = class_getSuperclass(current)
+        }
+        return items.joined(separator: ", ")
+    }
+
+    /// Das Objekt in der Instanzvariable `name` (auch einer Oberklasse), nur wenn ihr Typ eine Klasse nennt
+    static func ivarObject(_ target: AnyObject, _ name: String) -> AnyObject? {
+        guard let cls = object_getClass(target), let ivar = class_getInstanceVariable(cls, name),
+              let typePointer = ivar_getTypeEncoding(ivar), String(cString: typePointer).hasPrefix("@\""),
+              let value = object_getIvar(target, ivar) else { return nil }
+        return value as AnyObject
     }
 
     /// Fürs Protokoll (debug/lassoxform?info): was es gibt, wo die Auswahl liegt, PencilKits Abbildungen dazu
