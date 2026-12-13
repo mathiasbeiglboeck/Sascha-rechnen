@@ -135,8 +135,9 @@ enum DebugPencilKit {
             || name == "PKCanvasView" {
             guard let cls = NSClassFromString(name) else { continue }
             let owners: [(AnyClass?, String)] = [(cls, "-"), (object_getClass(cls), "+")]
-            for (owner, prefix) in owners {
-                guard let owner else { continue }
+            for entry in owners {
+                guard let owner: AnyClass = entry.0 else { continue }
+                let prefix = entry.1
                 var n: UInt32 = 0
                 guard let list = class_copyMethodList(owner, &n) else { continue }
                 let methods = (0..<Int(n)).map { list[$0] }

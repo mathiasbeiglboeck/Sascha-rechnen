@@ -21,7 +21,8 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
 - **Lasso-Auswahl mit zwei Fingern** (Wunsch 13.12.): Zwei Finger auf oder um die Auswahl vergrößern, verkleinern und
   drehen sie wie ein Foto (unter 4° bleibt sie gerade, unter 4 % gleich groß); hebt ein Finger ab, legt PencilKit die
   Striche so ab (Rückgängig geht). Neben der Auswahl zoomen zwei Finger die Seite wie immer. Nutzt PencilKits interne
-  Verformung einer Auswahl (SelectionTransform.swift); fehlt sie auf einem iPadOS, zoomt einfach die Seite.
+  Verformung einer Auswahl (SelectionTransform.swift: PKTiledView transformingSelection…, Abbildung in Koordinaten der
+  Zeichnung; danach zeigt die App den Schein der Auswahl wieder); fehlt sie auf einem iPadOS, zoomt einfach die Seite.
 - Daten: `Dokumente/Notizbuch/<id>/` mit `meta.json`, `drawing.data` (PKDrawing über alle Seiten, 768 Punkte breites Seitenkoordinatensystem) und bei PDFs `source.pdf`. Der Ordner ist in der Dateien-App unter „Auf meinem iPad > Notizbuch“ sichtbar.
 - Übersicht, langes Drücken auf ein Dokument: Rename, Move to Folder, **Copy to Folder** (seit 7.12.: eine eigene Kopie mit
   neuer ID, Striche und PDF wie jetzt im Original, danach unabhängig; im selben Ordner heißt sie „<Name> copy“; meta.json

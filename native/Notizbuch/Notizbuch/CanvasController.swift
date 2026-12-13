@@ -1505,7 +1505,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private func reshapeEnded(cancelled: Bool) {
         guard let current = reshape else { return }
         reshape = nil
-        if cancelled { current.selection.cancel() } else { current.selection.end() }
+        let glow = cancelled ? current.selection.cancel() : current.selection.end()
         usingTool = false
         lastToolEnd = Date()
         unlockScrollingSoon()
@@ -1514,7 +1514,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             lassoPath = nil
             movedLasso = nil
         }
-        reshapeLog(cancelled ? "abgebrochen" : "fertig")
+        reshapeLog((cancelled ? "abgebrochen" : "fertig") + ", " + glow)
     }
 
     /// Protokoll „Auswahl mit zwei Fingern: …“ (im Debug-Build auch mit NSLog, also in der Ausgabe des Simulators)
@@ -3899,6 +3899,8 @@ extension CanvasController {
     /// - `info`: was PencilKit gerade hat (Methoden, Auswahl, ihre Abbildungen)
     /// - `select`: alles auswählen (ohne Menü), `undo`: Rückgängig
     /// - `use=route,convention`: das nimmt die Geste (und debug/pinch) ab jetzt, `use=default`: wieder die Vorgabe
+    /// - `glow=after|before|reselect|off`: so zeigt die Auswahl nach dem Verformen ihren Schein wieder
+    ///   (PencilKitSelection.Glow), `glow=default`: wieder die Vorgabe; `glowinfo`: wie der Schein gerade steht
     private func debugLassoTransform(_ items: [URLQueryItem]) {
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
         func has(_ name: String) -> Bool { items.contains { $0.name == name } }
@@ -3916,6 +3918,18 @@ extension CanvasController {
             return log("Rückgängig (\(could ? "ging" : "nichts da")), \(canvas.drawing.strokes.count) Striche")
         }
         if has("select") { return log(debugSelectAll()) }
+        if has("glowinfo") { return log("Schein: " + PencilKitSelection.describeGlow(canvas: canvas)) }
+        if let glow = value("glow") {
+            if glow == "default" {
+                UserDefaults.standard.removeObject(forKey: PencilKitSelection.glowKey)
+            } else if PencilKitSelection.Glow(rawValue: glow) != nil {
+                UserDefaults.standard.set(glow, forKey: PencilKitSelection.glowKey)
+            } else {
+                return log("glow=after|before|reselect|off|default")
+            }
+            let standard = PencilKitSelection.standardGlow.rawValue
+            return log("Schein nach dem Verformen: \(PencilKitSelection.glow.rawValue) (Vorgabe der App: \(standard))")
+        }
         if let use = value("use") {
             let parts = use.split(separator: ",").map(String.init)
             if use == "default" {
@@ -3936,7 +3950,8 @@ extension CanvasController {
         if let finish = value("finish") {
             guard let waiting = debugReshape else { return log("finish: kein offener Versuch") }
             debugReshape = nil
-            if finish == "cancel" { waiting.selection.cancel() } else { waiting.selection.end() }
+            let glow = finish == "cancel" ? waiting.selection.cancel() : waiting.selection.end()
+            log("finish=\(finish): \(glow)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self else { return }
                 log("finish=\(finish): " + self.debugReshapeResult(before: waiting.before, desired: waiting.desired).text)
@@ -4052,7 +4067,7 @@ extension CanvasController {
                 log("\(name): offen, weiter mit finish=end oder finish=cancel")
                 return done(preview, false)
             }
-            selection.end()
+            log("\(name): Ende, " + selection.end())
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self else { return }
                 let result = self.debugReshapeResult(before: before, desired: target)
@@ -4072,6 +4087,10 @@ extension CanvasController {
             ok = Similarity.close(t, desired)
             text += Similarity.describe(t)
             text += m.exact ? " (genau)" : " (aus Punkten)"
+        } else if m.removed == 0, m.added == 0, Similarity.close(desired, .identity) {
+            // Eingerastet auf die Ausgangslage: Dann ändert PencilKit zu Recht nichts
+            ok = true
+            text += "gar nicht (wie erwartet)"
         } else {
             text += "unbekannt"
         }
@@ -4082,6 +4101,7 @@ extension CanvasController {
         } else {
             text += "; danach keine Auswahl"
         }
+        text += "; Schein: " + PencilKitSelection.describeGlow(canvas: canvas)
         return (ok, "Ergebnis " + (ok ? "passt: " : "passt nicht: ") + text)
     }
 
