@@ -1,0 +1,5 @@
+# Einrichtung mit Schlüssel, nur in der Bau-Kopie von install-device.sh
+Shared/Setup.local.json
+build/
+xcuserdata/
+*.xcuserstate
