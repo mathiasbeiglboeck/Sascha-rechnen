@@ -90,6 +90,10 @@ struct Ask: Codable, Identifiable, Equatable {
     var claimedAtHide: Bool?
     /// Warum sie noch nicht hochging (etwa „Server-Update nötig“)
     var localNote: String?
+    /// Die Sprechblase wurde hierher gezogen (Wunsch 13.12.): ihre Mitte, in Seitenpunkten von der Ecke rechts oben der
+    /// Frage aus [dx, dy]. So wandert sie mit der Frage, wenn Seiten rücken. nil: an ihrem gewohnten Platz. Nur auf
+    /// diesem Gerät (der Server kennt das Feld nicht, andere Geräte zeigen sie, wo sie war)
+    var markAt: [Double]?
 
     var isAnswered: Bool { status == "answered" }
     var isFailed: Bool { status == "failed" }
@@ -304,6 +308,15 @@ final class AskStore: ObservableObject {
             }
         }
         refresh(doc)
+    }
+
+    /// Die Sprechblase wurde gezogen (Wunsch 13.12.): ihre neue Mitte, in Seitenpunkten von der Ecke rechts oben der Frage
+    /// aus (nil: zurück an den gewohnten Platz). Nur auf diesem Gerät, nichts geht zum Server
+    func moveMark(_ doc: UUID, _ id: String, to offset: CGPoint?) {
+        edit(doc) { list in
+            guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+            list[i].markAt = offset.map { [Double($0.x), Double($0.y)] }
+        }
     }
 
     func markSeen(_ doc: UUID, _ id: String) {
@@ -781,6 +794,8 @@ final class AskStore: ObservableObject {
                 }
                 // Gelesen bleibt gelesen, solange die Antwort dieselbe ist
                 if r.isAnswered, l.isAnswered, l.answer == r.answer { r.seen = l.seen }
+                // Wohin die Sprechblase hier gezogen wurde, weiß nur dieses Gerät
+                r.markAt = l.markAt
                 // Notizen auf gelöschten Seiten: Ihre alte Seite (für Rückgängig) kennt nur dieses Gerät
                 if let local = l.notes, local.contains(where: { $0.parked != nil }), var notes = r.notes {
                     var parked = local.filter { $0.parked != nil }

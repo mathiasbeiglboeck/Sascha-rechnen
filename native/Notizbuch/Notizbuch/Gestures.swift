@@ -169,6 +169,15 @@ final class LassoTracker: UIGestureRecognizer {
     /// Wird gerade ein Weg gezogen?
     var isTracking: Bool { tracked != nil }
 
+    /// Die laufende Berührung ist kein Weg des Lassos (sie zieht eine Sprechblase): vergessen, beim Abheben kommt nichts.
+    /// Ohne laufende Berührung nichts (eine gescheiterte Geste ohne Berührung käme nie zurück zu possible)
+    func forget() {
+        guard tracked != nil else { return }
+        tracked = nil
+        points = []
+        if state == .possible { state = .failed }
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         // Ein zweiter Finger (am iPhone: scrollen): Dieser Weg zählt nicht
         guard tracked == nil, touches.count == 1, let t = touches.first else {
@@ -218,7 +227,12 @@ final class LassoTracker: UIGestureRecognizer {
 /// Antippen einer Markierung von „Claude fragen“. Die Leinwand gibt ihr nur Berührungen, die auf einer Markierung
 /// beginnen (siehe CanvasController), und nur auf die wartet PencilKit: Bewegt sich der Pencil oder Finger mehr als
 /// 8 Punkte oder bleibt er länger als 0,6 s liegen, scheitert die Geste, und PencilKit schreibt oder wählt aus wie
-/// sonst. Scrollen und Zoomen warten nie
+/// sonst. Scrollen und Zoomen warten nie.
+///
+/// Auf einer Sprechblase (`touchCanDrag`) wird aus langem Drücken Ziehen (Wunsch 13.12.: die Sprechblasen nach dem Ask
+/// verschieben): Bleibt der Finger oder Pencil 0,4 s still liegen, beginnt die Geste (`dragging`, began), meldet jede
+/// Bewegung (changed) und endet beim Loslassen (ended). Dann schreibt PencilKit nichts, und die Seite scrollt und zoomt
+/// nicht (die Geste verhindert beides, sobald sie beginnt); ein zweiter Finger bricht das Ziehen ab (cancelled)
 final class MarkTapGesture: UIGestureRecognizer {
     /// PencilKits Zeichnen (auch das Lasso): wartet auf diese Geste
     weak var drawing: UIGestureRecognizer?
@@ -226,16 +240,30 @@ final class MarkTapGesture: UIGestureRecognizer {
     /// dann wartet PencilKit: Ein Finger oder Handballen am iPad hielte sonst jeden Strich des Pencils auf. Setzt der
     /// Delegate, bevor UIKit nach dem Warten fragt
     var touchCanDraw = true
+    /// Beginnt die Berührung auf einer Sprechblase, die sich ziehen lässt (nicht auf einem Knopf einer Lücke oder einer
+    /// Notiz, nicht im Nur-Sehen-Modus)? Setzt der Delegate wie touchCanDraw
+    var touchCanDrag = false
+    /// Die Geste zieht gerade eine Sprechblase (began, changed, ended oder cancelled); sonst meldet sie nur ein
+    /// Antippen (ended)
+    private(set) var dragging = false
     private var tracked: UITouch?
     private var start = CGPoint.zero
     private var timeout: DispatchWorkItem?
+    private var hold: DispatchWorkItem?
 
     static let slop: CGFloat = 8
     static let maxDuration: TimeInterval = 0.6
+    /// So lange liegt der Finger oder Pencil still auf einer Sprechblase, bis sie sich zum Ziehen abhebt
+    static let holdDuration: TimeInterval = 0.4
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard tracked == nil, touches.count == 1, let t = touches.first else {
-            if state == .possible { state = .failed }
+            // Ein zweiter Finger (Scrollen, Zoomen): kein Antippen, und Ziehen bricht ab
+            if dragging, state == .began || state == .changed {
+                state = .cancelled
+            } else if state == .possible {
+                state = .failed
+            }
             return
         }
         tracked = t
@@ -246,21 +274,43 @@ final class MarkTapGesture: UIGestureRecognizer {
         }
         timeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxDuration, execute: work)
+        guard touchCanDrag else { return }
+        let lift = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .possible, self.tracked != nil else { return }
+            self.dragging = true
+            self.state = .began
+        }
+        hold = lift
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdDuration, execute: lift)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let t = tracked, touches.contains(t), state == .possible else { return }
+        guard let t = tracked, touches.contains(t) else { return }
+        if dragging {
+            if state == .began || state == .changed { state = .changed }
+            return
+        }
+        guard state == .possible else { return }
         let p = t.location(in: view)
         if hypot(p.x - start.x, p.y - start.y) > Self.slop { state = .failed }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let t = tracked, touches.contains(t), state == .possible else { return }
+        guard let t = tracked, touches.contains(t) else { return }
+        if dragging {
+            if state == .began || state == .changed { state = .ended }
+            return
+        }
+        guard state == .possible else { return }
         state = .ended
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        if state == .possible { state = .failed }
+        if dragging, state == .began || state == .changed {
+            state = .cancelled
+        } else if state == .possible {
+            state = .failed
+        }
     }
 
     override func reset() {
@@ -268,7 +318,11 @@ final class MarkTapGesture: UIGestureRecognizer {
         tracked = nil
         timeout?.cancel()
         timeout = nil
+        hold?.cancel()
+        hold = nil
+        dragging = false
         touchCanDraw = true
+        touchCanDrag = false
     }
 
     /// PencilKit (Stift und Lasso) wartet, ob es ein Antippen wird; Scrollen, Zoomen, Schweben und die eigenen
@@ -285,9 +339,11 @@ final class MarkTapGesture: UIGestureRecognizer {
         return (name.hasPrefix("PK") || name.hasPrefix("_PK")) && !name.contains("PencilObserver")
     }
 
+    /// Ein Antippen hält Scrollen und Zoomen nie auf; beginnt das Ziehen einer Sprechblase, scheitern sie (die Seite
+    /// bleibt stehen, solange die Blase dem Finger folgt)
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
         if preventedGestureRecognizer is UIPanGestureRecognizer || preventedGestureRecognizer is UIPinchGestureRecognizer {
-            return false
+            return dragging
         }
         return super.canPrevent(preventedGestureRecognizer)
     }

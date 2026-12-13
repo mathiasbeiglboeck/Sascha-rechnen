@@ -13,6 +13,11 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
 - iPad (ab iPadOS 26) in der Zeile oben: Antippen der **Uhrzeit** führt zu den Notizbüchern, des **Datums** blendet Leiste
   und Tabs aus und wieder ein (Drücken am Pencil Pro und erneutes Öffnen bringen sie auch zurück), von **WLAN und Akku**
   wechselt es zwischen Stift und Radierer.
+- iPad: Der Knopf ganz rechts in der Leiste wechselt zum **Minimalmenü** (Wunsch 13.12., für iPads ohne Pencil Pro): vier
+  kleine Symbole ganz am linken Rand, ihre Mitte auf 2/3 der Höhe (von unten): Stift, Radierer, Lasso und zurück zur
+  ganzen Leiste. Das Gerät merkt sich, welches Menü gilt; Datum und Drücken blenden auch das Minimalmenü aus.
+- **Sprechblasen** von „Claude fragen“: lang drücken (0,4 s), dann ziehen verschiebt sie (Wunsch 13.12.). Sie bleiben an
+  dieser Stelle relativ zu ihrer Frage; das merkt sich nur dieses Gerät.
 - Daten: `Dokumente/Notizbuch/<id>/` mit `meta.json`, `drawing.data` (PKDrawing über alle Seiten, 768 Punkte breites Seitenkoordinatensystem) und bei PDFs `source.pdf`. Der Ordner ist in der Dateien-App unter „Auf meinem iPad > Notizbuch“ sichtbar.
 - Übersicht, langes Drücken auf ein Dokument: Rename, Move to Folder, **Copy to Folder** (seit 7.12.: eine eigene Kopie mit
   neuer ID, Striche und PDF wie jetzt im Original, danach unabhängig; im selben Ordner heißt sie „<Name> copy“; meta.json

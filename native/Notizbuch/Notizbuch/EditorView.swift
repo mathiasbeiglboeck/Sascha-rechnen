@@ -47,9 +47,11 @@ final class ToolState: ObservableObject {
     /// iPad mini ohne Drücken am Pencil). Uhrzeit, Datum und Akku bleiben dabei stehen, die Tabs gehen mit der Leiste.
     /// Nicht in Walters App: Dort bleibt die Leiste immer stehen (Wunsch 9.12.)
     @Published var barHidden = false
-    /// Am iPad wählbar: eingeklappte Leiste mit nur Radierer und Ausklappen (für Stifte ohne Drücken, z. B. am
-    /// iPad mini mit dem einfachen Pencil). Bleibt auf dem Gerät gespeichert. Walters App hat kein Einklappen und
-    /// startet immer ausgeklappt, auch wenn ein früherer Build sie eingeklappt gespeichert hat
+    /// Am iPad wählbar: statt der Leiste oben das Minimalmenü am linken Rand (MiniMenu: Stift, Radierer, Lasso und
+    /// zurück zur ganzen Leiste; Wunsch 13.12., für iPads ohne Drücken am Pencil Pro, etwa das iPad mini mit dem
+    /// einfachen Pencil; davor eine eingeklappte Leiste oben mit nur dem Radierer). Bleibt auf dem Gerät gespeichert.
+    /// Walters App hat kein Einklappen und startet immer ausgeklappt, auch wenn ein früherer Build sie eingeklappt
+    /// gespeichert hat
     @Published var menuCollapsed = !Edition.isWalter && UserDefaults.standard.bool(forKey: "menuCollapsed") {
         didSet { UserDefaults.standard.set(menuCollapsed, forKey: "menuCollapsed") }
     }
@@ -137,12 +139,11 @@ final class ToolState: ObservableObject {
         show(n > 0 ? "Removed Claude's notes" : "No notes from Claude in this document")
     }
 
-    /// Pencil Pro zweimal hin und her gedreht: Lasso ↔ Stift (Wunsch 25.11.). Der Hinweis kommt auch bei eingeklappter
-    /// Leiste: Sie zeigt nur den Radierer, Lasso und Stift sähen dort gleich aus
+    /// Pencil Pro zweimal hin und her gedreht: Lasso ↔ Stift (Wunsch 25.11.). Ohne sichtbare Leiste sagt ein Hinweis,
+    /// was jetzt gilt (das Minimalmenü zeigt Lasso und Stift selbst)
     func toggleLasso() {
         mode = mode == .lasso ? .pen : .lasso
-        let collapsed = UIDevice.current.userInterfaceIdiom == .pad && menuCollapsed
-        guard menusHidden || barHidden || collapsed else { return }
+        guard menusHidden || barHidden else { return }
         show(mode == .lasso ? "Lasso" : "Pen", seconds: 0.9)
     }
 
@@ -189,11 +190,12 @@ struct EditorView: View {
     private var tabsShown: Bool { !tools.menusHidden && !tools.barHidden && !collapsed && !tabs.ids.isEmpty }
     /// Was über der Leiste steht: am iPad die eigene Zeile, am iPhone die Tabs
     private var aboveBar: CGFloat { ownStatusLine ? StatusLine.height : (tabsShown ? Self.tabRowHeight : 0) }
-    /// Hinweise stehen unter der Leiste; ohne sie gleich unter der eigenen Zeile, ohne Menüs ganz oben
+    /// Hinweise stehen unter der Leiste; ohne sie (auch mit dem Minimalmenü) gleich unter der eigenen Zeile, ohne Menüs
+    /// ganz oben
     private var flashTop: CGFloat {
         if tools.menusHidden { return 10 }
         let find: CGFloat = tools.findShown ? FindBar.height + 6 : 0
-        return (tools.barHidden ? aboveBar + 10 : 64 + aboveBar) + find
+        return (tools.barHidden || collapsed ? aboveBar + 10 : 64 + aboveBar) + find
     }
 
     // Antippen in der eigenen Zeile am iPad (Wunsch 25.11.)
@@ -229,7 +231,8 @@ struct EditorView: View {
                                 TabStrip(tabs: tabs)
                                     .transition(.opacity)
                             }
-                            if !tools.barHidden {
+                            // Mit dem Minimalmenü steht oben keine Leiste, nur die eigene Zeile
+                            if !tools.barHidden && !collapsed {
                                 ToolBar(tools: tools, onClose: { tabs.closeEditor() },
                                         canSearch: tabs.activeDocument?.kind == .pdf)
                                     .padding(.horizontal, 12)
@@ -259,10 +262,21 @@ struct EditorView: View {
                     }
                 }
             }
+            // Minimalmenü am linken Rand: wie die Leiste aus mit dem Datum und dem Drücken am Pencil Pro
+            .overlay {
+                if collapsed && !tools.menusHidden && !tools.barHidden {
+                    GeometryReader { geo in
+                        MiniMenu(tools: tools)
+                            .position(x: MiniMenu.width / 2, y: geo.size.height * (1 - MiniMenu.heightFraction))
+                    }
+                    .ignoresSafeArea()
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+            }
             .background {
                 // Je Tab und Wechsel eine eigene Leinwand: Die vorige ist da schon geschlossen (TabsModel). Platz für
-                // die Tab-Zeile (am iPad die eigene Zeile) hat sie immer, auch bei eingeklappter Leiste: Die Zeile
-                // kommt und geht ohne neue Leinwand (Ausklappen, Menüs ein), ihr Rand oben gilt aber ab dem Öffnen
+                // die Tab-Zeile (am iPad die eigene Zeile) hat sie immer, auch mit dem Minimalmenü: Die Zeile
+                // kommt und geht ohne neue Leinwand (ganze Leiste, Menüs ein), ihr Rand oben gilt aber ab dem Öffnen
                 if let doc = tabs.activeDocument {
                     CanvasRepresentable(doc: doc, store: store, sync: sync, tools: tools,
                                         start: tabs.viewport(for: doc.id),
@@ -307,7 +321,7 @@ struct EditorView: View {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
             // debug/tool?mode=pen|eraser|lasso|pointer&edit: Werkzeug wie in der Leiste wählen (edit: wie „Bearbeiten“);
-            // &width=0…4, &overview=1|0 (Seitenübersicht), &overviewtap=N, &collapsed=1|0 (eingeklappte Leiste), &menus=0|1 (Menüs aus/an),
+            // &width=0…4, &overview=1|0 (Seitenübersicht), &overviewtap=N, &collapsed=1|0 (Minimalmenü links), &menus=0|1 (Menüs aus/an),
             // &bar=0|1 (Leiste aus/an wie mit dem Datum)
             if url.path == "/tool" {
                 switch value("mode") {
@@ -449,9 +463,7 @@ struct ToolBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if isPad && tools.menuCollapsed {
-            collapsedBar
-        } else if sizeClass == .compact {
+        if sizeClass == .compact {
             // Am iPhone (und in schmalen Fenstern am iPad) über die ganze Breite: Jedes Feld wird so breit, wie Platz
             // ist, und so hoch wie die Leiste, das Tippen geht leichter
             bar(spacing: 0, compact: true, wide: true)
@@ -517,13 +529,14 @@ struct ToolBar: View {
                 divider
                 Button { tools.viewOnly = true } label: { Image(systemName: "eye").cell(wide) }
             }
-            // Einklappen nur in Mathias' App: In Walters App bleibt die Leiste immer ganz (Wunsch 9.12.)
+            // Zum Minimalmenü am linken Rand, nur in Mathias' App: In Walters App bleibt die Leiste immer ganz (Wunsch
+            // 9.12.)
             if isPad && !Edition.isWalter {
                 divider
                 Button { tools.menuCollapsed = true } label: {
                     Image(systemName: "arrow.down.right.and.arrow.up.left").cell(wide)
                 }
-                .accessibilityLabel("Collapse Toolbar")
+                .accessibilityLabel("Minimal Menu")
             }
             }
         }
@@ -563,22 +576,6 @@ struct ToolBar: View {
     }
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-
-    /// Eingeklappt: nur Radierer (an/aus) und Ausklappen
-    private var collapsedBar: some View {
-        HStack(spacing: 10) {
-            eraserButton
-            Button { tools.menuCollapsed = false } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right").padding(5)
-            }
-            .accessibilityLabel("Expand Toolbar")
-        }
-        .font(.body)
-        .tint(.primary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .barBackground()
-    }
 
     /// Lupe: Suchfeld auf und zu. Cmd+F öffnet es immer (und gibt ihm die Eingabe), daher ein eigener unsichtbarer Knopf
     private func searchButton(_ wide: Bool) -> some View {
@@ -797,6 +794,64 @@ struct ToolBar: View {
             }
         }
         return Image(uiImage: image.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
+    }
+}
+
+/// Minimalmenü am iPad (Wunsch 13.12.: „Für die iPads, bei denen kein Pencil Pro ist, der auf Drücken reagiert, wäre es
+/// schön, wenn man umschalten kann zwischen dem vollen Menü und einem Minimalmenü“, darin nur Stift, Radierer, Lasso und
+/// zurück zum großen Menü, „auf der linken Seite des Blattes ungefähr in 2/3 Höhe und 4 eher kleine Icons … ganz am
+/// linken Rand“). Kleine Symbole untereinander in einer Spalte, die am Rand anliegt (rechts abgerundet); ihre Mitte steht
+/// auf 2/3 der Fensterhöhe, von unten gemessen. Das aktuelle Werkzeug ist hinterlegt (den Zeigestift gibt es nur in der
+/// ganzen Leiste, dann keins). Der Radierer wie in der Leiste: Antippen schaltet ihn ein und aus, lang drücken zeigt
+/// „Remove Claude's Notes“. Farbe und Dicke bleiben, wie sie in der ganzen Leiste eingestellt sind
+struct MiniMenu: View {
+    @ObservedObject var tools: ToolState
+
+    /// Breite der Spalte samt Rand (EditorView legt sie damit an den Rand)
+    static let width: CGFloat = 40
+    /// Wo ihre Mitte steht: Anteil der Fensterhöhe, von unten gemessen
+    static let heightFraction: CGFloat = 2.0 / 3.0
+    private static let cell: CGFloat = 32
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Button { tools.mode = .pen } label: { symbol("pencil.tip", active: tools.mode == .pen) }
+                .accessibilityLabel("Pen")
+            Menu {
+                Button(role: .destructive) { tools.removeClaudeNotes() } label: {
+                    Label("Remove Claude's Notes", systemImage: "eraser.line.dashed")
+                }
+            } label: {
+                symbol("eraser", active: tools.mode == .eraser)
+            } primaryAction: {
+                tools.mode = tools.mode == .eraser ? .pen : .eraser
+            }
+            .menuIndicator(.hidden)
+            .accessibilityLabel("Eraser")
+            Button { tools.mode = tools.mode == .lasso ? .pen : .lasso } label: {
+                symbol("lasso", active: tools.mode == .lasso)
+            }
+            .accessibilityLabel("Lasso")
+            Button { tools.menuCollapsed = false } label: {
+                symbol("arrow.up.left.and.arrow.down.right", active: false)
+            }
+            .accessibilityLabel("Full Toolbar")
+        }
+        .tint(.primary)
+        .padding(.vertical, 4)
+        .padding(.leading, 2)
+        .padding(.trailing, Self.width - Self.cell - 2)
+        .background(.regularMaterial,
+                    in: UnevenRoundedRectangle(bottomTrailingRadius: 12, topTrailingRadius: 12, style: .continuous))
+        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+    }
+
+    private func symbol(_ name: String, active: Bool) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15))
+            .frame(width: Self.cell, height: Self.cell)
+            .background(active ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
     }
 }
 

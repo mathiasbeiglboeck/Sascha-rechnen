@@ -121,6 +121,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// Stand der Suche fürs Feld unter der Leiste („3 of 12“ …)
     var onFindStatus: (FindStatus) -> Void = { _ in }
     private let askTap = MarkTapGesture()
+    /// Die Sprechblase, die gerade gezogen wird, und wo der Finger oder Pencil sie gepackt hat (Abstand zu ihrer Mitte)
+    private var markDrag: (id: String, grip: CGPoint)?
     private var askWatch: AnyCancellable?
     private weak var answerCard: AnswerCardController?
     /// Beantwortete Fragen beim letzten Zeichnen der Markierungen (nil: noch nie gezeichnet)
@@ -3277,22 +3279,33 @@ extension CanvasController: UIGestureRecognizerDelegate {
         let canDraw = !viewOnly && (touch.type == .pencil || !isPad)
         // Knöpfe an einer Lücke („Typeset“, „×“): mit Pencil und Finger, wie die Sprechblasen
         if gapOverlay.button(at: touch.location(in: canvas), padding: canDraw ? 2 : 10) != nil {
-            if askTap.state == .possible { askTap.touchCanDraw = canDraw }
+            if askTap.state == .possible {
+                askTap.touchCanDraw = canDraw
+                askTap.touchCanDrag = false
+            }
             return true
         }
         // Eine Notiz von Claude öffnet ihre Karte nur mit einer Berührung, die nicht schreibt (Finger am iPad): Mit
         // dem Pencil schreibt man auf sie wie auf die Seite
         if !canDraw, askOverlay.mark(at: touch.location(in: canvas), padding: 10) == nil,
            notesOverlay.hit(touch.location(in: notesOverlay)) != nil {
-            if askTap.state == .possible { askTap.touchCanDraw = false }
+            if askTap.state == .possible {
+                askTap.touchCanDraw = false
+                askTap.touchCanDrag = false
+            }
             return true
         }
         guard askOverlay.mark(at: touch.location(in: canvas), padding: canDraw ? 2 : 10) != nil else { return false }
-        if askTap.state == .possible { askTap.touchCanDraw = canDraw }
+        if askTap.state == .possible {
+            askTap.touchCanDraw = canDraw
+            // Lang drücken und ziehen verschiebt die Sprechblase (nicht im Nur-Sehen-Modus)
+            askTap.touchCanDrag = !viewOnly
+        }
         return true
     }
 
     @objc private func handleAskTap(_ g: MarkTapGesture) {
+        if g.dragging { return dragMark(g) }
         guard g.state == .ended else { return }
         if let hit = gapOverlay.button(at: g.location(in: canvas), padding: 10) {
             gapButtonTapped(hit.id, hit.kind)
@@ -3301,6 +3314,51 @@ extension CanvasController: UIGestureRecognizerDelegate {
         } else if let note = notesOverlay.hit(g.location(in: notesOverlay)) {
             showAnswer(note.ask, note: note)
         }
+    }
+
+    /// Eine Sprechblase lang drücken und ziehen (Wunsch 13.12.: „die Sprechblasen, die nach dem Ask erscheinen,
+    /// verschieben“): Sie hebt sich ab, folgt dem Finger oder Pencil und bleibt, wo sie losgelassen wird, an derselben
+    /// Stelle relativ zu ihrer Frage (Ask.markAt, nur auf diesem Gerät). Dabei scrollt und zoomt die Seite nicht, und der
+    /// Weg zählt nicht als Lasso
+    private func dragMark(_ g: MarkTapGesture) {
+        let p = g.location(in: canvas)
+        switch g.state {
+        case .began:
+            guard let id = askOverlay.mark(at: p, padding: 10), let mark = askOverlay.view(for: id) else { return }
+            lassoTracker.forget()
+            lockScrolling()
+            markDrag = (id, CGPoint(x: mark.center.x - p.x, y: mark.center.y - p.y))
+            askOverlay.lift(id)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #if DEBUG
+            NSLog("Asks-Debug: Sprechblase %@ abgehoben", String(id.prefix(8)))
+            #endif
+        case .changed:
+            guard let drag = markDrag else { return }
+            askOverlay.move(drag.id, center: CGPoint(x: p.x + drag.grip.x, y: p.y + drag.grip.y))
+        case .ended:
+            guard let drag = markDrag else { return }
+            dropMark(drag.id, center: CGPoint(x: p.x + drag.grip.x, y: p.y + drag.grip.y))
+        default:
+            // Abgebrochen (zweiter Finger, Anruf …): zurück, wo sie vorher war
+            guard let drag = markDrag else { return }
+            markDrag = nil
+            askOverlay.drop(drag.id, offset: nil, keep: true)
+            unlockScrollingSoon()
+        }
+    }
+
+    /// Die gezogene Sprechblase `id` wird bei `center` (Inhaltspunkte der Leinwand) losgelassen
+    private func dropMark(_ id: String, center: CGPoint) {
+        markDrag = nil
+        let offset = askOverlay.offset(id, droppedAt: center)
+        askOverlay.drop(id, offset: offset, keep: offset == nil)
+        if let offset { sync.asks.moveMark(doc.id, id, to: offset) }
+        unlockScrollingSoon()
+        #if DEBUG
+        NSLog("Asks-Debug: Sprechblase %@ losgelassen, Mitte %.1f, %.1f Seitenpunkte von der Ecke der Frage",
+              String(id.prefix(8)), Double(offset?.x ?? .nan), Double(offset?.y ?? .nan))
+        #endif
     }
 
     /// Karte mit der Antwort: am iPad neben der Markierung, am iPhone von unten (halb hoch, die Seite bleibt
@@ -3739,6 +3797,12 @@ extension CanvasController {
     ///   untereinander), nachdem PencilKit fertig ist
     /// - `debug/gaptap?id=&kind=close|typeset`: wie Antippen eines Knopfs an einer Lücke
     /// - `debug/gapink?id=&lines=N`: Probeschrift in eine Lücke (eigene Striche)
+    /// - `debug/pkdump[?filter=…]`: Klassen und Methoden von PencilKit rund um die Lasso-Auswahl und die Ansichten unter
+    ///   der Leinwand (DebugPencilKit, Protokoll „PK-Dump: …“)
+    /// - `debug/markask?page=N[&x=&y=&w=&h=]`: eine beantwortete Frage nur auf diesem Gerät (ohne Server, ohne Bilder),
+    ///   Rechteck in Seitenpunkten (Vorgabe 300, 200, 160, 40): eine blaue Sprechblase zum Prüfen
+    /// - `debug/markmove?ask=…&dx=&dy=` (Bildschirmpunkte, Vorgabe 0, 60): wie lang drücken und die Sprechblase so weit
+    ///   ziehen; `&reset`: zurück an ihren gewohnten Platz. Protokoll mit der Stelle danach
     func debugCommand(_ url: URL) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
@@ -4022,6 +4086,10 @@ extension CanvasController {
                          Double(r.minY), Double(r.height))
         case "/lassoall":
             return debugLassoAll()
+        case "/pkdump":
+            // Was PencilKit intern für eine Lasso-Auswahl hat (Wunsch 13.12.: mit zwei Fingern skalieren und drehen),
+            // Protokoll „PK-Dump: …“; &filter=wort,wort (Vorgabe select,transform,lasso,drag)
+            return DebugPencilKit.dump(canvas: canvas, filter: value("filter"))
         case "/menu":
             // Die Claude-Einträge im Menü einer Auswahl (Edit, Suggestion nur in LaTeX-Dokumenten)
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "
@@ -4124,6 +4192,36 @@ extension CanvasController {
                     log("\(url.path) nach 1,5 s: Editor \(editor), Karte \(self?.answerCard == nil ? "zu" : "offen")")
                 }
             }
+        case "/markask":
+            guard k > 0, let n = value("page").flatMap({ Int($0) }), layout.frames.indices.contains(n) else {
+                return log("markask: keine solche Seite")
+            }
+            func number(_ name: String, _ fallback: Double) -> Double {
+                guard let v = value(name).flatMap({ Double($0) }), v.isFinite, abs(v) < 1e5 else { return fallback }
+                return v
+            }
+            let anchor = AskAnchor(page: n, x: number("x", 300), y: number("y", 200), w: max(number("w", 160), 0),
+                                   h: max(number("h", 40), 0))
+            let ask = Ask(id: UUID().uuidString, status: "answered", anchor: anchor, pv: currentPagesVersion,
+                          effort: "quick", created: Date().timeIntervalSince1970,
+                          answer: "Test answer (debug/markask)", from: "debug")
+            sync.asks.add(doc.id, ask)
+            log("markask: \(ask.id.prefix(8)) auf Seite \(n) bei \(Int(anchor.x)), \(Int(anchor.y))")
+        case "/markmove":
+            guard let id = pick(), let mark = askOverlay.view(for: id) else { return log("markmove: keine Markierung") }
+            if has("reset") {
+                sync.asks.moveMark(doc.id, id, to: nil)
+                log("markmove: \(id.prefix(8)) zurück an den gewohnten Platz")
+            } else {
+                let dx = value("dx").flatMap { Double($0) }.map { CGFloat($0) } ?? 0
+                let dy = value("dy").flatMap { Double($0) }.map { CGFloat($0) } ?? 60
+                let before = mark.frame
+                let center = CGPoint(x: mark.center.x + dx, y: mark.center.y + dy)
+                askOverlay.lift(id)
+                askOverlay.move(id, center: center)
+                dropMark(id, center: center)
+                log("markmove: \(id.prefix(8)) von \(before) nach \(mark.frame)")
+            }
         case "/dismissprobe":
             _ = Self.dismissProbe
             return log("dismissprobe: an")
@@ -4158,6 +4256,7 @@ extension CanvasController {
                 "\(a.id.prefix(8)) \(a.status) Seite \(a.anchor.page) pv \(a.pv)"
                     + (a.hidden == true ? " versteckt" : "") + (a.deleting == true ? " löscht" : "")
                     + (a.moved == true ? " verschoben" : "") + (a.localNote.map { " (\($0))" } ?? "")
+                    + (a.markAt.flatMap { $0.count == 2 ? " Blase \(Int($0[0])), \(Int($0[1]))" : nil } ?? "")
             }
             log("Stand: pv \(self.currentPagesVersion), \(self.layout.frames.count) Seiten, "
                 + "\(self.askOverlay.subviews.count) Markierungen: " + state.joined(separator: "; "))

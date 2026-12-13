@@ -5,8 +5,11 @@ import UIKit
 /// gelesen ist); orange, wenn es nicht geklappt hat.
 ///
 /// Liegt im Scrollbereich der Leinwand über der Tinte, wird aber nicht mitskaliert: Die Blasen bleiben bei jedem
-/// Zoom gleich groß, nur ihre Stelle folgt den Seiten (`layout(scale:)`). Nur Anzeige: Antippen erkennt die
-/// Leinwand (MarkTapGesture). Gehört nie zur Zeichnung, also auch nicht in Export, Briefkasten oder Teilen.
+/// Zoom gleich groß, nur ihre Stelle folgt den Seiten (`layout(scale:)`). Nur Anzeige: Antippen und Ziehen erkennt
+/// die Leinwand (MarkTapGesture). Gehört nie zur Zeichnung, also auch nicht in Export, Briefkasten oder Teilen.
+///
+/// Eine Blase lässt sich verschieben (Wunsch 13.12.): lang drücken, dann ziehen. Ihre Mitte steht danach an einer
+/// festen Stelle relativ zur Frage (`Ask.markAt`, Seitenpunkte), sie wandert also mit, wenn die Seiten rücken.
 final class AskOverlay: UIView {
     static let size: CGFloat = 26
 
@@ -15,6 +18,10 @@ final class AskOverlay: UIView {
     private var anchors: [String: CGPoint] = [:]
     /// Rechteck der Frage in Seitenpunkten (für die Hervorhebung, solange ihre Karte offen ist)
     private var rects: [String: CGRect] = [:]
+    /// Hierher gezogene Blasen: ihre Mitte in Seitenpunkten von der Ecke rechts oben der Frage aus (Ask.markAt)
+    private var offsets: [String: CGPoint] = [:]
+    /// Die Blase, die gerade gezogen wird: Sie bleibt, wo der Finger oder Pencil sie hat, bis sie losgelassen wird
+    private(set) var dragging: String?
     /// Von oben nach unten
     private var order: [String] = []
     private var scale: CGFloat = 0
@@ -46,6 +53,11 @@ final class AskOverlay: UIView {
             keep.insert(ask.id)
             anchors[ask.id] = CGPoint(x: rect.maxX, y: rect.minY)
             rects[ask.id] = rect
+            if let at = ask.markAt, at.count == 2, at.allSatisfy({ $0.isFinite }) {
+                offsets[ask.id] = CGPoint(x: at[0], y: at[1])
+            } else {
+                offsets[ask.id] = nil
+            }
             let mark = marks[ask.id] ?? {
                 let m = AskMarkView()
                 addSubview(m)
@@ -59,6 +71,8 @@ final class AskOverlay: UIView {
             marks[id] = nil
             anchors[id] = nil
             rects[id] = nil
+            offsets[id] = nil
+            if dragging == id { dragging = nil }
         }
         order = keep.sorted { (anchors[$0]?.y ?? 0, $0) < (anchors[$1]?.y ?? 0, $1) }
         if let highlighted, !keep.contains(highlighted) { self.highlighted = nil }
@@ -75,15 +89,66 @@ final class AskOverlay: UIView {
         var placed: [CGRect] = []
         for id in order {
             guard let a = anchors[id], let mark = marks[id] else { continue }
+            // Die gezogene Blase bleibt beim Finger oder Pencil, die anderen weichen ihr nicht aus
+            if id == dragging { continue }
             var f = CGRect(x: a.x * s + 4, y: a.y * s - 4, width: w, height: w)
-            // Kein Platz rechts der Frage: über ihr rechtem Ende
-            if f.minX > maxX { f.origin = CGPoint(x: maxX, y: a.y * s - w - 4) }
+            if let o = offsets[id] {
+                // Hierher gezogen: ihre Mitte an dieser Stelle, aber nie über den Rand der Seite hinaus
+                f.origin = CGPoint(x: min(max((a.x + o.x) * s - w / 2, 0), maxX + 2), y: max((a.y + o.y) * s - w / 2, 0))
+            } else if f.minX > maxX {
+                // Kein Platz rechts der Frage: über ihr rechtem Ende
+                f.origin = CGPoint(x: maxX, y: a.y * s - w - 4)
+            }
             // Nicht übereinander: die nächste darunter
             while let hit = placed.first(where: { $0.intersects(f) }) { f.origin.y = hit.maxY + 4 }
             mark.frame = f
             placed.append(f)
         }
         updateHighlight()
+    }
+
+    // MARK: Ziehen (Wunsch 13.12.)
+
+    /// Die Blase hebt sich ab: etwas größer, mit mehr Schatten, über den anderen
+    func lift(_ id: String) {
+        guard let mark = marks[id] else { return }
+        dragging = id
+        bringSubviewToFront(mark)
+        UIView.animate(withDuration: 0.15) {
+            mark.transform = CGAffineTransform(scaleX: 1.3, y: 1.3)
+            mark.layer.shadowOpacity = 0.35
+            mark.layer.shadowRadius = 5
+        }
+    }
+
+    /// Die gezogene Blase folgt: `center` in Inhaltspunkten der Leinwand
+    func move(_ id: String, center: CGPoint) {
+        guard id == dragging, let mark = marks[id] else { return }
+        mark.center = center
+    }
+
+    /// Wo die Mitte der gezogenen Blase hinkommt, wenn sie bei `center` (Inhaltspunkte der Leinwand) losgelassen wird:
+    /// in Seitenpunkten von der Ecke rechts oben ihrer Frage aus (nil: keine solche Blase)
+    func offset(_ id: String, droppedAt center: CGPoint) -> CGPoint? {
+        guard let a = anchors[id], scale > 0 else { return nil }
+        return CGPoint(x: center.x / scale - a.x, y: center.y / scale - a.y)
+    }
+
+    /// Losgelassen: wieder normal groß, an der neuen Stelle `offset` (wie `offset(_:droppedAt:)`; nil: zurück an den
+    /// gewohnten Platz), oder abgebrochen (`keep`: die Stelle bleibt, wie sie vor dem Ziehen war). Die Frage selbst
+    /// (`Ask.markAt`) ändert der Aufrufer; `set` übernimmt danach dieselbe Stelle
+    func drop(_ id: String, offset: CGPoint?, keep: Bool = false) {
+        guard dragging == id else { return }
+        dragging = nil
+        if !keep { offsets[id] = offset }
+        if let mark = marks[id] {
+            UIView.animate(withDuration: 0.15) {
+                mark.transform = .identity
+                mark.layer.shadowOpacity = 0.2
+                mark.layer.shadowRadius = 2
+            }
+        }
+        if scale > 0 { layout(scale: scale) }
     }
 
     /// Markierung unter `p` (Inhaltspunkte der Leinwand), mit `padding` Punkten Spielraum für den Finger

@@ -12,7 +12,7 @@ struct StatusLine: View {
     static let height: CGFloat = 28
 
     @ObservedObject var tabs: TabsModel
-    /// Tabs zeigen (nicht bei eingeklappter Leiste)
+    /// Tabs zeigen (nicht mit dem Minimalmenü)
     let showTabs: Bool
     @ObservedObject var device = DeviceStatus.shared
     /// Antippen der Uhrzeit, des Datums, von WLAN und Akku (nil: nichts, etwa über der Seitenübersicht)
