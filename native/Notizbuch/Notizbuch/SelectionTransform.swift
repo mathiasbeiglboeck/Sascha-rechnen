@@ -249,13 +249,17 @@ final class PencilKitSelection {
     /// Was nach dem Verformen mit der Auswahl geschieht. PKTiledView transformingSelectionBegan lässt PencilKit den Schein
     /// der Auswahl verstecken (PKSelectionView _dragWillBegin → PKSelectionGlowRenderer _didBeginDraggingSelection), und
     /// …Ended zeigt ihn nicht wieder; auch wenn man ihn wieder zeigt, hätte er die Form vom Auswählen (er bewegt sich nur
-    /// mit dem Rahmen der Auswahl mit, Runde 2 am 13.12.). Darum:
-    /// - `reselect` (Vorgabe): sobald PencilKit die verformten Striche abgelegt hat (sie bekommen dabei neue IDs), die
-    ///   Auswahl leeren und gleich wieder genau diese Striche auswählen (PKCanvasView selectedStrokeIDs): PencilKit baut
-    ///   sie neu auf, mit einer Markierung, die zu ihnen passt. Die Auswahl bleibt, zwei Finger können weitermachen
-    /// - `deselect`: dann die Auswahl beenden (keine Markierung, keine Auswahl)
-    /// - `end`: _didEndDraggingSelection an den Schein-Renderern, die an der Ansicht der Auswahl hängen
-    /// - `off`: nichts (die Auswahl bleibt, unsichtbar)
+    /// mit dem Rahmen der Auswahl mit, Runde 2 am 13.12.). Die Auswahl bliebe also unsichtbar. Varianten:
+    /// - `deselect` (Vorgabe): danach die Auswahl beenden (keine Markierung, keine Auswahl); für eine weitere Änderung
+    ///   wählt man neu aus
+    /// - `reselect`: die Auswahl leeren und dieselben Striche wieder auswählen (PKCanvasView selectedStrokeIDs). Wirkt
+    ///   nicht (Runde 3, 13.12.): selectedStrokeIDs nennt auch nach dem Ablegen die alten IDs, und Setzen erzeugt keine
+    ///   sichtbare Auswahl; danach ist sie weg
+    /// - `end`: _didEndDraggingSelection an den Schein-Renderern; zeigt nichts (der Renderer an der Auswahl-Ansicht ist
+    ///   derselbe wie der von PKSelectionInteraction)
+    /// - `off`: nichts (die Auswahl bleibt, unsichtbar; zwei Finger können weitermachen)
+    /// Hinweis für später (Runde 3): PencilKits eigenes Rückgängig baut Schein und Griffe für die Striche von jetzt
+    /// richtig neu auf; diesen Weg nachzumachen könnte eine passende Markierung bringen.
     /// Ein Paket kann die Wahl in seiner Info.plist festlegen (BNSelectionGlow), im Debug-Build auch
     /// debug/lassoxform?glow=…
     enum Glow: String, CaseIterable { case reselect, deselect, end, off }
@@ -263,7 +267,7 @@ final class PencilKitSelection {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "BNSelectionGlow") as? String, let value = Glow(rawValue: raw) {
             return value
         }
-        return .reselect
+        return .deselect
     }
     #if DEBUG
     static let glowKey = "debugSelectionGlow"
