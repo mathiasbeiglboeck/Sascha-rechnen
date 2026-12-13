@@ -121,6 +121,15 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// Stand der Suche fürs Feld unter der Leiste („3 of 12“ …)
     var onFindStatus: (FindStatus) -> Void = { _ in }
     private let askTap = MarkTapGesture()
+    /// Zwei Finger auf einer Lasso-Auswahl: vergrößern, verkleinern, drehen (SelectionTransform.swift)
+    private let selectionPinch = SelectionPinchGesture()
+    /// Die laufende Verformung der Auswahl mit zwei Fingern: PencilKits Auswahl und wo die Finger aufsetzten
+    /// (Leinwandpunkte der Zeichnung)
+    private var reshape: (selection: PencilKitSelection, start: (CGPoint, CGPoint))?
+    #if DEBUG
+    /// debug/lassoxform mit end=0: der Versuch, der noch auf finish=end|cancel wartet
+    private var debugReshape: (selection: PencilKitSelection, before: PKDrawing, desired: CGAffineTransform)?
+    #endif
     /// Die Sprechblase, die gerade gezogen wird, und wo der Finger oder Pencil sie gepackt hat (Abstand zu ihrer Mitte)
     private var markDrag: (id: String, grip: CGPoint)?
     private var askWatch: AnyCancellable?
@@ -276,6 +285,14 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         canvas.selectionInk = { [weak self] in self?.selectionInkOnCanvas() }
         canvas.onSelectionAhead = { [weak self] in self?.rebaseLassoDrawing() }
         canvas.onPanelHover = { [weak self] hovering in self?.panelHover(hovering) }
+        // Zwei Finger auf einer Lasso-Auswahl vergrößern, verkleinern und drehen sie (Wunsch 13.12.); nur Finger
+        selectionPinch.space = pagesView
+        selectionPinch.drawing = canvas.drawingGestureRecognizer
+        selectionPinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        selectionPinch.grabs = { [weak self] a, b in self?.pinchGrabs(a, b) ?? false }
+        selectionPinch.addTarget(self, action: #selector(handleSelectionPinch(_:)))
+        selectionPinch.isEnabled = false
+        canvas.addGestureRecognizer(selectionPinch)
         // Knöpfe an den Lücken über der Tinte, darüber die Markierungen der Fragen; Antippen öffnet die Antwort
         canvas.addSubview(gapOverlay.controls)
         canvas.addSubview(askOverlay)
@@ -1124,6 +1141,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         eraserGesture.isEnabled = erasing && !viewOnly
         pointerGesture.isEnabled = pointing && !viewOnly
         lassoTracker.isEnabled = lasso && !viewOnly
+        // Aus mitten in einer Verformung: Sie bricht ab (handleSelectionPinch), die Auswahl springt zurück
+        selectionPinch.isEnabled = lasso && !viewOnly
         if !lassoTracker.isEnabled {
             // Seine Größe bleibt: Eine danach eingesetzte Kopie zeigt PencilKit im Umriss dieses Lassos
             // (selectionEstimate); zur Auswahl gehört es nicht mehr (unchanged ist dann falsch)
@@ -1414,6 +1433,96 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         }
         Log.ink.info("Pencil zweimal hin und her gedreht: Lasso umschalten")
         onToggleLasso()
+    }
+
+    // MARK: Lasso-Auswahl mit zwei Fingern vergrößern, verkleinern, drehen (Wunsch 13.12.)
+
+    /// Fassen zwei Finger bei `a` und `b` (Seitenpunkte) die Auswahl? Nur mit dem Lasso und wenn man bearbeiten darf,
+    /// nicht während der Pencil schwebt oder eben schrieb (dann liegt eher der Handballen auf), nicht unter einem Fenster,
+    /// und nur, wenn PencilKit gerade eine Auswahl zeigt, die sich verformen lässt (PencilKitSelection). Die Mitte der
+    /// Finger liegt auf der Auswahl oder bis 40 Bildschirmpunkte daneben: Um eine kleine Auswahl (ein Wort) legt man die
+    /// Finger eher außen herum, auf eine große beide darauf
+    private func pinchGrabs(_ a: CGPoint, _ b: CGPoint) -> Bool {
+        guard k > 0, !viewOnly, canvas.tool is PKLassoTool, !pencilNear, !toolBusy, presentedViewController == nil,
+              let selection = PencilKitSelection.find(in: canvas, pages: pagesView, k: k)
+        else { return false }
+        let s = k * canvas.zoomScale
+        let area = selection.frame(in: pagesView).insetBy(dx: -40 / s, dy: -40 / s)
+        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        let grabbed = area.contains(mid)
+        #if DEBUG
+        NSLog("Asks-Debug: zwei Finger %@ (Mitte %@, Auswahl mit Rand %@)", grabbed ? "fassen die Auswahl" : "neben der Auswahl",
+              "\(mid)", "\(area)")
+        #endif
+        return grabbed
+    }
+
+    @objc private func handleSelectionPinch(_ g: SelectionPinchGesture) {
+        switch g.state {
+        case .began: reshapeBegan(g.start)
+        case .changed: reshapeChanged(g.current)
+        case .ended: reshapeEnded(cancelled: false)
+        case .cancelled, .failed: reshapeEnded(cancelled: true)
+        default: break
+        }
+    }
+
+    /// Zwei Finger fassen die Auswahl (Seitenpunkte): Ihre Liste geht zu, die Seite steht still, PencilKits eigenes
+    /// Verschieben (falls der erste Finger es schon begann) bricht ab, und PencilKit beginnt zu verformen. Für den Rest
+    /// der App ist das wie ein Werkzeug in Gebrauch: Fremde Striche warten, bis es fertig ist
+    private func reshapeBegan(_ start: (CGPoint, CGPoint)) {
+        if let old = reshape {
+            reshape = nil
+            old.selection.cancel()
+        }
+        guard k > 0, let selection = PencilKitSelection.find(in: canvas, pages: pagesView, k: k) else { return }
+        canvas.selectionReshaped()
+        lockScrolling()
+        let stopped = selection.cancelRunningGestures(keeping: [selectionPinch, canvas.drawingGestureRecognizer])
+        guard selection.begin() else {
+            unlockScrollingSoon()
+            return reshapeLog("PencilKit beginnt nicht")
+        }
+        usingTool = true
+        toolUsedSinceSave = true
+        reshape = (selection, (CGPoint(x: start.0.x * k, y: start.0.y * k), CGPoint(x: start.1.x * k, y: start.1.y * k)))
+        let way = "\(selection.route.rawValue)/\(selection.convention.rawValue)"
+        let note = stopped.isEmpty ? "" : ", abgebrochen: " + stopped.joined(separator: " ")
+        reshapeLog("beginnt (\(way))\(note)")
+    }
+
+    /// Die Finger jetzt (Seitenpunkte): die Auswahl so, wie sie sie halten
+    private func reshapeChanged(_ now: (CGPoint, CGPoint)) {
+        guard let reshape else { return }
+        let fingers = (CGPoint(x: now.0.x * k, y: now.0.y * k), CGPoint(x: now.1.x * k, y: now.1.y * k))
+        reshape.selection.change(Similarity.transform(from: reshape.start, to: fingers))
+    }
+
+    /// Ein Finger hob ab (fertig: PencilKit legt die Striche so ab, mit Rückgängig) oder das System brach ab (die
+    /// Auswahl springt zurück). Danach wie nach dem Verschieben einer Auswahl: Das Lasso passt nicht mehr zu ihr
+    /// („Claude fragen“ will ein neues), und ihre Liste richtet sich nach den Strichen, die seit dem Lasso wanderten
+    /// (selectionInkOnCanvas)
+    private func reshapeEnded(cancelled: Bool) {
+        guard let current = reshape else { return }
+        reshape = nil
+        if cancelled { current.selection.cancel() } else { current.selection.end() }
+        usingTool = false
+        lastToolEnd = Date()
+        unlockScrollingSoon()
+        applyPendingWhenIdle()
+        if !cancelled {
+            lassoPath = nil
+            movedLasso = nil
+        }
+        reshapeLog(cancelled ? "abgebrochen" : "fertig")
+    }
+
+    /// Protokoll „Auswahl mit zwei Fingern: …“ (im Debug-Build auch mit NSLog, also in der Ausgabe des Simulators)
+    private func reshapeLog(_ text: String) {
+        Log.ink.info("Auswahl mit zwei Fingern: \(text, privacy: .public)")
+        #if DEBUG
+        NSLog("Asks-Debug: Auswahl mit zwei Fingern: %@", text)
+        #endif
     }
 
     // MARK: Handballen: solange der Pencil schwebt oder schreibt, bewegt sich die Seite nicht
@@ -3765,6 +3874,276 @@ extension CanvasController {
         openMenuAfterLasso(path: lassoPaths, start: nil)
     }
 
+    // MARK: Prüfen im Simulator: Lasso-Auswahl mit zwei Fingern (Wunsch 13.12.)
+
+    /// PencilKit wählt alle Striche aus (selectAll: der Leinwand oder ihrer PKTiledView), ohne Menü und ohne Lasso der
+    /// App; fürs Protokoll, wer es tat
+    private func debugSelectAll() -> String {
+        let selectAll = #selector(UIResponderStandardEditActions.selectAll(_:))
+        var views: [UIView] = [canvas]
+        if let tiled = PencilKitSelection.tiledView(in: canvas) { views.append(tiled) }
+        for view in views where view.responds(to: selectAll) && view.canPerformAction(selectAll, withSender: nil) {
+            _ = view.perform(selectAll, with: nil)
+            return "selectAll: von \(type(of: view))"
+        }
+        return "keiner kann selectAll:"
+    }
+
+    /// debug/lassoxform: PencilKits Auswahl ohne Finger verformen, um herauszufinden, welcher Weg und welche
+    /// Konvention stimmen (PencilKitSelection), und Hilfen dazu. Protokoll „Asks-Debug: lassoxform: …“
+    /// - ohne weitere Angaben ein Versuch: `route=view|tiled`, `convention=viewCenter|viewOrigin|drawing|drawingCenter`
+    ///   (Vorgabe: was die Geste nimmt), `scale=` (0.6), `angle=` Grad (30), `dx=`, `dy=` Bildschirmpunkte (0),
+    ///   `steps=` (6, je 30 ms), `end=0`: offen lassen (Foto der Vorschau), dann `finish=end|cancel`
+    /// - `all`: alle acht Wege und Konventionen nacheinander, je mit allem auswählen, Versuch, Rückgängig; am Ende eine
+    ///   Übersicht und die beste Wahl für die Geste (wie `use=`)
+    /// - `info`: was PencilKit gerade hat (Methoden, Auswahl, ihre Abbildungen)
+    /// - `select`: alles auswählen (ohne Menü), `undo`: Rückgängig
+    /// - `use=route,convention`: das nimmt die Geste (und debug/pinch) ab jetzt, `use=default`: wieder die Vorgabe
+    private func debugLassoTransform(_ items: [URLQueryItem]) {
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        func has(_ name: String) -> Bool { items.contains { $0.name == name } }
+        func number(_ name: String, _ fallback: CGFloat) -> CGFloat {
+            guard let v = value(name).flatMap({ Double($0) }), v.isFinite, abs(v) < 1e5 else { return fallback }
+            return CGFloat(v)
+        }
+        let log: (String) -> Void = { NSLog("Asks-Debug: lassoxform: %@", $0) }
+        if has("info") {
+            return PencilKitSelection.describe(canvas: canvas).forEach { log($0) }
+        }
+        if has("undo") {
+            let could = canvas.undoManager?.canUndo ?? false
+            canvas.undoManager?.undo()
+            return log("Rückgängig (\(could ? "ging" : "nichts da")), \(canvas.drawing.strokes.count) Striche")
+        }
+        if has("select") { return log(debugSelectAll()) }
+        if let use = value("use") {
+            let parts = use.split(separator: ",").map(String.init)
+            if use == "default" {
+                UserDefaults.standard.removeObject(forKey: PencilKitSelection.routeKey)
+                UserDefaults.standard.removeObject(forKey: PencilKitSelection.conventionKey)
+            } else if parts.count == 2, PencilKitSelection.Route(rawValue: parts[0]) != nil,
+                      PencilKitSelection.Convention(rawValue: parts[1]) != nil {
+                UserDefaults.standard.set(parts[0], forKey: PencilKitSelection.routeKey)
+                UserDefaults.standard.set(parts[1], forKey: PencilKitSelection.conventionKey)
+            } else {
+                return log("use=route,convention oder use=default")
+            }
+            return log("die Geste nimmt jetzt \(PencilKitSelection.route.rawValue)/\(PencilKitSelection.convention.rawValue)")
+        }
+        let scale = number("scale", 0.6), angle = number("angle", 30)
+        let shift = CGPoint(x: number("dx", 0), y: number("dy", 0))
+        let steps = max(1, min(Int(number("steps", 6)), 60))
+        if let finish = value("finish") {
+            guard let waiting = debugReshape else { return log("finish: kein offener Versuch") }
+            debugReshape = nil
+            if finish == "cancel" { waiting.selection.cancel() } else { waiting.selection.end() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self else { return }
+                log("finish=\(finish): " + self.debugReshapeResult(before: waiting.before, desired: waiting.desired).text)
+            }
+            return
+        }
+        if has("all") {
+            let combos = PencilKitSelection.Route.allCases.flatMap { route in
+                PencilKitSelection.Convention.allCases.map { (route, $0) }
+            }
+            var lines: [String] = []
+            var best: (route: PencilKitSelection.Route, convention: PencilKitSelection.Convention, score: Int)?
+            func run(_ i: Int) {
+                guard i < combos.count else {
+                    log("all: Übersicht: " + lines.joined(separator: "; "))
+                    guard let best, best.score > 0 else { return log("all: keine Wahl passt") }
+                    UserDefaults.standard.set(best.route.rawValue, forKey: PencilKitSelection.routeKey)
+                    UserDefaults.standard.set(best.convention.rawValue, forKey: PencilKitSelection.conventionKey)
+                    let standard = "\(PencilKitSelection.standardRoute.rawValue)/\(PencilKitSelection.standardConvention.rawValue)"
+                    let chosen = "\(best.route.rawValue)/\(best.convention.rawValue)"
+                    return log("all: beste Wahl \(chosen) (Punkte \(best.score) von 3), die Geste nimmt sie jetzt; "
+                               + "Vorgabe der App: \(standard)")
+                }
+                let (route, convention) = combos[i]
+                log("all: \(i + 1)/\(combos.count) \(route.rawValue)/\(convention.rawValue), " + debugSelectAll())
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    guard let self else { return }
+                    self.debugTransformExperiment(route: route, convention: convention, scale: scale, angle: angle,
+                                                  shift: shift, steps: steps, end: true) { preview, result in
+                        let score = (result ? 2 : 0) + (preview ? 1 : 0)
+                        let previewText = preview ? "ja" : "nein", resultText = result ? "ja" : "nein"
+                        lines.append("\(route.rawValue)/\(convention.rawValue) Vorschau \(previewText), Ergebnis \(resultText)")
+                        if score > (best?.score ?? 0) { best = (route, convention, score) }
+                        self.canvas.undoManager?.undo()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { run(i + 1) }
+                    }
+                }
+            }
+            return run(0)
+        }
+        let route = value("route").flatMap { PencilKitSelection.Route(rawValue: $0) } ?? PencilKitSelection.route
+        let convention = value("convention").flatMap { PencilKitSelection.Convention(rawValue: $0) }
+            ?? PencilKitSelection.convention
+        debugTransformExperiment(route: route, convention: convention, scale: scale, angle: angle, shift: shift,
+                                 steps: steps, end: value("end") != "0") { _, _ in }
+    }
+
+    /// Ein Versuch für debug/lassoxform: PencilKits Auswahl auf dem Weg `route` mit der Konvention `convention` so
+    /// verformen, wie zwei Finger es täten (Streckung `scale`, Drehung `angle` Grad um die Mitte der Auswahl, dazu
+    /// `shift` Bildschirmpunkte), in `steps` Schritten je 30 ms. Danach prüft er die Vorschau (liegt die Ansicht der
+    /// Auswahl, wo sie soll?) und mit `end` das Ergebnis (legte PencilKit die Striche mit derselben Abbildung ab?).
+    /// `done(Vorschau, Ergebnis)`; ohne `end` bleibt er offen (debugReshape), und das Ergebnis ist false
+    private func debugTransformExperiment(route: PencilKitSelection.Route, convention: PencilKitSelection.Convention,
+                                          scale: CGFloat, angle: CGFloat, shift: CGPoint, steps: Int, end: Bool,
+                                          done: @escaping (Bool, Bool) -> Void) {
+        let log: (String) -> Void = { NSLog("Asks-Debug: lassoxform: %@", $0) }
+        let name = "\(route.rawValue)/\(convention.rawValue)"
+        guard k > 0, debugReshape == nil, reshape == nil,
+              let selection = PencilKitSelection.find(in: canvas, pages: pagesView, k: k, route: route,
+                                                      convention: convention),
+              let box = selection.frameInDrawing
+        else {
+            log("\(name): keine Auswahl, der Weg fehlt oder ein Versuch ist offen (erst debug/lassoall)")
+            return done(false, false)
+        }
+        let before = canvas.drawing
+        let center = CGPoint(x: box.midX, y: box.midY)
+        let z = max(canvas.zoomScale, 0.01)
+        /// Die Abbildung nach dem Anteil `t` der Geste, in Leinwandpunkten der Zeichnung
+        func desired(_ t: CGFloat) -> CGAffineTransform {
+            let f = pow(scale, t), a = angle * t * .pi / 180
+            return CGAffineTransform(translationX: -center.x, y: -center.y)
+                .concatenating(CGAffineTransform(rotationAngle: a))
+                .concatenating(CGAffineTransform(scaleX: f, y: f))
+                .concatenating(CGAffineTransform(translationX: center.x + shift.x * t / z, y: center.y + shift.y * t / z))
+        }
+        let target = desired(1)
+        canvas.selectionReshaped()
+        let viewBefore = selection.view.frame
+        guard selection.begin() else {
+            log("\(name): PencilKit beginnt nicht")
+            return done(false, false)
+        }
+        log("\(name): beginnt, Auswahl \(box.integral) (Zeichnung), Ansicht \(viewBefore.integral), Zoom \(z), "
+            + "Ziel \(Similarity.describe(target)), an PencilKit \(Similarity.describe(selection.pencilKitTransform(for: target)))")
+        for i in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03 * Double(i)) {
+                selection.change(desired(CGFloat(i) / CGFloat(steps)))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03 * Double(steps) + 0.3) { [weak self] in
+            guard let self else { return }
+            // Vorschau: das Rechteck der Ansicht vom Beginn, abgebildet, in den Koordinaten über ihr (frame einer
+            // gedrehten Ansicht ist das umschließende Rechteck)
+            let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+                           CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)]
+                .map { $0.applying(target).applying(selection.toView) }
+            let xs = corners.map(\.x), ys = corners.map(\.y)
+            let expected = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+            let actual = selection.view.frame
+            func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 3 }
+            let corner = near(actual.minX, expected.minX) && near(actual.minY, expected.minY)
+            let preview = corner && near(actual.maxX, expected.maxX) && near(actual.maxY, expected.maxY)
+            var line = "\(name): Vorschau " + (preview ? "passt" : "passt nicht")
+            line += ": Ansicht \(actual.integral), erwartet \(expected.integral)"
+            line += ", transform der Ansicht \(Similarity.describe(selection.view.transform))"
+            if let user = PencilKitSelection.transformValue(selection.view, "userTransform") {
+                line += ", userTransform \(Similarity.describe(user))"
+            }
+            log(line)
+            guard end else {
+                self.debugReshape = (selection, before, target)
+                log("\(name): offen, weiter mit finish=end oder finish=cancel")
+                return done(preview, false)
+            }
+            selection.end()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self else { return }
+                let result = self.debugReshapeResult(before: before, desired: target)
+                log("\(name): " + result.text)
+                done(preview, result.ok)
+            }
+        }
+    }
+
+    /// Wie PencilKit die Striche seit `before` abgelegt hat, verglichen mit `desired` (Leinwandpunkte der Zeichnung),
+    /// und ob danach noch eine Auswahl da ist
+    private func debugReshapeResult(before: PKDrawing, desired: CGAffineTransform) -> (ok: Bool, text: String) {
+        let m = PencilKitSelection.measure(before: before, after: canvas.drawing)
+        var ok = false
+        var text = "\(m.removed) Striche weg, \(m.added) neu, abgebildet "
+        if let t = m.transform {
+            ok = Similarity.close(t, desired)
+            text += Similarity.describe(t)
+            text += m.exact ? " (genau)" : " (aus Punkten)"
+        } else {
+            text += "unbekannt"
+        }
+        text += ", erwartet \(Similarity.describe(desired))"
+        text += "; Striche vorher \(m.boxes.0.integral), nachher \(m.boxes.1.integral)"
+        if let after = PencilKitSelection.find(in: canvas, pages: pagesView, k: k)?.frameInDrawing {
+            text += "; Auswahl danach \(after.integral)"
+        } else {
+            text += "; danach keine Auswahl"
+        }
+        return (ok, "Ergebnis " + (ok ? "passt: " : "passt nicht: ") + text)
+    }
+
+    /// debug/pinch: wie zwei Finger auf der Auswahl, ohne Finger, über denselben Weg wie die echte Geste (pinchGrabs,
+    /// reshapeBegan, reshapeChanged, reshapeEnded): Die Finger setzen `spread` Bildschirmpunkte auseinander waagrecht
+    /// um die Mitte der Auswahl auf (160) und bewegen sich in `steps` Schritten je 30 ms (8) so, dass sie um `scale`
+    /// (1.5) gestreckt und um `angle` Grad (20) gedreht stehen, dazu `dx`, `dy` Bildschirmpunkte verschoben (0).
+    /// Danach: dieselbe Abbildung wie die Finger (mit Einrasten)? Protokoll „Asks-Debug: pinch: …“
+    private func debugPinch(_ items: [URLQueryItem]) {
+        func number(_ name: String, _ fallback: CGFloat) -> CGFloat {
+            guard let v = items.first(where: { $0.name == name })?.value.flatMap({ Double($0) }), v.isFinite,
+                  abs(v) < 1e5 else { return fallback }
+            return CGFloat(v)
+        }
+        let log: (String) -> Void = { NSLog("Asks-Debug: pinch: %@", $0) }
+        guard k > 0, reshape == nil, let selection = PencilKitSelection.find(in: canvas, pages: pagesView, k: k) else {
+            return log("keine Auswahl, der Weg fehlt, oder es läuft schon eine (erst debug/lassoall)")
+        }
+        let scale = number("scale", 1.5), angle = number("angle", 20) * .pi / 180
+        let s = k * canvas.zoomScale
+        let move = CGPoint(x: number("dx", 0) / s, y: number("dy", 0) / s)
+        let half = number("spread", 160) / 2 / s
+        let steps = max(1, min(Int(number("steps", 8)), 60))
+        let frame = selection.frame(in: pagesView)
+        let c = CGPoint(x: frame.midX, y: frame.midY)
+        let start = (CGPoint(x: c.x - half, y: c.y), CGPoint(x: c.x + half, y: c.y))
+        /// Die Finger nach dem Anteil `t` der Bewegung (Seitenpunkte)
+        func fingers(_ t: CGFloat) -> (CGPoint, CGPoint) {
+            let f = pow(scale, t), a = angle * t
+            func place(_ p: CGPoint) -> CGPoint {
+                let v = CGPoint(x: p.x - c.x, y: p.y - c.y)
+                return CGPoint(x: c.x + f * (v.x * cos(a) - v.y * sin(a)) + move.x * t,
+                               y: c.y + f * (v.x * sin(a) + v.y * cos(a)) + move.y * t)
+            }
+            return (place(start.0), place(start.1))
+        }
+        guard pinchGrabs(start.0, start.1) else { return log("die Finger fassen die Auswahl nicht (pinchGrabs)") }
+        let before = canvas.drawing
+        reshapeBegan(start)
+        guard reshape != nil else { return log("Verformen beginnt nicht") }
+        log("beginnt, Finger \(start.0) und \(start.1) (Seitenpunkte), Auswahl \(frame.integral)")
+        for i in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03 * Double(i)) { [weak self] in
+                self?.reshapeChanged(fingers(CGFloat(i) / CGFloat(steps)))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03 * Double(steps) + 0.2) { [weak self] in
+            guard let self else { return }
+            self.reshapeEnded(cancelled: false)
+            let end = fingers(1)
+            let k = self.k
+            let desired = Similarity.transform(from: (CGPoint(x: start.0.x * k, y: start.0.y * k),
+                                                      CGPoint(x: start.1.x * k, y: start.1.y * k)),
+                                               to: (CGPoint(x: end.0.x * k, y: end.0.y * k),
+                                                    CGPoint(x: end.1.x * k, y: end.1.y * k)))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self else { return }
+                log(self.debugReshapeResult(before: before, desired: desired).text)
+            }
+        }
+    }
+
     /// Befehle über Links, etwa `xcrun simctl openurl booted "notizbuch://debug/ask?page=1"`:
     /// - `debug/ask?page=N&effort=quick|thorough[&mode=write]`: Frage zu Seite N wie mit dem Lasso (steht dort nichts, erst
     ///   Probeschrift); mit mode=write wie „Claude schreiben lassen“
@@ -3803,6 +4182,12 @@ extension CanvasController {
     ///   Rechteck in Seitenpunkten (Vorgabe 300, 200, 160, 40): eine blaue Sprechblase zum Prüfen
     /// - `debug/markmove?ask=…&dx=&dy=` (Bildschirmpunkte, Vorgabe 0, 60): wie lang drücken und die Sprechblase so weit
     ///   ziehen; `&reset`: zurück an ihren gewohnten Platz. Protokoll mit der Stelle danach
+    /// - `debug/pktrace[?filter=…]`: ab jetzt PencilKits Aufrufe rund ums Verformen einer Auswahl im Protokoll
+    ///   (DebugPencilKit.trace, „PK-Trace: …“)
+    /// - `debug/lassoxform…`: die Auswahl ohne Finger verformen, Weg und Konvention prüfen (siehe debugLassoTransform)
+    /// - `debug/pinch?scale=&angle=&dx=&dy=&spread=&steps=`: wie zwei Finger auf der Auswahl, über den Weg der echten
+    ///   Geste (siehe debugPinch)
+    /// - `debug/zoom?scale=Z`: Zoom der Seite
     func debugCommand(_ url: URL) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
@@ -4090,6 +4475,18 @@ extension CanvasController {
             // Was PencilKit intern für eine Lasso-Auswahl hat (Wunsch 13.12.: mit zwei Fingern skalieren und drehen),
             // Protokoll „PK-Dump: …“; &filter=wort,wort (Vorgabe select,transform,lasso,drag)
             return DebugPencilKit.dump(canvas: canvas, filter: value("filter"))
+        case "/pktrace":
+            // Ab jetzt PencilKits Aufrufe rund ums Verformen einer Auswahl im Protokoll („PK-Trace: …“)
+            return DebugPencilKit.trace(filter: value("filter"))
+        case "/lassoxform":
+            return debugLassoTransform(items)
+        case "/pinch":
+            return debugPinch(items)
+        case "/zoom":
+            // Zoom der Seite (1 bis 4), etwa um debug/lassoxform bei Zoom 2 zu wiederholen
+            let z = value("scale").flatMap { Double($0) }.map { CGFloat($0) } ?? 1
+            canvas.setZoomScale(min(max(z, canvas.minimumZoomScale), canvas.maximumZoomScale), animated: false)
+            return log("zoom: \(canvas.zoomScale)")
         case "/menu":
             // Die Claude-Einträge im Menü einer Auswahl (Edit, Suggestion nur in LaTeX-Dokumenten)
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "

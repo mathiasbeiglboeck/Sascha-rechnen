@@ -556,6 +556,13 @@ final class InkCanvasView: PKCanvasView {
         closePanel(animated: false, reason: reason)
     }
 
+    /// Zwei Finger verformen gleich die Auswahl (CanvasController): Ihre Liste geht zu, und deren Fläche taugt danach
+    /// nicht mehr als Schätzung, wo die Auswahl liegt (sie ist größer, kleiner oder gedreht)
+    func selectionReshaped() {
+        knownSelection = nil
+        dismissSelectionMenu("zwei Finger verformen die Auswahl")
+    }
+
     // MARK: Menü gleich nach dem Lasso
 
     /// Öffnet das Menü einer Auswahl, ohne dass er auf sie tippt (Wunsch 9.12.: „dass sich nach dem Markieren mit Lasso
