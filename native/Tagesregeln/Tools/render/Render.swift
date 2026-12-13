@@ -29,6 +29,8 @@ struct Render {
         let today = DayEntry.sample(now: now)
         let yesterday = DayEntry.sample(now: now, yesterday: true)
         let empty = DayEntry.make(now: now, book: .empty, meta: Meta(), configured: false)
+        var yesterdaySyncProblem = yesterday
+        yesterdaySyncProblem.syncProblem = true
 
         let ipad11 = CGSize(width: 715.5, height: 342)      // iPad Pro 11"
         let mini = CGSize(width: 634.5, height: 305.5)      // iPad mini (7,9")
@@ -44,6 +46,10 @@ struct Render {
             Shot(name: "schmal-mini", family: .systemLarge, size: CGSize(width: 305.5, height: 305.5), entry: today),
             Shot(name: "schmal-mini-dunkel", family: .systemLarge, size: CGSize(width: 305.5, height: 305.5), dark: true,
                  entry: yesterday),
+            // Die Kopfzeile, wenn es eng wird: „nicht verbunden“ bzw. Fehler-Symbol und „Heute ›“
+            Shot(name: "schmal-mini-leer", family: .systemLarge, size: CGSize(width: 305.5, height: 305.5), entry: empty),
+            Shot(name: "schmal-mini-fehler-gestern", family: .systemLarge, size: CGSize(width: 305.5, height: 305.5),
+                 entry: yesterdaySyncProblem),
         ]
 
         var failed = 0

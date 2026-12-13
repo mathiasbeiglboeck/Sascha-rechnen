@@ -4,11 +4,13 @@
 # gelöscht; ist die App schon drauf, kommt die neue darüber und die Einträge bleiben.
 #
 # Aufruf aus einer Kopie des Repos (etwa git clone -b <Zweig> … /tmp/tr-src):
-#   zsh install-device.sh [--zugang DATEI|HOST:PFAD] [--nur-bauen] GERÄT …      GERÄT = pro | mini | alt | UDID
+#   zsh install-device.sh [--zugang DATEI|HOST:PFAD] [--ohne-konto] [--nur-bauen] GERÄT …   GERÄT = pro | mini | alt | UDID
 # --zugang: notizbuch-zugang.txt (Zeilen „URL:“ und „Schlüssel:“), auch per scp vom Pro, etwa
 #   mathiasbeiglbock@mathiass-macbook-pro:Documents/ClaudeCode/Sascha/notizbuch-zugang.txt
 #   Dann bekommt die App ihre Einrichtung gleich mit (Shared/Setup.local.json, nur in der Bau-Kopie, nie im Repository,
 #   wird danach gelöscht): Das Widget gleicht sofort ab, auch wenn die App nie geöffnet wurde. Der Schlüssel wird nie ausgegeben.
+# --ohne-konto: nur mit den Profilen, die schon am Mac liegen (etwa „iOS Team Provisioning Profile: *“ mit iPad Pro und
+#   mini), ohne Apple zu fragen; ohne diese Angabe legt Xcode fehlende App-IDs und Profile im Entwicklerkonto an.
 # --nur-bauen: nur bauen und prüfen, die App bleibt in /tmp/Tagesregeln-<Build>.app (ohne --zugang ohne Einrichtung).
 set -euo pipefail
 SRC="${0:A:h}"
@@ -17,11 +19,13 @@ B=de.beiglboeck.tagesregeln
 
 ZUGANG=""
 NUR_BAUEN=0
+KONTO=(-allowProvisioningUpdates -allowProvisioningDeviceRegistration)
 GERAETE=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --zugang) ZUGANG="$2"; shift 2 ;;
     --nur-bauen) NUR_BAUEN=1; shift ;;
+    --ohne-konto) KONTO=(); shift ;;
     *) GERAETE+=("$1"); shift ;;
   esac
 done
@@ -84,7 +88,7 @@ fi
 echo "2/5 Bauen (signiert, Release; Protokoll bei Fehlern in /tmp/tagesregeln-bau.log)"
 if ! (cd "$W/src" && xcodebuild -project Tagesregeln.xcodeproj -scheme Tagesregeln -configuration Release \
       -destination 'generic/platform=iOS' -derivedDataPath "$W/dd" \
-      -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+      "${KONTO[@]}" \
       DEVELOPMENT_TEAM=$TEAM CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD" build) > "$W/bau.log" 2>&1; then
   cp "$W/bau.log" /tmp/tagesregeln-bau.log
   grep -E "error:|requires a provisioning profile|No Accounts|No profiles" "$W/bau.log" | sort -u | head -30

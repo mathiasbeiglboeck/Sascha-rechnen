@@ -25,7 +25,9 @@ zsh /tmp/tr-src/native/Tagesregeln/install-device.sh \
   --zugang mathiasbeiglbock@mathiass-macbook-pro:Documents/ClaudeCode/Sascha/notizbuch-zugang.txt pro mini
 ```
 
-Geräte: `pro` (iPad Pro 11"), `mini` (iPad mini 5), `alt` (iPad Pro 12,9") oder eine UDID. Mit `--zugang` kommt die
+Geräte: `pro` (iPad Pro 11"), `mini` (iPad mini 5), `alt` (iPad Pro 12,9") oder eine UDID. Ohne weitere Angabe legt
+Xcode fehlende App-IDs und Profile im Entwicklerkonto an; `--ohne-konto` nimmt nur die Profile, die schon am Mac liegen
+(das Team-Profil „*“ kennt iPad Pro und mini, nicht das 12,9"). Mit `--zugang` kommt die
 Einrichtung (Server und Schlüssel) gleich in die App: `Shared/Setup.local.json` entsteht nur in der Bau-Kopie und
 wird nie eingecheckt (`.gitignore`). Ohne `--zugang` in der App unter Einstellungen den Einrichtungslink einfügen
 oder den QR-Code scannen (`tagesregeln://setup?url=…&key=…`; der Text des Notizbuch-QR-Codes geht auch).

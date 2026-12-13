@@ -122,16 +122,27 @@ struct Header: View {
     let compact: Bool
 
     var body: some View {
+        // Ohne Datum, wenn die Zeile sonst nicht passt (schmal am iPad mini mit „nicht verbunden“ oder dem Fehler-Symbol):
+        // sonst würde der Knopf „‹ Gestern“ abgeschnitten
+        ViewThatFits(in: .horizontal) {
+            row(showDate: true)
+            row(showDate: false)
+        }
+    }
+
+    private func row(showDate: Bool) -> some View {
         let score = entry.score
         let open = entry.rules.count - score.total
         return HStack(spacing: 8) {
             Text(entry.isYesterday ? "Gestern" : "Heute")
                 .font(.system(size: compact ? 15 : 17, weight: .bold))
                 .foregroundStyle(entry.isYesterday ? Color.orange : Color.primary)
-            Text(compact ? Day.short(entry.day) : Day.long(entry.day))
-                .font(.system(size: compact ? 13 : 15))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            if showDate {
+                Text(compact ? Day.short(entry.day) : Day.long(entry.day))
+                    .font(.system(size: compact ? 13 : 15))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             Spacer(minLength: 4)
             if !entry.configured {
                 Text("nicht verbunden")
@@ -212,25 +223,38 @@ struct SammlungBlock: View {
                 Bars(values: entry.history[Book.sammlung] ?? [], height: m.font * 1.2)
             }
             .frame(maxHeight: .infinity)
-            HStack(spacing: 6) {
-                Text("zerstreut")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                Spacer(minLength: 2)
-                ForEach(1...5, id: \.self) { n in
-                    NumberButton(n: n, selected: value == n, day: entry.day, size: m.button)
+            // „zerstreut“ und „gesammelt“ nur, wenn sie in die Spalte passen (am iPad mini nicht: dann nur 1–5, sonst
+            // ragte der ganze Block links über den Rand)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    scaleLabel("zerstreut")
+                    Spacer(minLength: 2)
+                    numbers(value)
+                    Spacer(minLength: 2)
+                    scaleLabel("gesammelt")
                 }
-                Spacer(minLength: 2)
-                Text("gesammelt")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+                    numbers(value)
+                    Spacer(minLength: 0)
+                }
             }
             .frame(maxHeight: .infinity)
         }
+    }
+
+    private func numbers(_ value: Int?) -> some View {
+        ForEach(1...5, id: \.self) { n in
+            NumberButton(n: n, selected: value == n, day: entry.day, size: m.button)
+        }
+    }
+
+    private func scaleLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
