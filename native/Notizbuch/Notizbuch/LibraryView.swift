@@ -56,341 +56,9 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 24)], spacing: 28) {
-                    if currentFolder == nil {
-                        ForEach(folders, id: \.self) { name in
-                            FolderCard(name: name, count: shownDocs.filter { $0.folder == name }.count,
-                                       isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name),
-                                       isIcloud: store.isIcloudProject(name), share: store.share(name))
-                                .onTapGesture { currentFolder = name }
-                                .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
-                                .contextMenu {
-                                    if name != DocumentStore.tempFolder {
-                                    Button {
-                                        folderName = name
-                                        renamingFolder = name
-                                    } label: { Label("Rename Folder", systemImage: "pencil") }
-                                    // Ein bestehender Ordner wird iCloud-Projekt (Projekte am Mac bleiben, wie sie sind)
-                                    if !store.isProject(name) && sync.isConfigured {
-                                        Button { requestIcloud(name) } label: {
-                                            Label("Make iCloud Project", systemImage: "icloud.and.arrow.up")
-                                        }
-                                    }
-                                    // Mit einem anderen Konto teilen (Wunsch 6.12.), oder einen geteilten wieder abgeben
-                                    if sync.isConfigured {
-                                        Button { sharing = name } label: {
-                                            Label(store.share(name)?.von != nil ? "Shared with Me …" : "Share with …",
-                                                  systemImage: "person.2")
-                                        }
-                                    }
-                                    Button(role: .destructive) { removeFolder(name) } label: {
-                                        Label("Dissolve Folder", systemImage: "folder.badge.minus")
-                                    }
-                                    // Wunsch 10.12.: den Ordner samt Dokumenten löschen, ohne Nachfrage, kurz „Undo“. Ein
-                                    // Projekt-Ordner: Der Mac sichert die Dokumente und legt seinen Ordner beiseite. Nicht ein
-                                    // Ordner, den ein anderes Konto mit diesem teilt („Remove from My Library“ unter „Shared
-                                    // with Me …“; der Server löschte sonst nur, was dieses Konto darin angelegt hat)
-                                    if store.share(name)?.von == nil {
-                                        Button(role: .destructive) { startDelete(folder: name) } label: {
-                                            Label("Delete Folder", systemImage: "trash")
-                                        }
-                                    }
-                                    }
-                                }
-                        }
-                    }
-                    ForEach(visibleDocs) { doc in
-                        DocCard(doc: doc)
-                            .onTapGesture { tabs.open(doc) }
-                            .draggable(doc.id.uuidString)
-                            .contextMenu {
-                                Button {
-                                    newTitle = doc.title
-                                    renaming = doc
-                                } label: { Label("Rename", systemImage: "pencil") }
-                                moveMenu(doc)
-                                copyMenu(doc)
-                                Button(role: .destructive) {
-                                    startDelete(doc)
-                                } label: { Label("Delete", systemImage: "trash") }
-                            }
-                    }
-                }
-                .padding(24)
-
-                if sync.isConfigured {
-                    Text(syncLine)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 24)
-                }
-            }
-            .refreshable { await sync.syncLibrary() }
-            // Bibliothek alle 20 Sekunden abgleichen, auch während ein Dokument offen ist
-            // (sonst erfährt das andere Gerät erst nach dem Schließen von einem neuen Dokument)
-            .task {
-                while !Task.isCancelled {
-                    let before = sync.lastSync
-                    await sync.syncLibrary()
-                    // Fragen an Claude, die noch hinauf müssen (auch aus geschlossenen Dokumenten); war das Gerät
-                    // offline und der Abgleich klappte eben, gleich
-                    sync.asks.flushAll(online: sync.lastSync != before)
-                    // Den temp-Ordner erst nach einem gelungenen Abgleich aufräumen, also auf dem Stand des Servers.
-                    // Sonst löschte ein lange nicht geöffnetes Gerät von seinem alten Stand aus Dokumente, die ein
-                    // anderes inzwischen behalten (verschoben) oder beschrieben hat, und mit ihm überall. Dokumente mit
-                    // noch nicht geholten Strichen bleiben ebenso stehen
-                    if !sync.isConfigured || sync.lastSync != before {
-                        let purged = store.purgeTemp(keeping: Set(tabs.ids).union(sync.unfetched))
-                        for doc in purged { sync.noteDeleted(doc.id, unchangedSince: doc.modified) }
-                        if !purged.isEmpty { await sync.syncLibrary() }
-                    }
-                    try? await Task.sleep(for: .seconds(20))
-                }
-            }
-            // Eine Meldung aus dem Abgleich, etwa ein abgelehntes Löschen eines Projekt-Ordners
-            .onChange(of: sync.libraryNotice) { _, text in
-                guard let text else { return }
-                #if DEBUG
-                NSLog("Bibliothek-Debug: Meldung %@", text)
-                #endif
-                show(text, seconds: 8)
-                sync.libraryNotice = nil
-            }
-            .onChange(of: scenePhase) { _, phase in
-                // Im Hintergrund wird nicht mehr rückgängig gemacht: jetzt endgültig löschen
-                if phase != .active { commitDelete() }
-                if phase == .active {
-                    Task {
-                        let before = sync.lastSync
-                        await sync.syncLibrary()
-                        sync.asks.flushAll(online: sync.lastSync != before)
-                    }
-                }
-            }
-            .sheet(isPresented: $showSettings) {
-                SyncSettingsView().environmentObject(sync).environmentObject(store)
-            }
-            .sheet(isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } })) {
-                ShareFolderView(folder: sharing ?? "").environmentObject(sync)
-            }
-            .background(Color(red: 0.95, green: 0.95, blue: 0.93))
-            // Zurück zu den offenen Tabs, ohne ein weiteres Dokument zu öffnen
-            .safeAreaInset(edge: .bottom) {
-                if !tabs.ids.isEmpty {
-                    Button { tabs.showEditor() } label: {
-                        Label(openTabsLabel, systemImage: "square.on.square")
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            // Zu lang (kleines iPhone): Mitte kürzen, damit die Uhrzeit am Ende sichtbar bleibt
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            .background(.regularMaterial, in: Capsule())
-                            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-                    }
-                    .tint(.primary)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 8)
-                }
-            }
-            .overlay {
-                if visibleDocs.isEmpty && (currentFolder != nil || folders.isEmpty) {
-                    ContentUnavailableView(currentFolder == nil ? "Nothing Here Yet" : "This Folder Is Empty",
-                                           systemImage: "square.and.pencil", description: Text(emptyHint))
-                }
-            }
-            .navigationTitle(currentFolder ?? (Edition.isWalter ? "Notizbuch" : "BetterNotes"))
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if currentFolder != nil {
-                        Button { currentFolder = nil } label: { Label("All", systemImage: "chevron.left") }
-                    } else {
-                        Button { showSettings = true } label: { Label("Sync", systemImage: "gearshape") }
-                    }
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    // Nur am iPad (dort schreibt Sascha mit dem Stift), nicht in Walters App
-                    if currentFolder == nil && UIDevice.current.userInterfaceIdiom == .pad && !Edition.isWalter {
-                        Button { showLernen = true } label: { Label("Lernwörter üben", systemImage: "character.book.closed") }
-                    }
-                }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if currentFolder == nil {
-                        Button {
-                            // Walters App: jeder Ordner ist ein Projekt am Mac, und das geht nur verbunden. Ohne Verbindung
-                            // entstünde ein gewöhnlicher Ordner ohne „New LaTeX Document“ (Mathias' Test am 6.12.)
-                            if Edition.isWalter && !sync.isConfigured {
-                                show("Connect first: tap the setup link from Mathias, or paste it under Settings (gear, top left).")
-                                return
-                            }
-                            folderName = ""
-                            moving = nil
-                            copying = nil
-                            askingFolderName = true
-                        } label: { Label("New Folder", systemImage: "folder.badge.plus") }
-                    }
-                    // Im iCloud-Projekt: eine neue .tex aus der Vorlage (legt der Mac an und setzt sie)
-                    if store.isIcloudProject(currentFolder) {
-                        Button {
-                            texName = ""
-                            askingTexName = true
-                        } label: { Label("New LaTeX Document", systemImage: "doc.text") }
-                    }
-                    // Walters App: ein neues LaTeX-Dokument aus Fotos von Papierzetteln (Antippen: Scanner, lange
-                    // drücken: auch Fotos aus der Mediathek)
-                    if Edition.isWalter && store.isIcloudProject(currentFolder) {
-                        Menu {
-                            Button { askPhotoTexName(library: false) } label: {
-                                Label("Scan Paper Notes", systemImage: "doc.viewfinder")
-                            }
-                            Button { askPhotoTexName(library: true) } label: {
-                                Label("Choose Photos", systemImage: "photo.on.rectangle")
-                            }
-                        } label: {
-                            Label("New LaTeX Document from Photos", systemImage: "camera")
-                        } primaryAction: {
-                            askPhotoTexName(library: false)
-                        }
-                    }
-                    Button { importing = true } label: { Label("Import PDF or Markdown", systemImage: "doc.badge.plus") }
-                    Button {
-                        tabs.open(store.createNotebook(inFolder: currentFolder))
-                        Task { await sync.syncLibrary() }
-                    } label: { Label("New Notebook", systemImage: "square.and.pencil") }
-                }
-            }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf] + MarkdownTypesetter.contentTypes) { result in
-                do {
-                    let url = try result.get()
-                    // Nach dem Inhalt: Was kein PDF ist, wird als Markdown gesetzt
-                    if MarkdownTypesetter.isMarkdown(url) {
-                        importMarkdown(url, inFolder: currentFolder)
-                        return
-                    }
-                    let doc = try store.importPDF(from: url, inFolder: currentFolder)
-                    tabs.open(doc)
-                    Task { await sync.syncLibrary() }
-                } catch {
-                    importError = error.localizedDescription
-                }
-            }
+            overview
             // PDFs und Markdown, die aus einer anderen App (Dateien, Mail, AirDrop …) mit „Notizbuch“ geöffnet werden
-            .onOpenURL { url in
-                // Einrichtungslink: notizbuch://setup?url=https://…&key=…
-                // Gilt erst nach Bestätigung: Ein Link, etwa von einer Webseite, soll die Synchronisation nicht unbemerkt
-                // auf einen fremden Server umstellen können
-                if SetupLink.isSetupURL(url) {
-                    if let setup = SetupLink(url: url) { pendingSetup = setup }
-                    return
-                }
-                #if DEBUG
-                // Nur für Tests im Simulator: notizbuch://debug/lernen?open öffnet die Lernwörter (der Rest in LernView)
-                if url.scheme == "notizbuch", url.host == "debug", url.path == "/lernen" {
-                    if url.query?.contains("open") == true { showLernen = true }
-                    return
-                }
-                // Nur für Tests im Simulator: notizbuch://debug/new legt ein Notizbuch an und öffnet es (wie der Knopf)
-                if url.scheme == "notizbuch", url.host == "debug", url.path == "/new" {
-                    tabs.open(store.createNotebook(inFolder: currentFolder))
-                    Task { await sync.syncLibrary() }
-                    return
-                }
-                #if DEBUG
-                // Nur für Tests im Simulator (ohne Kamera): notizbuch://debug/texfromphotos?name=<Titel>&n=2 wie „New
-                // LaTeX Document from Photos“ im geöffneten Ordner, mit n Zetteln in Schreibschrift
-                if url.scheme == "notizbuch", url.host == "debug", url.path == "/texfromphotos" {
-                    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                    let name = items.first(where: { $0.name == "name" })?.value ?? "Notes from Photos"
-                    let n = items.first(where: { $0.name == "n" })?.value.flatMap { Int($0) } ?? 2
-                    guard let folder = currentFolder else {
-                        NSLog("Bibliothek-Debug: texfromphotos: kein Ordner offen")
-                        return
-                    }
-                    NSLog("Bibliothek-Debug: texfromphotos „%@“ in %@, %d Zettel", name, folder, n)
-                    photosTaken(PaperPhotos.samples(n), folder: folder, name: name)
-                    return
-                }
-                #endif
-                // Nur für Tests im Simulator: notizbuch://debug/import?file=<Name in Dokumente> wie „Öffnen in“
-                if url.scheme == "notizbuch", url.host == "debug", url.path == "/import",
-                   let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
-                       .first(where: { $0.name == "file" })?.value {
-                    openFile(URL.documentsDirectory.appendingPathComponent(name))
-                    return
-                }
-                // Nur für Tests im Simulator: debug/open?id=<UUID> öffnet ein Dokument wie Antippen seiner Karte,
-                // debug/folder?name=<Ordner> (ohne name: oberste Ebene), debug/share?folder=<Ordner> („Share with …“,
-                // &close schließt), debug/settings (&close schließt), debug/copy?id=<UUID>&folder=<Ordner> wie „Copy to
-                // Folder“, debug/docs (alle Dokumente ins Protokoll), debug/close (zurück zur Übersicht wie der Pfeil),
-                // debug/deletefolder?name=<Ordner> wie „Delete Folder“, debug/undo wie „Undo“, debug/commit (endgültig,
-                // ohne die Sekunden abzuwarten), debug/folders (die Ordner der Übersicht ins Protokoll)
-                if url.scheme == "notizbuch", url.host == "debug",
-                   ["/open", "/folder", "/share", "/settings", "/copy", "/docs", "/close", "/deletefolder", "/undo", "/commit",
-                    "/folders"].contains(url.path) {
-                    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                    func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
-                    let close = items.contains(where: { $0.name == "close" })
-                    switch url.path {
-                    case "/open":
-                        store.reload()
-                        if let id = value("id").flatMap(UUID.init(uuidString:)),
-                           let doc = store.documents.first(where: { $0.id == id }) {
-                            tabs.open(doc)
-                            NSLog("Bibliothek-Debug: open %@", doc.title)
-                        } else {
-                            NSLog("Bibliothek-Debug: open: kein Dokument %@", value("id") ?? "-")
-                        }
-                    case "/folder":
-                        currentFolder = value("name")
-                    case "/share":
-                        sharing = close ? nil : value("folder")
-                    case "/copy":
-                        if let id = value("id").flatMap(UUID.init(uuidString:)),
-                           let doc = store.documents.first(where: { $0.id == id }), let folder = value("folder"),
-                           let made = copy(doc, to: folder) {
-                            NSLog("Bibliothek-Debug: copy „%@“ → %@: %@ „%@“", doc.title, folder, made.id.uuidString,
-                                  made.title)
-                        } else {
-                            NSLog("Bibliothek-Debug: copy: nichts kopiert (%@)", url.query ?? "-")
-                        }
-                    case "/docs":
-                        for doc in store.documents {
-                            let pdfPages = doc.kind == .pdf
-                                ? CGPDFDocument(store.pdfURL(doc.id) as CFURL)?.numberOfPages ?? -1 : 0
-                            NSLog("Bibliothek-Debug: doc %@ „%@“ in %@, %@, %ld Seiten, PDF %ld Seiten, %ld Striche, Kopie von %@",
-                                  doc.id.uuidString, doc.title, doc.folder ?? "-", doc.kind.rawValue, doc.pageCount,
-                                  pdfPages, store.loadDrawing(doc).strokes.count, doc.copiedFrom?.uuidString ?? "-")
-                        }
-                    case "/close":
-                        tabs.closeEditor()
-                    case "/deletefolder":
-                        if let name = value("name"), folders.contains(name) {
-                            startDelete(folder: name)
-                            NSLog("Bibliothek-Debug: deletefolder „%@“: %@", name, deleting?.message ?? "-")
-                        } else {
-                            NSLog("Bibliothek-Debug: deletefolder: kein Ordner %@", value("name") ?? "-")
-                        }
-                    case "/undo":
-                        NSLog("Bibliothek-Debug: undo %@", deleting?.message ?? "(nichts)")
-                        undoDelete()
-                    case "/commit":
-                        NSLog("Bibliothek-Debug: commit %@", deleting?.message ?? "(nichts)")
-                        commitDelete()
-                    case "/folders":
-                        NSLog("Bibliothek-Debug: folders %@ · Projekte %@ · wird gelöscht %@ · Auftrag offen %@",
-                              folders.joined(separator: " | "), store.projectFolderNames.joined(separator: " | "),
-                              store.hiddenFolders.sorted().joined(separator: " | "),
-                              sync.projectDeletions.joined(separator: " | "))
-                    default:
-                        showSettings = !close
-                    }
-                    return
-                }
-                #endif
-                // Nur Dateien (Info.plist bietet die App für PDF und Markdown an)
-                guard url.isFileURL else { return }
-                openFile(url)
-            }
+            .onOpenURL { handleOpenURL($0) }
             .fullScreenCover(isPresented: $showLernen) {
                 LernView(sync: sync)
             }
@@ -532,6 +200,234 @@ struct LibraryView: View {
             }
         }
     }
+
+    /// Die Übersicht: Ordner und Dokumente mit Leiste, Abgleich und Einstellungen. Ein eigener Ausdruck, denn alles in
+    /// einem body war dem Typprüfer zu viel („unable to type-check this expression in reasonable time“, Build 342)
+    private var overview: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 24)], spacing: 28) {
+                if currentFolder == nil {
+                    ForEach(folders, id: \.self) { name in
+                        FolderCard(name: name, count: shownDocs.filter { $0.folder == name }.count,
+                                   isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name),
+                                   isIcloud: store.isIcloudProject(name), share: store.share(name))
+                            .onTapGesture { currentFolder = name }
+                            .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
+                            .contextMenu {
+                                if name != DocumentStore.tempFolder {
+                                Button {
+                                    folderName = name
+                                    renamingFolder = name
+                                } label: { Label("Rename Folder", systemImage: "pencil") }
+                                // Ein bestehender Ordner wird iCloud-Projekt (Projekte am Mac bleiben, wie sie sind)
+                                if !store.isProject(name) && sync.isConfigured {
+                                    Button { requestIcloud(name) } label: {
+                                        Label("Make iCloud Project", systemImage: "icloud.and.arrow.up")
+                                    }
+                                }
+                                // Mit einem anderen Konto teilen (Wunsch 6.12.), oder einen geteilten wieder abgeben
+                                if sync.isConfigured {
+                                    Button { sharing = name } label: {
+                                        Label(store.share(name)?.von != nil ? "Shared with Me …" : "Share with …",
+                                              systemImage: "person.2")
+                                    }
+                                }
+                                Button(role: .destructive) { removeFolder(name) } label: {
+                                    Label("Dissolve Folder", systemImage: "folder.badge.minus")
+                                }
+                                // Wunsch 10.12.: den Ordner samt Dokumenten löschen, ohne Nachfrage, kurz „Undo“. Ein
+                                // Projekt-Ordner: Der Mac sichert die Dokumente und legt seinen Ordner beiseite. Nicht ein
+                                // Ordner, den ein anderes Konto mit diesem teilt („Remove from My Library“ unter „Shared
+                                // with Me …“; der Server löschte sonst nur, was dieses Konto darin angelegt hat)
+                                if store.share(name)?.von == nil {
+                                    Button(role: .destructive) { startDelete(folder: name) } label: {
+                                        Label("Delete Folder", systemImage: "trash")
+                                    }
+                                }
+                                }
+                            }
+                    }
+                }
+                ForEach(visibleDocs) { doc in
+                    DocCard(doc: doc)
+                        .onTapGesture { tabs.open(doc) }
+                        .draggable(doc.id.uuidString)
+                        .contextMenu {
+                            Button {
+                                newTitle = doc.title
+                                renaming = doc
+                            } label: { Label("Rename", systemImage: "pencil") }
+                            moveMenu(doc)
+                            copyMenu(doc)
+                            Button(role: .destructive) {
+                                startDelete(doc)
+                            } label: { Label("Delete", systemImage: "trash") }
+                        }
+                }
+            }
+            .padding(24)
+
+            if sync.isConfigured {
+                Text(syncLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 24)
+            }
+        }
+        .refreshable { await sync.syncLibrary() }
+        // Bibliothek alle 20 Sekunden abgleichen, auch während ein Dokument offen ist
+        // (sonst erfährt das andere Gerät erst nach dem Schließen von einem neuen Dokument)
+        .task {
+            while !Task.isCancelled {
+                let before = sync.lastSync
+                await sync.syncLibrary()
+                // Fragen an Claude, die noch hinauf müssen (auch aus geschlossenen Dokumenten); war das Gerät
+                // offline und der Abgleich klappte eben, gleich
+                sync.asks.flushAll(online: sync.lastSync != before)
+                // Den temp-Ordner erst nach einem gelungenen Abgleich aufräumen, also auf dem Stand des Servers.
+                // Sonst löschte ein lange nicht geöffnetes Gerät von seinem alten Stand aus Dokumente, die ein
+                // anderes inzwischen behalten (verschoben) oder beschrieben hat, und mit ihm überall. Dokumente mit
+                // noch nicht geholten Strichen bleiben ebenso stehen
+                if !sync.isConfigured || sync.lastSync != before {
+                    let purged = store.purgeTemp(keeping: Set(tabs.ids).union(sync.unfetched))
+                    for doc in purged { sync.noteDeleted(doc.id, unchangedSince: doc.modified) }
+                    if !purged.isEmpty { await sync.syncLibrary() }
+                }
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
+        // Eine Meldung aus dem Abgleich, etwa ein abgelehntes Löschen eines Projekt-Ordners
+        .onChange(of: sync.libraryNotice) { _, text in
+            guard let text else { return }
+            #if DEBUG
+            NSLog("Bibliothek-Debug: Meldung %@", text)
+            #endif
+            show(text, seconds: 8)
+            sync.libraryNotice = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Im Hintergrund wird nicht mehr rückgängig gemacht: jetzt endgültig löschen
+            if phase != .active { commitDelete() }
+            if phase == .active {
+                Task {
+                    let before = sync.lastSync
+                    await sync.syncLibrary()
+                    sync.asks.flushAll(online: sync.lastSync != before)
+                }
+            }
+        }
+        .sheet(isPresented: $showSettings) {
+            SyncSettingsView().environmentObject(sync).environmentObject(store)
+        }
+        .sheet(isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } })) {
+            ShareFolderView(folder: sharing ?? "").environmentObject(sync)
+        }
+        .background(Color(red: 0.95, green: 0.95, blue: 0.93))
+        // Zurück zu den offenen Tabs, ohne ein weiteres Dokument zu öffnen
+        .safeAreaInset(edge: .bottom) {
+            if !tabs.ids.isEmpty {
+                Button { tabs.showEditor() } label: {
+                    Label(openTabsLabel, systemImage: "square.on.square")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        // Zu lang (kleines iPhone): Mitte kürzen, damit die Uhrzeit am Ende sichtbar bleibt
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+                }
+                .tint(.primary)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 8)
+            }
+        }
+        .overlay {
+            if visibleDocs.isEmpty && (currentFolder != nil || folders.isEmpty) {
+                ContentUnavailableView(currentFolder == nil ? "Nothing Here Yet" : "This Folder Is Empty",
+                                       systemImage: "square.and.pencil", description: Text(emptyHint))
+            }
+        }
+        .navigationTitle(currentFolder ?? (Edition.isWalter ? "Notizbuch" : "BetterNotes"))
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if currentFolder != nil {
+                    Button { currentFolder = nil } label: { Label("All", systemImage: "chevron.left") }
+                } else {
+                    Button { showSettings = true } label: { Label("Sync", systemImage: "gearshape") }
+                }
+            }
+            ToolbarItem(placement: .topBarLeading) {
+                // Nur am iPad (dort schreibt Sascha mit dem Stift), nicht in Walters App
+                if currentFolder == nil && UIDevice.current.userInterfaceIdiom == .pad && !Edition.isWalter {
+                    Button { showLernen = true } label: { Label("Lernwörter üben", systemImage: "character.book.closed") }
+                }
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if currentFolder == nil {
+                    Button {
+                        // Walters App: jeder Ordner ist ein Projekt am Mac, und das geht nur verbunden. Ohne Verbindung
+                        // entstünde ein gewöhnlicher Ordner ohne „New LaTeX Document“ (Mathias' Test am 6.12.)
+                        if Edition.isWalter && !sync.isConfigured {
+                            show("Connect first: tap the setup link from Mathias, or paste it under Settings (gear, top left).")
+                            return
+                        }
+                        folderName = ""
+                        moving = nil
+                        copying = nil
+                        askingFolderName = true
+                    } label: { Label("New Folder", systemImage: "folder.badge.plus") }
+                }
+                // Im iCloud-Projekt: eine neue .tex aus der Vorlage (legt der Mac an und setzt sie)
+                if store.isIcloudProject(currentFolder) {
+                    Button {
+                        texName = ""
+                        askingTexName = true
+                    } label: { Label("New LaTeX Document", systemImage: "doc.text") }
+                }
+                // Walters App: ein neues LaTeX-Dokument aus Fotos von Papierzetteln
+                if Edition.isWalter && store.isIcloudProject(currentFolder) {
+                    photoTexMenu
+                }
+                Button { importing = true } label: { Label("Import PDF or Markdown", systemImage: "doc.badge.plus") }
+                Button {
+                    tabs.open(store.createNotebook(inFolder: currentFolder))
+                    Task { await sync.syncLibrary() }
+                } label: { Label("New Notebook", systemImage: "square.and.pencil") }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf] + MarkdownTypesetter.contentTypes) { result in
+            do {
+                let url = try result.get()
+                // Nach dem Inhalt: Was kein PDF ist, wird als Markdown gesetzt
+                if MarkdownTypesetter.isMarkdown(url) {
+                    importMarkdown(url, inFolder: currentFolder)
+                    return
+                }
+                let doc = try store.importPDF(from: url, inFolder: currentFolder)
+                tabs.open(doc)
+                Task { await sync.syncLibrary() }
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Walters App: „New LaTeX Document from Photos“ in einem iCloud-Projekt. Antippen: der Scanner, lange drücken: auch
+    /// Fotos aus der Mediathek
+    private var photoTexMenu: some View {
+        Menu {
+            Button { askPhotoTexName(library: false) } label: {
+                Label("Scan Paper Notes", systemImage: "doc.viewfinder")
+            }
+            Button { askPhotoTexName(library: true) } label: {
+                Label("Choose Photos", systemImage: "photo.on.rectangle")
+            }
+        } label: {
+            Label("New LaTeX Document from Photos", systemImage: "camera")
+        } primaryAction: {
+            askPhotoTexName(library: false)
+        }
+    }
 }
 
 /// Was gerade gelöscht ist und sich noch zurückholen lässt: ein Dokument oder ein ganzer Ordner (Wunsch 10.12.)
@@ -658,6 +554,125 @@ extension LibraryView {
             return "Tap “New LaTeX Document”, or put .tex files into iCloud Drive › Claude icloud › Notizbuch › \(mac)."
         }
         return "Create a notebook here, or move a document here (long press)."
+    }
+
+    /// Ein Link an die App: Einrichtungslink, im Debug-Build die Test-Links, sonst PDFs und Markdown aus einer anderen
+    /// App (Dateien, Mail, AirDrop …). Eine eigene Funktion statt des Abschlusses in body (siehe `overview`)
+    private func handleOpenURL(_ url: URL) {
+        // Einrichtungslink: notizbuch://setup?url=https://…&key=…
+        // Gilt erst nach Bestätigung: Ein Link, etwa von einer Webseite, soll die Synchronisation nicht unbemerkt
+        // auf einen fremden Server umstellen können
+        if SetupLink.isSetupURL(url) {
+            if let setup = SetupLink(url: url) { pendingSetup = setup }
+            return
+        }
+        #if DEBUG
+        // Nur für Tests im Simulator: notizbuch://debug/lernen?open öffnet die Lernwörter (der Rest in LernView)
+        if url.scheme == "notizbuch", url.host == "debug", url.path == "/lernen" {
+            if url.query?.contains("open") == true { showLernen = true }
+            return
+        }
+        // Nur für Tests im Simulator: notizbuch://debug/new legt ein Notizbuch an und öffnet es (wie der Knopf)
+        if url.scheme == "notizbuch", url.host == "debug", url.path == "/new" {
+            tabs.open(store.createNotebook(inFolder: currentFolder))
+            Task { await sync.syncLibrary() }
+            return
+        }
+        #if DEBUG
+        // Nur für Tests im Simulator (ohne Kamera): notizbuch://debug/texfromphotos?name=<Titel>&n=2 wie „New
+        // LaTeX Document from Photos“ im geöffneten Ordner, mit n Zetteln in Schreibschrift
+        if url.scheme == "notizbuch", url.host == "debug", url.path == "/texfromphotos" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let name = items.first(where: { $0.name == "name" })?.value ?? "Notes from Photos"
+            let n = Int(items.first(where: { $0.name == "n" })?.value ?? "") ?? 2
+            guard let folder = currentFolder else {
+                NSLog("Bibliothek-Debug: texfromphotos: kein Ordner offen")
+                return
+            }
+            NSLog("Bibliothek-Debug: texfromphotos „%@“ in %@, %d Zettel", name, folder, n)
+            photosTaken(PaperPhotos.samples(n), folder: folder, name: name)
+            return
+        }
+        #endif
+        // Nur für Tests im Simulator: notizbuch://debug/import?file=<Name in Dokumente> wie „Öffnen in“
+        if url.scheme == "notizbuch", url.host == "debug", url.path == "/import",
+           let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+               .first(where: { $0.name == "file" })?.value {
+            openFile(URL.documentsDirectory.appendingPathComponent(name))
+            return
+        }
+        // Nur für Tests im Simulator: debug/open?id=<UUID> öffnet ein Dokument wie Antippen seiner Karte,
+        // debug/folder?name=<Ordner> (ohne name: oberste Ebene), debug/share?folder=<Ordner> („Share with …“,
+        // &close schließt), debug/settings (&close schließt), debug/copy?id=<UUID>&folder=<Ordner> wie „Copy to
+        // Folder“, debug/docs (alle Dokumente ins Protokoll), debug/close (zurück zur Übersicht wie der Pfeil),
+        // debug/deletefolder?name=<Ordner> wie „Delete Folder“, debug/undo wie „Undo“, debug/commit (endgültig,
+        // ohne die Sekunden abzuwarten), debug/folders (die Ordner der Übersicht ins Protokoll)
+        if url.scheme == "notizbuch", url.host == "debug",
+           ["/open", "/folder", "/share", "/settings", "/copy", "/docs", "/close", "/deletefolder", "/undo", "/commit",
+            "/folders"].contains(url.path) {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
+            let close = items.contains(where: { $0.name == "close" })
+            switch url.path {
+            case "/open":
+                store.reload()
+                if let id = value("id").flatMap(UUID.init(uuidString:)),
+                   let doc = store.documents.first(where: { $0.id == id }) {
+                    tabs.open(doc)
+                    NSLog("Bibliothek-Debug: open %@", doc.title)
+                } else {
+                    NSLog("Bibliothek-Debug: open: kein Dokument %@", value("id") ?? "-")
+                }
+            case "/folder":
+                currentFolder = value("name")
+            case "/share":
+                sharing = close ? nil : value("folder")
+            case "/copy":
+                if let id = value("id").flatMap(UUID.init(uuidString:)),
+                   let doc = store.documents.first(where: { $0.id == id }), let folder = value("folder"),
+                   let made = copy(doc, to: folder) {
+                    NSLog("Bibliothek-Debug: copy „%@“ → %@: %@ „%@“", doc.title, folder, made.id.uuidString,
+                          made.title)
+                } else {
+                    NSLog("Bibliothek-Debug: copy: nichts kopiert (%@)", url.query ?? "-")
+                }
+            case "/docs":
+                for doc in store.documents {
+                    let pdfPages = doc.kind == .pdf
+                        ? CGPDFDocument(store.pdfURL(doc.id) as CFURL)?.numberOfPages ?? -1 : 0
+                    NSLog("Bibliothek-Debug: doc %@ „%@“ in %@, %@, %ld Seiten, PDF %ld Seiten, %ld Striche, Kopie von %@",
+                          doc.id.uuidString, doc.title, doc.folder ?? "-", doc.kind.rawValue, doc.pageCount,
+                          pdfPages, store.loadDrawing(doc).strokes.count, doc.copiedFrom?.uuidString ?? "-")
+                }
+            case "/close":
+                tabs.closeEditor()
+            case "/deletefolder":
+                if let name = value("name"), folders.contains(name) {
+                    startDelete(folder: name)
+                    NSLog("Bibliothek-Debug: deletefolder „%@“: %@", name, deleting?.message ?? "-")
+                } else {
+                    NSLog("Bibliothek-Debug: deletefolder: kein Ordner %@", value("name") ?? "-")
+                }
+            case "/undo":
+                NSLog("Bibliothek-Debug: undo %@", deleting?.message ?? "(nichts)")
+                undoDelete()
+            case "/commit":
+                NSLog("Bibliothek-Debug: commit %@", deleting?.message ?? "(nichts)")
+                commitDelete()
+            case "/folders":
+                NSLog("Bibliothek-Debug: folders %@ · Projekte %@ · wird gelöscht %@ · Auftrag offen %@",
+                      folders.joined(separator: " | "), store.projectFolderNames.joined(separator: " | "),
+                      store.hiddenFolders.sorted().joined(separator: " | "),
+                      sync.projectDeletions.joined(separator: " | "))
+            default:
+                showSettings = !close
+            }
+            return
+        }
+        #endif
+        // Nur Dateien (Info.plist bietet die App für PDF und Markdown an)
+        guard url.isFileURL else { return }
+        openFile(url)
     }
 
     /// Eine Datei aus einer anderen App: PDF oder (nach dem Inhalt) Markdown, in einem neuen Tab, auch wenn gerade ein
