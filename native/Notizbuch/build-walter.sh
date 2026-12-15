@@ -3,7 +3,8 @@
 # Ausgänge an Claude/ChatGPT, keine Lernwörter, kein Zeigestift; Live-Teilen ja; jeder neue Ordner ist ein Projekt am
 # Mac), eigener Bundle-ID und dem Namen „Notizbuch“ auf dem Home-Bildschirm. Konto und Server stellt der
 # Einrichtungslink ein (notizbuch-walter://setup?url=…&key=…, siehe walter-einrichten.md). Eigenes Link-Schema
-# (BN_URL_SCHEME, seit 6.12.): Auf einem Gerät mit beiden Apps landet Walters Link so nie in Mathias' App.
+# (BN_URL_SCHEME, seit 6.12.): Auf einem Gerät mit beiden Apps landet Walters Link so nie in Mathias' App. Eigenes Icon
+# (seit 15.12.): AppIconWalter, Tafelgrün mit Kreidestrich (walter-icon.py), damit man die beiden Apps nicht verwechselt.
 #
 #   ./build-walter.sh simulator [UDID]  baut für den Simulator und installiert dort (nur der angegebene Simulator)
 #   ./build-walter.sh archive           Archiv für TestFlight unter build-walter/, lädt NICHTS hoch
@@ -33,6 +34,7 @@ fi
 VERSION="${WALTER_VERSION:-1.294}"
 COMMON=(BN_EDITION=walter BN_URL_SCHEME=notizbuch-walter PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID"
         INFOPLIST_KEY_CFBundleDisplayName=Notizbuch INFOPLIST_KEY_ITSAppUsesNonExemptEncryption=NO
+        ASSETCATALOG_COMPILER_APPICON_NAME=AppIconWalter
         MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$NUMBER")
 
 case "${1:-}" in
@@ -71,7 +73,7 @@ PLIST
     echo "Hochgeladen. In App Store Connect › TestFlight erscheint der Build nach der Verarbeitung (meist 10–30 min)."
     ;;
   *)
-    sed -n '2,13p' "$0"
+    sed -n '2,14p' "$0"
     exit 2
     ;;
 esac
