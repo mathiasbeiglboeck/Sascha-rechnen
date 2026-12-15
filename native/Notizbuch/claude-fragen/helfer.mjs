@@ -23,7 +23,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -204,6 +206,13 @@ let INK = null;
 
 // ---------- Server ----------
 
+// Verbindungsaufbau (RC 15.12.): Node probiert die Adressen des Servers abwechselnd (IPv4, IPv6, IPv4, IPv6) mit nur
+// 250 ms je Adresse, die letzte ohne Grenze. Ist IPv6 kaputt (WLAN zu Hause seit 14.12.) und brauchen beide IPv4-Versuche
+// länger als 250 ms, hängt die letzte (IPv6) bis zum Deckel von 10 s: „fetch failed“ (UND_ERR_CONNECT_TIMEOUT), 20–35-mal
+// die Stunde. Darum IPv4 zuerst und je Adresse 2,5 s (Test am Pro: 3 von 40 Aufbauten scheiterten, mit 2,5 s keiner)
+dns.setDefaultResultOrder("ipv4first");
+net.setDefaultAutoSelectFamilyAttemptTimeout?.(2500);
+
 class HTTPError extends Error {
   constructor(status, body) {
     super(`HTTP ${status}`);
@@ -224,9 +233,17 @@ async function api(method, p, { json, timeout = 60000, signal } = {}) {
   // Die Bibliothek aller Konten (Server mit Konten, konten.js: ?alle=1 zeigt dem Helfer alles mit echten Ordnernamen;
   // ältere Server übergehen es)
   if (/^\/api\/library(\/|\?|$)/.test(p)) p += (p.includes("?") ? "&" : "?") + "alle=1";
-  const res = await fetch(config.url + p, {
-    method, headers, body, signal: signal && AbortSignal.any ? AbortSignal.any([signal, limit]) : limit,
-  });
+  let res;
+  try {
+    res = await fetch(config.url + p, {
+      method, headers, body, signal: signal && AbortSignal.any ? AbortSignal.any([signal, limit]) : limit,
+    });
+  } catch (e) {
+    // „fetch failed“ allein sagt nicht, woran es lag: die Ursache dazu (etwa UND_ERR_CONNECT_TIMEOUT, ENOTFOUND)
+    const why = e?.cause?.code || e?.cause?.name;
+    if (why && e.message === "fetch failed") e.message = `fetch failed (${why})`;
+    throw e;
+  }
   const type = res.headers.get("content-type") || "";
   const data = type.includes("json") ? await res.json().catch(() => null) : Buffer.from(await res.arrayBuffer());
   if (!res.ok) throw new HTTPError(res.status, data);
