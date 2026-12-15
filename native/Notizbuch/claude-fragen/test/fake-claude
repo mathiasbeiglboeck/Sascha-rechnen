@@ -193,8 +193,10 @@ const finish = () => {
   for (const e of Array.isArray(mode.edit) ? mode.edit : []) {
     if (typeof e.unless === "string" && prompt.includes(e.unless)) continue;
     const p = path.join(process.cwd(), e.datei);
-    const t = fs.readFileSync(p, "utf8");
-    if (!t.includes(e.alt)) { fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ editFehlt: e }) + "\n"); continue; }
+    let t = null;
+    try { t = fs.readFileSync(p, "utf8"); } catch {}
+    // Datei fehlt oder Text nicht drin: vermerkt, sonst nichts (eine Liste kann Änderungen für mehrere Aufträge nennen)
+    if (t === null || !t.includes(e.alt)) { fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ editFehlt: e }) + "\n"); continue; }
     fs.writeFileSync(p, t.replace(e.alt, e.neu));
   }
   if (mode.mode !== "error") init();
