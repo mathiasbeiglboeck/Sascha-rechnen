@@ -6,7 +6,12 @@ import VisionKit
 /// danach tippt (CanvasController.startPhotoText, Frage mit mode "fotos"); im Ordner schreibt Claude daraus ein neues
 /// LaTeX-Dokument (LibraryView, SyncEngine.requestTexFromPhotos). Aufgenommen mit dem Dokumentenscanner des Systems
 /// (mehrere Zettel nacheinander, gerade gerückt und zugeschnitten); wo es ihn nicht gibt (Simulator) und lange gedrückt
-/// aus den Fotos der Mediathek
+/// aus den Fotos der Mediathek.
+///
+/// In Mathias' App derselbe Weg als Vortragsmodus (Wunsch 15.12.): Fotos von Tafel oder Folien in einem Vortrag, an
+/// die Stelle, auf die er tippt, oder ans Ende in den Abschnitt „Talk notes“ (Frage mit vortrag "stelle" bzw. "ende");
+/// er fotografiert weiter, während Claude arbeitet. Lange gedrückt auch ein gewöhnliches Foto (ganzes Bild, falls der
+/// Scanner die Tafel falsch zuschneidet)
 enum PaperPhotos {
     /// Höchstens so viele Fotos je Auftrag (wie der Server, MAX_ASK_FOTOS)
     static let maxCount = 12
@@ -15,6 +20,9 @@ enum PaperPhotos {
     static let maxSide: CGFloat = 2000
     /// Über dem Bild der Stelle (für den Claude des Projekts)
     static let caption = "Insert the text from the photos of paper notes here (pink frame)."
+    /// Vortragsmodus (Mathias' App): an die Stelle bzw. ans Ende
+    static let talkCaption = "Add the content of the photos from the talk here (pink frame)."
+    static let talkEndCaption = "Add the content of the photos from the talk at the end (section Talk notes)."
 
     /// Die Fotos als JPEG, höchstens `maxSide` groß (aufwendig: nicht auf dem Hauptthread)
     static func jpegs(_ images: [UIImage]) -> [Data] {
@@ -64,13 +72,39 @@ enum PaperPhotos {
             }
         }
     }
+
+    /// Nur für Tests im Simulator: `count` Fotos einer Tafel (Vortragsmodus), quer, Kreide auf Grün. Die zweite zeigt
+    /// dieselbe Tafel mit einer Zeile mehr (so muss nur sie dazukommen), die dritte eine neue
+    static func boardSamples(_ count: Int) -> [UIImage] {
+        (0..<max(1, min(count, maxCount))).map { i in
+            let size = CGSize(width: 1600, height: 1000)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: format).image { c in
+                UIColor(red: 0.16, green: 0.29, blue: 0.24, alpha: 1).setFill()
+                c.fill(CGRect(origin: .zero, size: size))
+                let font = UIFont(name: "Noteworthy-Bold", size: 58) ?? .systemFont(ofSize: 58)
+                let first: [String] = ["Theorem 1 (Doob).", "Let (X_n) be a martingale", "with sup E|X_n| < ∞.",
+                                       "Then X_n converges a.s."]
+                let lines: [String] = i % 3 == 0 ? first
+                    : i % 3 == 1 ? first + ["Proof: upcrossing inequality."]
+                    : ["Example.", "X_n = product of n independent", "factors, each 0 or 2 w.p. 1/2:", "X_n → 0 a.s., but E X_n = 1."]
+                for (n, line) in lines.enumerated() {
+                    (line as NSString).draw(at: CGPoint(x: 110, y: 120 + CGFloat(n) * 140),
+                                            withAttributes: [.font: font, .foregroundColor: UIColor(white: 0.93, alpha: 1)])
+                }
+            }
+        }
+    }
     #endif
 }
 
 /// Nimmt Fotos von Papierzetteln auf und gibt sie zurück, leer, wenn abgebrochen. Zeigt sich selbst über `presenter`
 /// (UIKit, als Vollbild): Der Scanner des Systems verträgt es nicht, in eine fremde Navigation gesteckt zu werden
 /// (iOS 26: Absturz nach dem Foto, Apple-Forum 811188), darum nicht über SwiftUI
-final class PaperScanner: NSObject, VNDocumentCameraViewControllerDelegate, PHPickerViewControllerDelegate {
+final class PaperScanner: NSObject, VNDocumentCameraViewControllerDelegate, PHPickerViewControllerDelegate,
+                          UIImagePickerControllerDelegate, UINavigationControllerDelegate {
     private let completion: ([UIImage]) -> Void
     private var finished = false
     /// Hält den offenen Scanner (die Ansichten halten ihren Delegaten nur schwach)
@@ -83,28 +117,37 @@ final class PaperScanner: NSObject, VNDocumentCameraViewControllerDelegate, PHPi
     /// Ob es die Kamera mit dem Scanner gibt (nicht im Simulator)
     static var canScan: Bool { VNDocumentCameraViewController.isSupported }
 
-    /// Den Scanner zeigen; mit `library` (oder ohne Kamera) stattdessen die Fotos der Mediathek zur Auswahl. Geht
-    /// vorne gerade etwas zu (etwa die Nachfrage nach dem Namen), erst danach
-    static func present(from presenter: UIViewController?, library: Bool = false,
+    /// Den Scanner zeigen; mit `library` (oder ohne Kamera) stattdessen die Fotos der Mediathek zur Auswahl, mit
+    /// `camera` die gewöhnliche Kamera (ein Foto, das ganze Bild; Vortragsmodus). Geht vorne gerade etwas zu (etwa die
+    /// Nachfrage nach dem Namen), erst danach
+    static func present(from presenter: UIViewController?, library: Bool = false, camera: Bool = false,
                         completion: @escaping ([UIImage]) -> Void) {
         guard let front = frontmost(from: presenter) else { return completion([]) }
         if let transition = front.transitionCoordinator {
             transition.animate(alongsideTransition: nil) { _ in
                 DispatchQueue.main.async {
                     PaperScanner.show(on: PaperScanner.frontmost(from: presenter) ?? front, library: library,
-                                      completion: completion)
+                                      camera: camera, completion: completion)
                 }
             }
             return
         }
-        show(on: front, library: library, completion: completion)
+        show(on: front, library: library, camera: camera, completion: completion)
     }
 
-    private static func show(on presenter: UIViewController, library: Bool, completion: @escaping ([UIImage]) -> Void) {
+    private static func show(on presenter: UIViewController, library: Bool, camera: Bool,
+                             completion: @escaping ([UIImage]) -> Void) {
         let scanner = PaperScanner(completion: completion)
         open = scanner
         let controller: UIViewController
-        if !library, canScan {
+        if !library, camera, UIImagePickerController.isSourceTypeAvailable(.camera) {
+            let picker = UIImagePickerController()
+            picker.sourceType = .camera
+            picker.cameraCaptureMode = .photo
+            picker.delegate = scanner
+            picker.modalPresentationStyle = .fullScreen
+            controller = picker
+        } else if !library, canScan {
             let camera = VNDocumentCameraViewController()
             camera.delegate = scanner
             camera.modalPresentationStyle = .fullScreen
@@ -157,6 +200,17 @@ final class PaperScanner: NSObject, VNDocumentCameraViewControllerDelegate, PHPi
     func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
         NSLog("Fotos: Scanner gescheitert: %@", error.localizedDescription)
         finish([], controller)
+    }
+
+    // MARK: Kamera (ein gewöhnliches Foto)
+
+    func imagePickerController(_ picker: UIImagePickerController,
+                               didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        finish([info[.originalImage] as? UIImage].compactMap { $0 }, picker)
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        finish([], picker)
     }
 
     // MARK: Mediathek

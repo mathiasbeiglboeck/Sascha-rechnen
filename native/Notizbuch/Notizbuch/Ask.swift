@@ -69,6 +69,10 @@ struct Ask: Codable, Identifiable, Equatable {
     var notes: [AskNote]?
     /// "typeset" an einer Lücke (Gaps.swift): deren Kennung. Der Mac schließt sie, sobald die Handschrift gesetzt ist
     var luecke: String?
+    /// Vortragsmodus (mode "fotos" in Mathias' App, Wunsch 15.12.): Fotos von Tafel oder Folien an die Stelle ("stelle")
+    /// oder ans Ende in den Abschnitt „Talk notes“ ("ende"). Ein Server ohne das Feld übergeht es (dann wie Walters
+    /// Fotos an der Stelle, bei "ende" am Ende der letzten Seite)
+    var vortrag: String?
 
     // Nur auf diesem Gerät
     /// Die Antwort wurde hier schon angesehen
@@ -685,8 +689,12 @@ final class AskStore: ObservableObject {
                     fail(doc, ask.id, message)
                 case .stalePages:
                     // Hier inzwischen mitgerückt (die Seiten änderten sich, während sie hochging): gleich noch einmal
-                    // mit der neuen Stelle. Sonst ist die Stelle veraltet
+                    // mit der neuen Stelle. Fotos vom Vortrag: Der Mac setzte das Dokument inzwischen neu (meist mit dem
+                    // vorigen Foto); sie gehen mit dem neuen Seitenstand hinauf, statt verloren zu gehen. Sonst ist die
+                    // Stelle veraltet
                     if let now = self.ask(doc, ask.id), now.pv > ask.pv {
+                        again.insert(doc)
+                    } else if ask.mode == "fotos", ask.vortrag != nil, await catchUpPages(doc, ask.id, from: ask.pv) {
                         again.insert(doc)
                     } else {
                         fail(doc, ask.id, "The pages have changed in the meantime. Please ask again.")
@@ -746,6 +754,28 @@ final class AskStore: ObservableObject {
             apply(doc, list)
         }
         return uploadError
+    }
+
+    /// Fotos vom Vortrag, die der Server wegen eines älteren Seitenstands ablehnte: die Bibliothek abgleichen (sie bringt
+    /// den neuen) und die Frage auf ihn umstellen, die Seite höchstens die letzte; ans Ende ("ende") immer die letzte.
+    /// Die Stelle selbst bleibt: Für den Claude des Projekts zählt bei einer Stelle ihr Bild (question.jpg), und ans Ende
+    /// braucht keine. false, wenn es keinen neueren Seitenstand gibt (oder die Frage sich inzwischen geändert hat)
+    private func catchUpPages(_ doc: UUID, _ id: String, from pv: Int) async -> Bool {
+        await sync.syncLibrary()
+        guard let entry = store.documents.first(where: { $0.id == doc }), let now = entry.pagesVersion, now > pv
+        else { return false }
+        let last = entry.pageCount > 0 ? entry.pageCount - 1 : nil
+        var changed = false
+        edit(doc) { list in
+            guard let i = list.firstIndex(where: { $0.id == id }), list[i].status == "local", list[i].pv == pv,
+                  list[i].deleting != true, list[i].hidden != true else { return }
+            list[i].pv = now
+            if let last {
+                list[i].anchor.page = list[i].vortrag == "ende" ? last : min(list[i].anchor.page, last)
+            }
+            changed = true
+        }
+        return changed
     }
 
     /// Das Bild der Frage: question.png (mit dem Lasso markiert: nur die Striche) oder question.jpg (∞: die Stelle samt

@@ -26,6 +26,18 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
   neu auswählen; PencilKitSelection.Glow, ein Paket kann das in der Info.plist unter BNSelectionGlow festlegen). Fehlt
   die Verformung auf einem iPadOS, zoomt einfach die Seite. Paket 335 (c33ddb1, BNSelectionGlow deselect), Testrunden
   test/lasso-zoom/rc-runde*.md.
+- **Vortragsmodus** (Wunsch 15.12., Mathias' App): In LaTeX-Dokumenten steht in der Leiste eine **Kamera**. Antippen
+  öffnet den Scanner des Systems für Tafel oder Folien (mehrere Fotos nacheinander, gerade gerückt), lange drücken
+  bietet auch ein gewöhnliches Foto (das ganze Bild), Fotos aus der Mediathek und „Talk Mode“. Danach auf die Stelle
+  tippen, an die der Inhalt soll, oder „At the End“: Der Claude des Projekts schreibt ihn in die .tex, am Ende in einen
+  Abschnitt „Talk notes“ (vor Literaturverzeichnis und Anhang). Wer keine Stelle wählt (neue Fotos, ein anderes
+  Werkzeug, Dokument zu, iPad gesperrt), bekommt die Fotos ans Ende; nur „Cancel“ verwirft sie. Mit Talk Mode (gefüllte
+  Kamera) gehen sie ohne Nachfrage ans Ende. Weiter fotografieren geht jederzeit: Die Aufträge warten am Server und
+  kommen der Reihe nach dran, die Zahl neben der Kamera zeigt, wie viele noch offen sind. Dieselbe Tafel noch einmal
+  fotografiert: Claude übernimmt nur, was neu ist (er vergleicht mit dem Dokument und dem Foto davor). Setzte der Mac
+  das Dokument neu, während Fotos hinaufgingen, gehen sie mit dem neuen Seitenstand trotzdem hinauf. Server: Frage mit
+  mode "fotos" und vortrag "stelle" oder "ende" („ende“ gilt auch mit älterem Seitenstand). Walters App hat denselben
+  Knopf für Papierzettel, ohne „At the End“. Testrunde test/vortrag/rc-runde.md.
 - Daten: `Dokumente/Notizbuch/<id>/` mit `meta.json`, `drawing.data` (PKDrawing über alle Seiten, 768 Punkte breites Seitenkoordinatensystem) und bei PDFs `source.pdf`. Der Ordner ist in der Dateien-App unter „Auf meinem iPad > Notizbuch“ sichtbar.
 - Übersicht, langes Drücken auf ein Dokument: Rename, Move to Folder, **Copy to Folder** (seit 7.12.: eine eigene Kopie mit
   neuer ID, Striche und PDF wie jetzt im Original, danach unabhängig; im selben Ordner heißt sie „<Name> copy“; meta.json

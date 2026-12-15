@@ -1212,9 +1212,12 @@ final class SyncEngine: ObservableObject {
             var mode: String?
             /// Typeset an einer Lücke: deren Kennung
             var luecke: String?
+            /// Fotos vom Vortrag (Mathias' App, 15.12.): "stelle" oder "ende"
+            var vortrag: String?
         }
         let meta = Meta(anchor: ask.anchor, pv: ask.pv, effort: ask.effort, created: ask.created, from: ask.from ?? "",
-                        span: context?.info.span, pages: context?.info.pages, mode: ask.mode, luecke: ask.luecke)
+                        span: context?.info.span, pages: context?.info.pages, mode: ask.mode, luecke: ask.luecke,
+                        vortrag: ask.vortrag)
         part("meta", try JSONEncoder().encode(meta))
         // Die Frage als PNG (Lasso) oder JPEG (∞); der Server erkennt die Art ohnehin an den ersten Bytes
         let jpeg = question.starts(with: [0xFF, 0xD8, 0xFF])

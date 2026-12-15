@@ -24,6 +24,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     var onLaTeX: (Bool) -> Void = { _ in }
     /// Text von Fotos: die Bitte, auf die Stelle zu tippen (nil: keine mehr)
     var onPhotoPrompt: (String?) -> Void = { _ in }
+    /// Vortragsmodus (Mathias' App, Wunsch 15.12.): Zahl der Fotoaufträge dieses Dokuments, an denen Claude noch
+    /// arbeitet (oder die noch hinauf müssen); die Leiste zeigt sie neben der Kamera
+    var onPhotoQueue: (Int) -> Void = { _ in }
     /// Für die offene Seitenübersicht: fremde Striche oder Seitenänderungen sind angekommen
     var onPagesChanged: (() -> Void)?
 
@@ -114,6 +117,13 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// ihr Text soll (nil: keine). Solange zeichnet nichts, und Antippen mit Pencil oder Finger wählt die Stelle
     private var photoPlacement: [Data]?
     private let photoTap = UITapGestureRecognizer()
+    /// Zuletzt gemeldete Zahl offener Fotoaufträge (onPhotoQueue; −1: noch keine)
+    private var photoQueueShown = -1
+    #if DEBUG
+    /// Nur für Tests: Die nächste Frage mit Fotos trägt einen um eins älteren Seitenstand, wie wenn der Mac das Dokument
+    /// neu setzte, während sie hinaufging (debug/photos…&stalepv)
+    var debugStalePhotoPV = false
+    #endif
     /// Lücken in LaTeX-Dokumenten (Gaps.swift): Streifen unter der Tinte, Knöpfe „Typeset“ und „×“ darüber
     private let gapOverlay = GapOverlay()
     /// Stand der Lücken am Server (nil: noch nicht geholt, oder kein LaTeX-Dokument)
@@ -505,7 +515,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// bevor die nächste Leinwand öffnet. Ihr späteres Verschwinden ändert dann nichts mehr
     func leave() {
         left = true
-        cancelPhotoPlacement()
+        // Fotos, für die er noch keine Stelle gewählt hat: in Mathias' App ans Ende, in Walters fallen sie weg
+        photoPlacementInterrupted()
         detach()
         // Die Seitenübersicht gehört jetzt zum nächsten Tab (ihr Rückruf hielte sonst diese Leinwand fest)
         onPagesChanged = nil
@@ -1098,10 +1109,10 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // ist (siehe redrawInkSoon)
         if erasing, mode != .eraser, !usingTool, !inkSettling, !pencilNear, redrawWork != nil { redrawInkNow() }
         // Ein anderes Werkzeug (Leiste, Pencil), während er die Stelle für den Text von Fotos wählt: Er will doch
-        // schreiben, die Fotos fallen weg
+        // schreiben, die Fotos fallen weg (Walters App) bzw. gehen ans Ende (Vortragsmodus in Mathias' App)
         if photoPlacement != nil {
             let before: ToolMode = erasing ? .eraser : lasso ? .lasso : pointing ? .pointer : .pen
-            if mode != before || viewOnly != self.viewOnly { cancelPhotoPlacement(apply: false) }
+            if mode != before || viewOnly != self.viewOnly { photoPlacementInterrupted(apply: false) }
         }
         self.viewOnly = viewOnly
         inkColor = color
@@ -1772,6 +1783,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         if !toolBusy { applyPending() }
         saveNow()
         persistSyncStateNow()
+        // Vortragsmodus: Fotos ohne gewählte Stelle (etwa das iPad gesperrt, während die Bitte stand) gehen ans Ende,
+        // statt im Speicher zu warten
+        if !Edition.isWalter { photoPlacementInterrupted() }
     }
 }
 
@@ -3395,6 +3409,15 @@ extension CanvasController: UIGestureRecognizerDelegate {
         let answered = Set(list.filter { $0.isAnswered && $0.isVisible }.map(\.id))
         if let known = knownAnswered, !answered.subtracting(known).isEmpty { onFlash("Claude answered") }
         knownAnswered = (knownAnswered ?? []).union(answered)
+        // Vortragsmodus (Mathias' App): wie viele Fotoaufträge noch warten oder in Arbeit sind (neben der Kamera)
+        if !Edition.isWalter {
+            let queue = list.filter { $0.mode == "fotos" && $0.isWaiting && $0.deleting != true }.count
+            if queue != photoQueueShown {
+                photoQueueShown = queue
+                let report = onPhotoQueue
+                DispatchQueue.main.async { report(queue) }
+            }
+        }
         // Die Seite für die Antworten schon laden, damit die erste Karte gleich etwas zeigt
         if !list.isEmpty, !Self.answerPageWarm {
             Self.answerPageWarm = true
@@ -4619,14 +4642,24 @@ extension CanvasController {
             log("infinity: Seite \(n), Mitte \(Int(cx - frame.minX)), \(Int(cy - frame.minY)), Breite \(Int(2 * half))")
         case "/photos":
             // Text von Fotos ohne Kamera (Simulator): &n=2 Zettel mit Schreibschrift, dann wie nach dem Scanner die
-            // Bitte, auf die Stelle zu tippen; &cancel bricht ab (wie „Cancel“)
+            // Bitte, auf die Stelle zu tippen; &cancel bricht ab (wie „Cancel“). Vortragsmodus (Mathias' App): &board
+            // Fotos einer Tafel statt Zettel, &end gleich ans Ende (wie mit Talk Mode)
             if has("cancel") {
                 cancelPhotoPlacement()
                 return log("photos: abgebrochen")
             }
             let n = value("n").flatMap { Int($0) } ?? 2
-            photosTaken(PaperPhotos.samples(n))
-            log("photos: \(n) Zettel")
+            let end = has("end") && !Edition.isWalter
+            // &stalepv: Die Frage trägt einen älteren Seitenstand (der Server lehnt sie dann zuerst ab)
+            if has("stalepv") { debugStalePhotoPV = true }
+            photosTaken(has("board") ? PaperPhotos.boardSamples(n) : PaperPhotos.samples(n), atEnd: end)
+            log("photos: \(n) \(has("board") ? "Tafelfotos" : "Zettel")\(end ? ", ans Ende" : "")")
+        case "/photoend":
+            // Vortragsmodus: wie „At the End“ neben der Bitte
+            guard photoPlacement != nil else { return log("photoend: keine Fotos") }
+            guard !Edition.isWalter else { return log("photoend: nicht in Walters App") }
+            placePendingPhotosAtEnd()
+            log("photoend: ans Ende")
         case "/phototap":
             // Antippen der Stelle für den Text von Fotos: &page=0&x=100&y=200 (Seitenpunkte auf der Seite)
             guard let photos = photoPlacement else { return log("phototap: keine Fotos") }
@@ -4636,7 +4669,8 @@ extension CanvasController {
             let frame = layout.frames[n]
             let x = frame.minX + CGFloat(value("x").flatMap { Double($0) } ?? 100)
             let y = frame.minY + CGFloat(value("y").flatMap { Double($0) } ?? 200)
-            placePhotoText(photos, at: CGPoint(x: x, y: y))
+            if has("stalepv") { debugStalePhotoPV = true }
+            placePhotoText(photos, at: CGPoint(x: x, y: y), vortrag: Edition.isWalter ? nil : "stelle")
             log("phototap: Seite \(n), \(Int(x - frame.minX)), \(Int(y - frame.minY))")
         case "/card":
             guard let id = pick() else { return log("card: keine Frage") }
@@ -4739,6 +4773,7 @@ extension CanvasController {
             guard let self else { return }
             let state = self.sync.asks.asks(self.doc.id).map { a in
                 "\(a.id.prefix(8)) \(a.status) Seite \(a.anchor.page) pv \(a.pv)"
+                    + (a.mode.map { " \($0)" } ?? "") + (a.vortrag.map { " vortrag \($0)" } ?? "")
                     + (a.hidden == true ? " versteckt" : "") + (a.deleting == true ? " löscht" : "")
                     + (a.moved == true ? " verschoben" : "") + (a.localNote.map { " (\($0))" } ?? "")
                     + (a.markAt.flatMap { $0.count == 2 ? " Blase \(Int($0[0])), \(Int($0[1]))" : nil } ?? "")
@@ -5269,40 +5304,47 @@ extension CanvasController {
     }
 }
 
-// MARK: Text von Fotos (Walters Wunsch 15.12.)
+// MARK: Text von Fotos (Walters Wunsch 15.12.), Vortragsmodus (Mathias' Wunsch 15.12.)
 
 extension CanvasController {
-    /// Walters App: die Kamera in der Leiste nur bei LaTeX-Dokumenten (nach jedem neuen PDF gemeldet)
+    /// Die Kamera in der Leiste nur bei LaTeX-Dokumenten (nach jedem neuen PDF gemeldet): in Walters App für Text von
+    /// Fotos von Papierzetteln, in Mathias' App für Fotos von Tafel oder Folien in einem Vortrag
     fileprivate func photoTextChanged() {
-        guard Edition.isWalter else { return }
         let latex = isLaTeXDocument
         DispatchQueue.main.async { [weak self] in self?.onLaTeX(latex) }
     }
 
-    /// Kamera in der Leiste: Fotos von Papierzetteln aufnehmen (der Scanner des Systems, mit `library` aus der
-    /// Mediathek), dann auf die Stelle tippen, an die ihr Text soll. Der Claude des Projekts schreibt ihn dort in die
-    /// .tex (Frage mit mode "fotos"), der Mac setzt neu; was auf der Seite steht, bleibt
-    func startPhotoText(library: Bool = false) {
+    /// Kamera in der Leiste: Fotos aufnehmen (der Scanner des Systems, mit `library` aus der Mediathek, mit `camera`
+    /// ein gewöhnliches Foto), dann auf die Stelle tippen, an die ihr Inhalt soll. Der Claude des Projekts schreibt ihn
+    /// dort in die .tex (Frage mit mode "fotos"), der Mac setzt neu; was auf der Seite steht, bleibt.
+    ///
+    /// Vortragsmodus (Mathias' App): Neben der Bitte steht „At the End“ (Abschnitt „Talk notes“ am Ende), mit `atEnd`
+    /// (Talk Mode) gehen die Fotos ohne Nachfrage gleich dorthin. Er fotografiert weiter, während Claude arbeitet: Die
+    /// Aufträge warten am Server und kommen der Reihe nach dran. Fotos, für die er noch keine Stelle gewählt hat, gehen
+    /// mit den nächsten Fotos ans Ende (in Walters App fallen sie weg)
+    func startPhotoText(library: Bool = false, camera: Bool = false, atEnd: Bool = false) {
         guard sync.isConfigured else {
             onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
             return
         }
         guard doc.kind == .pdf, isLaTeXDocument else {
-            onFlashTimed("Text from photos goes into LaTeX documents only", 2.5)
+            onFlashTimed(Edition.isWalter ? "Text from photos goes into LaTeX documents only"
+                : "Photos go into LaTeX documents only", 2.5)
             return
         }
         guard !viewOnly else {
             onFlashTimed("Tap Edit first", 2)
             return
         }
-        cancelPhotoPlacement()
-        PaperScanner.present(from: self, library: library) { [weak self] images in
-            self?.photosTaken(images)
+        photoPlacementInterrupted()
+        let end = atEnd && !Edition.isWalter
+        PaperScanner.present(from: self, library: library, camera: camera) { [weak self] images in
+            self?.photosTaken(images, atEnd: end)
         }
     }
 
-    /// Die Fotos sind da (leer: abgebrochen): verkleinern, dann auf die Stelle warten
-    fileprivate func photosTaken(_ images: [UIImage]) {
+    /// Die Fotos sind da (leer: abgebrochen): verkleinern, dann auf die Stelle warten; mit `atEnd` gleich ans Ende
+    fileprivate func photosTaken(_ images: [UIImage], atEnd: Bool = false) {
         guard !images.isEmpty, !left else { return }
         onFlashTimed("Preparing \(PaperPhotos.named(images.count)) …", 8)
         Task { [weak self] in
@@ -5313,9 +5355,18 @@ extension CanvasController {
                 return
             }
             self.onFlashTimed("", 0)
+            // Vortragsmodus: Warten von zuvor noch Fotos ohne Stelle (zweimal schnell hintereinander), gehen sie zuerst
+            // ans Ende (in Walters App ersetzen die neuen sie, wie bisher)
+            if !Edition.isWalter { self.placePendingPhotosAtEnd() }
+            if atEnd {
+                self.placePhotoTextAtEnd(jpegs)
+                return
+            }
             self.photoPlacement = jpegs
             self.applyTool()
-            self.showPhotoPrompt("Tap where the text from \(PaperPhotos.named(jpegs.count)) should go")
+            let named = PaperPhotos.named(jpegs.count)
+            self.showPhotoPrompt(Edition.isWalter ? "Tap where the text from \(named) should go"
+                : "Tap where the content of \(named) should go")
             #if DEBUG
             NSLog("Fotos-Debug: %d Fotos bereit (%d KB), warte auf die Stelle", jpegs.count,
                   jpegs.reduce(0) { $0 + $1.count } / 1024)
@@ -5323,12 +5374,40 @@ extension CanvasController {
         }
     }
 
-    /// „Cancel“ neben der Bitte, ein anderes Werkzeug oder die Leinwand geht zu: Die Fotos fallen weg
+    /// „Cancel“ neben der Bitte (in Walters App auch ein anderes Werkzeug oder die Leinwand geht zu): Die Fotos fallen
+    /// weg
     func cancelPhotoPlacement(apply: Bool = true) {
         guard photoPlacement != nil else { return }
         photoPlacement = nil
         if apply { applyTool() }
         showPhotoPrompt(nil)
+    }
+
+    /// „At the End“ neben der Bitte (Vortragsmodus): die Fotos ans Ende, in den Abschnitt „Talk notes“
+    func placePendingPhotosAtEnd(apply: Bool = true) {
+        guard let photos = photoPlacement else { return }
+        placePhotoTextAtEnd(photos, apply: apply)
+    }
+
+    /// Er wählt keine Stelle (neue Fotos, ein anderes Werkzeug, die Leinwand geht zu, die App geht in den Hintergrund):
+    /// In Mathias' App gehen die Fotos ans Ende (wer nicht tippt, bekommt sie dort), in Walters fallen sie weg wie bisher
+    fileprivate func photoPlacementInterrupted(apply: Bool = true) {
+        if Edition.isWalter {
+            cancelPhotoPlacement(apply: apply)
+        } else {
+            placePendingPhotosAtEnd(apply: apply)
+        }
+    }
+
+    /// Ans Ende (Vortragsmodus): die Stelle am unteren Rand der letzten Seite. Der Claude des Projekts braucht keine
+    /// Stelle, er schreibt in den Abschnitt „Talk notes“ am Ende; ein Server ohne den Vortragsmodus behandelt es wie
+    /// Text an dieser Stelle, also auch am Ende
+    fileprivate func placePhotoTextAtEnd(_ photos: [Data], apply: Bool = true) {
+        guard let frame = layout.frames.last, k > 0 else {
+            onFlashTimed("Could not place the photos, please try again", 2.5)
+            return
+        }
+        placePhotoText(photos, at: CGPoint(x: frame.minX + 60, y: frame.maxY - 40), vortrag: "ende", apply: apply)
     }
 
     /// Nie mitten in einer Änderung der Ansicht (apply kommt aus SwiftUI); auch, wenn die Leinwand inzwischen zu ist
@@ -5342,12 +5421,13 @@ extension CanvasController {
         let s = k * canvas.zoomScale
         guard s > 0, !layout.frames.isEmpty else { return }
         let p = g.location(in: canvas)
-        placePhotoText(photos, at: CGPoint(x: p.x / s, y: p.y / s))
+        placePhotoText(photos, at: CGPoint(x: p.x / s, y: p.y / s), vortrag: Edition.isWalter ? nil : "stelle")
     }
 
     /// Die Stelle für den Text: `point` in Seitenpunkten (alle Seiten untereinander). Die Frage geht wie Ask an den
-    /// Claude des Projekts, mit den Fotos daneben (foto-1.jpg …), dem Bild der Stelle (pink umrandet) und der Seite
-    fileprivate func placePhotoText(_ photos: [Data], at point: CGPoint) {
+    /// Claude des Projekts, mit den Fotos daneben (foto-1.jpg …), dem Bild der Stelle (pink umrandet) und der Seite.
+    /// `vortrag`: Fotos aus einem Vortrag (Mathias' App), "stelle" oder "ende"; nil: Walters Zettel
+    fileprivate func placePhotoText(_ photos: [Data], at point: CGPoint, vortrag: String? = nil, apply: Bool = true) {
         guard k > 0, !layout.frames.isEmpty else { return }
         let page = layout.page(at: point.y)
         let frame = layout.frames[page]
@@ -5364,7 +5444,7 @@ extension CanvasController {
             return
         }
         photoPlacement = nil
-        applyTool()
+        if apply { applyTool() }
         showPhotoPrompt(nil)
         askOverlay.flash(spot.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -4, dy: -4))
 
@@ -5380,11 +5460,23 @@ extension CanvasController {
                               ink: PKDrawing(strokes: strokes.filter { $0.renderBounds.intersects(spanArea) })
                                   .transformed(using: toPage))
         let pageNotes = settledNotes(pages: page...page), spanNotes = settledNotes(pages: span)
-        let ask = Ask(id: UUID().uuidString, status: "local",
+        var ask = Ask(id: UUID().uuidString, status: "local",
                       anchor: AskAnchor(page: page, x: Double(spot.minX), y: Double(spot.minY),
                                         w: Double(spot.width), h: Double(spot.height)),
                       pv: currentPagesVersion, effort: "quick", created: Date().timeIntervalSince1970,
-                      from: isPad ? "iPad" : "iPhone", mode: "fotos")
+                      from: isPad ? "iPad" : "iPhone", mode: "fotos", vortrag: vortrag)
+        #if DEBUG
+        if debugStalePhotoPV {
+            debugStalePhotoPV = false
+            ask.pv -= 1
+        }
+        #endif
+        let caption = vortrag == "ende" ? PaperPhotos.talkEndCaption
+            : vortrag != nil ? PaperPhotos.talkCaption : PaperPhotos.caption
+        let named = PaperPhotos.named(photos.count)
+        let placed = vortrag == "ende" ? "Claude is adding \(named) to the Talk notes at the end"
+            : vortrag != nil ? "Claude is adding the content of \(named) here"
+            : "Claude is typing the text from \(named) here"
         let folder = sync.asks.imageFolder(doc.id, ask.id)
         let asks = sync.asks, id = doc.id
         // Hinweise auch, wenn diese Leinwand inzwischen zu ist (Tab gewechselt)
@@ -5397,8 +5489,7 @@ extension CanvasController {
             let export = e
             do {
                 try await PageExport.run {
-                    let question = export.meaningJPEG(page: page, spot: spot, context: context,
-                                                      caption: PaperPhotos.caption)
+                    let question = export.meaningJPEG(page: page, spot: spot, context: context, caption: caption)
                     let pageImage = export.askPageJPEG(page: page, lasso: outline)
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     for (i, photo) in photos.enumerated() {
@@ -5409,7 +5500,7 @@ extension CanvasController {
                 }
                 // Die Markierung gleich; hinauf geht die Frage, sobald die Seiten um sie fertig sind
                 asks.add(id, ask, preparing: true)
-                flash("Claude is typing the text from \(PaperPhotos.named(photos.count)) here", 2.5)
+                flash(placed, 2.5)
             } catch {
                 flash("Could not prepare the photos: \(error.localizedDescription)", 3)
                 return

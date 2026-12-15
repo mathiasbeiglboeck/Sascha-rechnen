@@ -172,7 +172,7 @@ struct AnswerCard: View {
             : time.formatted(date: .abbreviated, time: .shortened)
         let how = ask.isThorough ? " thoroughly" : ask.isFast ? " quickly" : ""
         let effort = (ask.isWrite ? "written" : ask.mode == "suggest" ? "suggested"
-            : ask.mode == "fotos" ? "photos sent" : "asked") + how
+            : ask.mode == "fotos" ? (ask.vortrag != nil ? "talk photos sent" : "photos sent") : "asked") + how
         return "\(effort) \(when)" + (ask.from.map { $0.isEmpty ? "" : " on \($0)" } ?? "")
     }
 

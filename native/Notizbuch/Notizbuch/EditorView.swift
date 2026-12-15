@@ -62,6 +62,13 @@ final class ToolState: ObservableObject {
     @Published var photoText = false
     /// Nach den Fotos: die Bitte, auf die Stelle zu tippen, an die ihr Text soll (mit „Cancel“); nil: keine
     @Published var photoPrompt: String?
+    /// Vortragsmodus in Mathias' App (Wunsch 15.12.): Fotos von Tafel oder Folien gehen ohne Nachfrage nach der Stelle
+    /// gleich ans Ende, in den Abschnitt „Talk notes“ („Talk Mode“ im Menü der Kamera). Bleibt auf dem Gerät gespeichert
+    @Published var talkMode = UserDefaults.standard.bool(forKey: "talkMode") {
+        didSet { UserDefaults.standard.set(talkMode, forKey: "talkMode") }
+    }
+    /// Vortragsmodus: Fotoaufträge im offenen Dokument, an denen Claude noch arbeitet (Zahl neben der Kamera)
+    @Published var photoQueue = 0
     /// Zahl der Gäste, die gerade live zusehen (nil = nicht geteilt)
     @Published var guests: Int?
     /// Seitenübersicht (drei Spalten) ist offen
@@ -97,6 +104,7 @@ final class ToolState: ObservableObject {
         guests = nil
         photoText = false
         photoPrompt = nil
+        photoQueue = 0
         if UIDevice.current.userInterfaceIdiom == .phone { viewOnly = true }
     }
 
@@ -280,7 +288,7 @@ struct EditorView: View {
                     }
                     // Text von Fotos: Bitte, auf die Stelle zu tippen (unter einem Hinweis, wenn einer steht)
                     if let prompt = tools.photoPrompt {
-                        PhotoPrompt(text: prompt) { tools.canvas?.cancelPhotoPlacement() }
+                        PhotoPrompt(text: prompt, onCancel: { tools.canvas?.cancelPhotoPlacement() }, onEnd: photoEnd)
                             .padding(.horizontal, 16)
                             .padding(.top, flashTop + (tools.flash == nil ? 0 : 44))
                             .transition(.opacity)
@@ -426,6 +434,13 @@ struct EditorView: View {
         }
         #endif
     }
+
+    /// Vortragsmodus (nur Mathias' App): „At the End“ neben der Bitte, auf die Stelle zu tippen
+    private var photoEnd: (() -> Void)? {
+        guard !Edition.isWalter else { return nil }
+        let tools = self.tools
+        return { tools.canvas?.placePendingPhotosAtEnd() }
+    }
 }
 
 struct CanvasRepresentable: UIViewControllerRepresentable {
@@ -464,6 +479,10 @@ struct CanvasRepresentable: UIViewControllerRepresentable {
         controller.onPhotoPrompt = { [weak tools] prompt in
             guard let tools, tools.canvas?.doc.id == id || prompt == nil, tools.photoPrompt != prompt else { return }
             tools.photoPrompt = prompt
+        }
+        controller.onPhotoQueue = { [weak tools] queue in
+            guard let tools, tools.canvas?.doc.id == id, tools.photoQueue != queue else { return }
+            tools.photoQueue = queue
         }
         controller.onSqueeze = { [weak tools] in tools?.squeeze() }
         controller.onToggleEraser = { [weak tools] in tools?.toggleEraser() }
@@ -560,8 +579,9 @@ struct ToolBar: View {
             Button { tools.canvas?.redo() } label: { Image(systemName: "arrow.uturn.forward").cell(wide) }
             divider
             shareMenu(wide)
-            // Text von Fotos von Papierzetteln, nur in Walters App und in LaTeX-Dokumenten (Wunsch 15.12.)
-            if Edition.isWalter && tools.photoText {
+            // Kamera in LaTeX-Dokumenten (Wunsch 15.12.): in Walters App Text von Fotos von Papierzetteln, in Mathias'
+            // App der Vortragsmodus
+            if tools.photoText {
                 divider
                 photoButton(wide)
             }
@@ -636,9 +656,19 @@ struct ToolBar: View {
         }
     }
 
-    /// Kamera: Antippen öffnet den Scanner für Papierzettel, lange drücken bietet auch Fotos aus der Mediathek an. Danach
-    /// tippt er auf die Stelle, an die der Text soll (CanvasController.startPhotoText)
+    /// Kamera: in Walters App für Papierzettel, in Mathias' App für den Vortragsmodus (talkPhotoButton)
+    @ViewBuilder
     private func photoButton(_ wide: Bool) -> some View {
+        if Edition.isWalter {
+            paperPhotoButton(wide)
+        } else {
+            talkPhotoButton(wide)
+        }
+    }
+
+    /// Walters App: Antippen öffnet den Scanner für Papierzettel, lange drücken bietet auch Fotos aus der Mediathek an.
+    /// Danach tippt er auf die Stelle, an die der Text soll (CanvasController.startPhotoText)
+    private func paperPhotoButton(_ wide: Bool) -> some View {
         Menu {
             Button { tools.canvas?.startPhotoText() } label: {
                 Label("Scan Paper Notes", systemImage: "doc.viewfinder")
@@ -652,6 +682,41 @@ struct ToolBar: View {
             tools.canvas?.startPhotoText()
         }
         .accessibilityLabel("Text from Photos")
+    }
+
+    /// Mathias' App, Vortragsmodus (Wunsch 15.12.): Antippen öffnet den Scanner (Tafel oder Folien, mehrere Fotos
+    /// nacheinander, gerade gerückt). Lange drücken: auch ein gewöhnliches Foto (das ganze Bild, falls der Scanner falsch
+    /// zuschneidet), Fotos aus der Mediathek und „Talk Mode“ (die Fotos gehen ohne Nachfrage ans Ende, gefüllte Kamera).
+    /// Ohne Talk Mode tippt er danach auf die Stelle oder auf „At the End“. Daneben die Zahl der Fotoaufträge, an denen
+    /// Claude noch arbeitet
+    private func talkPhotoButton(_ wide: Bool) -> some View {
+        HStack(spacing: 4) {
+            Menu {
+                Button { tools.canvas?.startPhotoText(atEnd: tools.talkMode) } label: {
+                    Label("Scan Board or Slides", systemImage: "doc.viewfinder")
+                }
+                Button { tools.canvas?.startPhotoText(camera: true, atEnd: tools.talkMode) } label: {
+                    Label("Take Photo", systemImage: "camera")
+                }
+                Button { tools.canvas?.startPhotoText(library: true, atEnd: tools.talkMode) } label: {
+                    Label("Choose Photos", systemImage: "photo.on.rectangle")
+                }
+                Divider()
+                Toggle(isOn: $tools.talkMode) {
+                    Label("Talk Mode: Always at the End", systemImage: "text.append")
+                }
+            } label: {
+                Image(systemName: tools.talkMode ? "camera.fill" : "camera").cell(wide)
+            } primaryAction: {
+                tools.canvas?.startPhotoText(atEnd: tools.talkMode)
+            }
+            .accessibilityLabel("Photos from a Talk")
+            // Außerhalb des Menüs: dessen Beschriftung zeigt nur Symbole (wie die Zahl der Gäste beim Teilen)
+            if tools.photoQueue > 0 {
+                Text("\(tools.photoQueue)").font(.caption.weight(.semibold)).monospacedDigit()
+                    .accessibilityLabel("\(tools.photoQueue) photo jobs in progress")
+            }
+        }
     }
 
     private func shareMenu(_ wide: Bool) -> some View {
@@ -856,10 +921,11 @@ struct ToolBar: View {
 }
 
 /// Text von Fotos (Walters Wunsch 15.12.): Bitte, auf die Stelle zu tippen, an die der Text der Zettel soll, mit
-/// „Cancel“
+/// „Cancel“. Im Vortragsmodus (Mathias' App) davor „At the End“ (`onEnd`)
 struct PhotoPrompt: View {
     let text: String
     let onCancel: () -> Void
+    var onEnd: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -867,6 +933,12 @@ struct PhotoPrompt: View {
             Text(text)
                 .font(.callout.weight(.medium))
                 .multilineTextAlignment(.leading)
+            if let onEnd {
+                Button("At the End", action: onEnd)
+                    .font(.callout.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
             Button("Cancel", action: onCancel)
                 .font(.callout.weight(.semibold))
                 .buttonStyle(.bordered)
