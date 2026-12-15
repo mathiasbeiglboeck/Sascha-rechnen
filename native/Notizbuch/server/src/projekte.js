@@ -21,6 +21,9 @@
 //   einen eigenen Claude (POST /api/projekte/<Ordner>/anlegen). Bis der Helfer das Projekt meldet, gibt es es hier nicht.
 // - tex: eine neue LaTeX-Datei aus der Vorlage in einem iCloud-Projekt (POST /api/projekte/<Ordner>/tex {name}); der
 //   Helfer setzt sie danach wie jede andere und sie erscheint im Ordner.
+// - fotos (Walters Wunsch 15.12.): ein neues LaTeX-Dokument aus Fotos von Papierzetteln (POST /api/projekte/<Ordner>/fotos,
+//   multipart mit meta {name} und den Fotos). Das ist eine Frage an den Claude des Projekts (createNeuAusFotos in
+//   index.js): Der Helfer legt die .tex aus der Vorlage an, und Claude schreibt sie aus den Fotos.
 // - loeschen (Mathias' Wunsch 10.12.: Ordner löschen, auch Projekt-Ordner, „Dateien beiseitelegen“): Der Helfer sichert
 //   die Dokumente des Ordners (Striche, PDFs) in den Mac-Ordner, legt den Mac-Ordner (und den Ordner in iCloud) beiseite,
 //   löscht dann die Dokumente im Notizbuch und meldet das Projekt nicht mehr (POST /api/projekte/<Ordner>/loeschen). Bis
@@ -261,6 +264,14 @@ export const projekteMethods = {
     return json({ ok: true, id, ordner: p.ordner, name: title });
   },
 
+  /// Aus der App: ein neues LaTeX-Dokument aus Fotos von Papierzetteln (Walters Wunsch 15.12.; multipart, siehe
+  /// createNeuAusFotos). who: wer fragt (Konto), der Helfer zählt die Nutzung bei ihm
+  async requestFotos(name, request, who = null) {
+    const p = this.findProject(name);
+    if (!p) return fail(this.unknownProject(), "unknown", 404);
+    return await this.createNeuAusFotos(p.ordner, request, who);
+  },
+
   /// Aus der App: einen Projekt-Ordner löschen (Wunsch 10.12., „Dateien beiseitelegen“). Den Rest macht der Helfer am Mac
   /// (Dokumente sichern, Ordner beiseitelegen, Dokumente löschen); bis dahin zeigen die Apps den Ordner nicht mehr
   /// (projectFolders: loeschen). Nur der Notizbuch-Ordner selbst zählt, nicht der Name des Mac-Ordners (findProject fände
@@ -434,6 +445,7 @@ export const projekteMethods = {
     if (id && sub === "ops" && method === "POST") return this.addProjectOp(id, await safeJSON(request), "api");
     if (id && sub === "anlegen" && method === "POST") return this.requestProject(id);
     if (id && sub === "tex" && method === "POST") return this.requestTex(id, await safeJSON(request), who?.id || null);
+    if (id && sub === "fotos" && method === "POST") return await this.requestFotos(id, request, who);
     if (id && sub === "loeschen" && method === "POST") return this.requestRemoveProject(id, who);
     if (id && sub === "entfernen" && method === "POST") return this.removeProjectDoc(id, await safeJSON(request));
     if (id && sub === "ablegen" && method === "POST") {

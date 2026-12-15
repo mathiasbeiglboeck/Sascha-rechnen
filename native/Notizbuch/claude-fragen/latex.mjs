@@ -783,8 +783,9 @@ export function texFileName(name) {
   return base ? base + ".tex" : null;
 }
 
-/// Vorlage einer neuen .tex (Englisch: Mathias' Dokumente lesen Koautoren). author: wer schreibt (Walters Projekte)
-export function texTemplate(title, author = null) {
+/// Vorlage einer neuen .tex (Englisch: Mathias' Dokumente lesen Koautoren). author: wer schreibt (Walters Projekte).
+/// body: Zeilen statt des leeren Abschnitts (ein neues Dokument aus Fotos: der Hinweis, dass Claude es schreibt)
+export function texTemplate(title, author = null, body = null) {
   const t = String(title || "").replace(/[\\{}$&#%^_~]/g, " ").replace(/\s+/g, " ").trim() || "Notes";
   const who = author ? String(author).replace(/[\\{}$&#%^_~]/g, " ").replace(/\s+/g, " ").trim() : null;
   return [
@@ -814,10 +815,7 @@ export function texTemplate(title, author = null) {
     "",
     "\\maketitle",
     "",
-    "\\section{Introduction}",
-    "",
-    "",
-    "",
+    ...(Array.isArray(body) && body.length ? [...body, ""] : ["\\section{Introduction}", "", "", ""]),
     "\\end{document}",
     "",
   ].join("\n");
@@ -1280,7 +1278,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   /// konto: wer sie anlegt (Server seit 6.12.). Autor (Wunsch 6.12.: in Walters Papers er): ein Konto mit seinem Namen
   /// (Walter Schachermayer, auch in einem mit ihm geteilten Ordner), das Hauptkonto die Vorlage (Mathias); ohne Angabe
   /// (älterer Server) wem der Ordner gehört
-  function newTex(project, name, konto = null) {
+  function newTex(project, name, konto = null, body = null) {
     const file = texFileName(name);
     if (!file) return { ok: false, error: "Name ungültig" };
     const target = path.join(project.dir, file);
@@ -1288,7 +1286,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const title = file.replace(/\.tex$/, "");
     const creator = konto && konto !== "haupt" ? konten.find((k) => k.id === konto) : null;
     const author = creator ? creator.name : konto === "haupt" ? null : project.cfg?.besitzer || null;
-    fs.writeFileSync(target + ".nb-tmp", texTemplate(title, author));
+    fs.writeFileSync(target + ".nb-tmp", texTemplate(title, author, body));
     fs.renameSync(target + ".nb-tmp", target);
     log(`LaTeX: ${project.name}/${file} aus der Vorlage angelegt`);
     return { ok: true, file };

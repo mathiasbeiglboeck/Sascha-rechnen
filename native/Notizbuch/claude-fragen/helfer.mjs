@@ -369,6 +369,9 @@ let warmStop = null; // solange weitere.warm() läuft: bricht es mitten im Schri
 
 /// Lernwörter und Vokabelfotos: ein Kind wartet, jede Frage ein neuer Chat
 const isKid = (ask) => ask.effort === "lernwort" || ask.effort === "vokabeln";
+/// Neue LaTeX-Dokumente aus Fotos von Papierzetteln (Walters Wunsch 15.12.): Fragen in diesem Pseudo-Dokument des Servers
+/// (POST /api/projekte/<Ordner>/fotos), mit Ordner und Titel (neuAusFotos)
+const NEU_DOC = "neu-aus-fotos";
 
 /// Stufe einer Frage aus dem Lasso-Menü: "thorough" (+), "fast" (−, seit 9.12.) oder "quick" (ohne Zeichen, auch alles
 /// Unbekannte)
@@ -505,6 +508,15 @@ function waiting(ask, why) {
 /// selbst wenn sie verschiedene Wege nehmen (das Dokument wurde dazwischen verschoben, die Bibliothek war nicht da)
 async function routeOf(ask) {
   if (isKid(ask)) return { lane: `frage:${ask.id}`, lanes: [`frage:${ask.id}`], name: "diese Frage" };
+  // Neues Dokument aus Fotos: der Claude des Projekt-Ordners (ein Auftrag wie Edit, der Reihe nach)
+  if (ask.doc === NEU_DOC) {
+    const project = neuProject(ask.ordner);
+    if (project) {
+      const lane = `projekt:${project.dir}`;
+      return { lane, lanes: [lane], name: `der Claude von „${project.name}“`, lx: { project, file: null } };
+    }
+    return { lane: `frage:${ask.id}`, lanes: [`frage:${ask.id}`], name: "diese Frage" };
+  }
   const doc = `dokument:${String(ask.doc).toUpperCase()}`;
   let lx = null;
   try {
@@ -664,7 +676,7 @@ async function removeClaudeInk(job, files, request, lx) {
 
 /// route: wohin die Frage geht (routeOf, vor dem Übernehmen bestimmt; ihre Spur). Läuft in jobCtx mit ihrem Auftrag
 async function answer(ask, route = {}) {
-  const lern = ask.effort === "lernwort", vok = ask.effort === "vokabeln";
+  const lern = ask.effort === "lernwort", vok = ask.effort === "vokabeln", neu = ask.doc === NEU_DOC;
   const me = cur() || { id: ask.id, cancelled: false, child: null };
   const level = lern ? config.lernen : vok ? { ...DEFAULTS.vokabeln, ...(config.vokabeln || {}) }
     : config[effortOf(ask)];
@@ -687,6 +699,10 @@ async function answer(ask, route = {}) {
   }
   if (vok) {
     log(ask.id, "übernommen: Vokabelfoto aus der Lernkarten-App");
+  } else if (neu) {
+    const n = Array.isArray(job.images?.fotos) ? job.images.fotos.length : 0;
+    log(ask.id, `übernommen: neues LaTeX-Dokument „${job.neu?.name || "?"}“ aus ${n === 1 ? "einem Foto" : `${n} Fotos`} ` +
+      `im Ordner ${job.neu?.ordner || "?"}`);
   } else if (lern) {
     log(ask.id, `übernommen: Lernwort, ${job.lern?.gelesen ? "Hinweis" : "lesen"}, ${job.lern?.versuch || 1}. Versuch`);
   } else {
@@ -713,6 +729,8 @@ async function answer(ask, route = {}) {
       result = await lernClaude(job, level);
     } else if (vok) {
       result = await vokabelClaude(job, level);
+    } else if (neu) {
+      result = await neuAusFotos(job, level, route);
     } else {
       // Das PDF am Server ist noch vom Stand vor der Seitenänderung, nach der gefragt wurde (pdfBehind): erst ein
       // wenig warten, anfangs 5 s, dann länger, höchstens pdfWaitSeconds, seit die Frage am Server ist (nach
@@ -750,8 +768,9 @@ async function answer(ask, route = {}) {
       // Ein Dokument aus dem Notizbuch-Ordner eines Themenordners (etwa „me“): der eine Claude dieses Themas
       const topic = lx ? null : route.topic || null;
       result = lx ? await (side ? latexSide(job, dir, files, level, lx, route) : latexClaude(job, dir, files, level, lx, route))
-        // Typeset gibt es nur in LaTeX-Dokumenten (die App bietet es nur dort an)
+        // Typeset gibt es nur in LaTeX-Dokumenten (die App bietet es nur dort an), ebenso Text aus Fotos
         : job.mode === "typeset" ? { ok: true, text: "Typeset only works in LaTeX documents that are typeset on the Mac." }
+        : job.mode === "fotos" ? { ok: true, text: "Text from photos can only be inserted into LaTeX documents that are typeset on the Mac." }
         : topic ? await topicClaude(job, dir, files, level, topic, t0, route) : await askClaude(job, dir, files, level, route);
     }
     if (me.cancelled) return;
@@ -859,6 +878,7 @@ async function answer(ask, route = {}) {
         note: `Claude-Limit erreicht, neuer Versuch um ${at}`,
       });
       log(ask.id, `Nutzungslimit, zurückgestellt bis ${at}`);
+      if (neu) await neuHinweis(job, `Claude's usage limit is reached. Claude continues writing this document at ${at}.`).catch(() => {});
     } else {
       const tries = (state.failures?.[ask.id] || 0) + 1;
       state.failures = { ...(state.failures || {}), [ask.id]: tries };
@@ -874,6 +894,7 @@ async function answer(ask, route = {}) {
       } else {
         await reply(ask.id, { claim: job.claim, error: result.error });
         log(ask.id, "gescheitert:", result.error);
+        if (neu) await neuGescheitert(job, result.error);
       }
     }
   } catch (e) {
@@ -904,6 +925,7 @@ async function answer(ask, route = {}) {
       } else {
         await reply(ask.id, { claim: job.claim, error: `Gescheitert: ${e.message.slice(0, 300)}` }).catch(() => {});
         log(ask.id, "gescheitert:", e.message);
+        if (neu) await neuGescheitert(job, e.message).catch(() => {});
       }
     }
   } finally {
@@ -959,6 +981,20 @@ function writeAtomic(file, data) {
   }
 }
 
+/// Die Fotos einer Frage (job.images.fotos) nach `qdir` als foto-1.jpg …; Ergebnis: ihre Pfade relativ zu `dir`
+async function fetchFotos(job, qdir, dir) {
+  fs.mkdirSync(qdir, { recursive: true });
+  const out = [];
+  const n = Math.min(job.images.fotos.length, 12);
+  for (let i = 1; i <= n; i++) {
+    const { data, type } = await api("GET", `/api/asks/${job.id}/foto-${i}`, { timeout: 120000 });
+    const file = path.join(qdir, `foto-${i}${String(type).includes("png") ? ".png" : ".jpg"}`);
+    fs.writeFileSync(file, data);
+    out.push(path.relative(dir, file));
+  }
+  return out;
+}
+
 /// Der Reihe nach je Dokument (das PDF holen): fn läuft erst, wenn das vorige fn zu diesem Dokument fertig ist
 const docLocks = new Map();
 function withDocLock(id, fn) {
@@ -983,6 +1019,8 @@ async function fetchFiles(job, dir, claimed = Date.now()) {
     fs.writeFileSync(file, data);
     files[name] = path.relative(dir, file);
   }
+  // Fotos von Zetteln (mode "fotos", Walters Wunsch 15.12.): foto-1.jpg … neben der Frage
+  if (Array.isArray(job.images?.fotos) && job.images.fotos.length) files.fotos = await fetchFotos(job, qdir, dir);
   const doc = (state.docs[job.doc.id] = state.docs[job.doc.id] || {});
   const pdf = path.join(dir, "dokument.pdf");
   // Zwei Fragen zum selben Dokument können gleichzeitig laufen (eine nebenher): das PDF je Dokument nur einmal auf einmal
@@ -1571,19 +1609,130 @@ async function latexClaude(job, dir, files, level, lx, route = {}) {
   }
 }
 
+// ---------- Neues LaTeX-Dokument aus Fotos (Walters Wunsch 15.12.) ----------
+//
+// Im Ordner „New LaTeX Document from Photos“: Die App schickt Titel und Fotos (POST /api/projekte/<Ordner>/fotos), der
+// Server macht daraus eine Frage im Pseudo-Dokument NEU_DOC. Der Helfer legt die .tex aus der Vorlage an, mit einem Hinweis
+// statt des Texts, und setzt sie gleich (sie erscheint im Ordner); dann schreibt der Claude des Projekts sie aus den Fotos
+// (latexClaude, mode "neu") und der Helfer setzt sie neu. Ein zweiter Versuch desselben Auftrags nimmt dieselbe .tex.
+
+/// Zwischen diesen Zeilen steht der Hinweis, solange Claude das Dokument schreibt (neuHinweis ersetzt ihn)
+const NEU_START = "% notebook: placeholder until Claude has written this document from the photos";
+const NEU_ENDE = "% notebook: end of placeholder";
+/// LaTeX-sicher (ohne Befehle und Sonderzeichen), für den Hinweis
+const neuText = (t) => String(t || "").replace(/[\\{}$&#%^_~]/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
+const neuBody = (text) => [NEU_START, `\\noindent\\textit{${neuText(text)}}`, NEU_ENDE];
+
+/// Der Projekt-Ordner (am Mac) zum Notizbuch-Ordner `ordner` (echter Name), der LaTeX setzt; sonst null
+function neuProject(ordner) {
+  if (!LXmod || !ordner) return null;
+  const k = String(ordner).trim().toLocaleLowerCase("de");
+  try {
+    return LXmod.findProjects(projectRoots()).find((p) => !p.cfg?.kaputt && p.cfg?.latex !== false &&
+      String(p.folder).trim().toLocaleLowerCase("de") === k) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function neuAusFotos(job, level, route) {
+  const name = String(job.neu?.name || "").trim();
+  const project = route.lx?.project || neuProject(job.neu?.ordner);
+  if (!LX || !LXmod || !project) {
+    return { ok: false, final: true, error: `Der Ordner „${job.neu?.ordner || "?"}“ setzt am Mac kein LaTeX.` };
+  }
+  const n = Array.isArray(job.images?.fotos) ? job.images.fotos.length : 0;
+  if (!n) return { ok: false, final: true, error: "Keine Fotos" };
+  // Aufräumen: Einträge und Fotos älter als eine Woche
+  const all = (state.neuAusFotos = state.neuAusFotos || {});
+  for (const [id, e] of Object.entries(all)) {
+    if (Date.now() - (e.t || 0) <= 7 * 86400000) continue;
+    delete all[id];
+    fs.rmSync(path.join(CHATS, NEU_DOC, id), { recursive: true, force: true });
+  }
+  let file = all[job.id]?.file;
+  if (!file || !fs.existsSync(path.join(project.dir, file))) {
+    // Ein freier Name: „Titel.tex“, sonst „Titel 2.tex“ …
+    let title = null;
+    for (let i = 1; i < 100 && !title; i++) {
+      const t = i === 1 ? name : `${name} ${i}`;
+      const f = LXmod.texFileName(t);
+      if (f && !fs.existsSync(path.join(project.dir, f))) title = t;
+    }
+    const made = title ? LX.newTex(project, title, job.konto || null,
+      neuBody(`Claude is writing this document from your ${n === 1 ? "photo" : `${n} photos`}. This takes a few ` +
+        "minutes; the text then appears here by itself.")) : { ok: false, error: "kein freier Name" };
+    if (!made.ok) return { ok: false, final: true, error: `Neue .tex nicht angelegt: ${made.error}` };
+    file = made.file;
+    all[job.id] = { file, dir: project.dir, t: Date.now() };
+    saveState(state);
+    await LX.commit(project, `Neues Dokument aus Fotos: ${file}`).catch(() => null);
+    // Gleich setzen: Das Dokument erscheint im Ordner, mit dem Hinweis
+    const b = await LX.build(project, file, "neu aus Fotos (Hinweis)").catch((e) => ({ ok: false, error: e.message }));
+    if (b.ok) log(job.id, `${file} angelegt, im Notizbuch mit dem Hinweis`);
+    else if (!b.skipped) log(job.id, `${file}: Setzen des Hinweises ging nicht (${b.error || "?"})`);
+  }
+  const dir = path.join(CHATS, NEU_DOC, job.id);
+  const fotos = await fetchFotos(job, dir, dir);
+  if (cur()?.cancelled) return { ok: false, error: "abgebrochen" };
+  job.mode = "neu";
+  const result = await latexClaude(job, dir, { question: fotos[0], page: fotos[0], fotos }, level, { project, file }, route);
+  if (result.ok) {
+    // Schrieb Claude nichts (der Hinweis steht noch): sagen, statt ihn ewig stehen zu lassen
+    const text = fs.readFileSync(path.join(project.dir, file), "utf8");
+    if (text.includes(NEU_START)) {
+      await neuHinweis(job, "Claude did not write this document from the photos. Please try again.");
+      return { ...result, text: `${result.text}\n\n(Das Dokument ${file} blieb leer.)` };
+    }
+    delete all[job.id];
+    saveState(state);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return result;
+}
+
+/// Den Hinweis im neuen Dokument ersetzen (etwa am Nutzungslimit) und neu setzen, solange er dasteht
+async function neuHinweis(job, text) {
+  const e = state.neuAusFotos?.[job.id];
+  if (!e?.file || !e.dir) return;
+  const f = path.join(e.dir, e.file);
+  let src;
+  try { src = fs.readFileSync(f, "utf8"); } catch { return; }
+  const a = src.indexOf(NEU_START), b = src.indexOf(NEU_ENDE);
+  if (a < 0 || b < a) return;
+  fs.writeFileSync(f, src.slice(0, a) + neuBody(text).join("\n") + src.slice(b + NEU_ENDE.length));
+  const project = neuProject(job.neu?.ordner);
+  if (project && LX) await LX.build(project, e.file, "Hinweis im neuen Dokument").catch(() => null);
+}
+
+/// Endgültig gescheitert: Das Dokument sagt es (die Fotos sind am Server weg, er macht sie neu)
+async function neuGescheitert(job, error) {
+  await neuHinweis(job, `Claude could not write this document from the photos (${neuText(error).slice(0, 200) || "error"}). ` +
+    "Please take the photos again.");
+}
+
 /// Der Anfang jeder Nachricht an den Claude eines LaTeX-Projekts (auch nebenher): woher sie kommt, die Bilder, die
 /// Quellzeilen unter der Stelle, bei Python-Dokumenten deren Regeln. {lines, pyDoc, hasPy}
 function latexHead(job, dir, files, lx, spot) {
   const { project, file } = lx;
-  const lines = [
+  // Fotos von Zetteln (mode "fotos": Text an der Stelle einfügen; "neu": ein neues Dokument daraus)
+  const fotos = Array.isArray(files.fotos) ? files.fotos : [];
+  const fotoLines = fotos.map((f, i) => `- ${path.join(dir, f)}: Foto ${i + 1} von ${fotos.length}`);
+  const lines = job.mode === "neu" ? [
+    `Neues Dokument ${file} in diesem Projekt (eben aus der Vorlage angelegt; im Körper steht nur ein Hinweis, dass du es ` +
+      "schreibst), aus Fotos von Papierzetteln:",
+    ...fotoLines,
+  ] : [
     `Nachricht aus dem Dokument „${job.doc.title || file}“ (Quelle ${file.endsWith("/") ? `die .py im Ordner ${file}` : file}):`,
-    `- ${path.join(dir, files.question)}: seine handgeschriebene Nachricht`,
+    ...(job.mode === "fotos"
+      ? [`- ${path.join(dir, files.question)}: die Stelle, an die der Text soll (pink umrandet)`, ...fotoLines]
+      : [`- ${path.join(dir, files.question)}: seine handgeschriebene Nachricht`]),
     `- ${path.join(dir, files.page)}: die Seite, die Stelle farbig umrandet`,
     spot ? `- Unter der markierten Stelle liegt ${spot.file}, Zeile${spot.from === spot.to ? ` ${spot.from}` : `n ${spot.from} bis ${spot.to}`}.`
       : "- Die Stelle ließ sich keiner Quellzeile zuordnen; finde sie über den Text im Bild.",
   ];
   // Die Seitennummer im Notizbuch (etwa für {"seiten": […]} beim Entfernen von Claudes Tinte, REMOVE_INK)
-  if (INK && job.anchor.page >= 0) lines.push(`- Im Notizbuch steht die Stelle auf Seite ${job.anchor.page + 1}.`);
+  if (INK && job.mode !== "neu" && job.anchor.page >= 0) lines.push(`- Im Notizbuch steht die Stelle auf Seite ${job.anchor.page + 1}.`);
   // Eine .py als Dokument (Wunsch 10.12.): ihre Regeln (PYTHON_RULES) statt der für LaTeX
   const isCode = (f) => (LXmod.isCode ? LXmod.isCode(f) : /\.py$/i.test(f));
   const pyDoc = isCode(file);
@@ -1627,8 +1776,10 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   const proj = projectChat(project.dir);
   // Typeset an einer Lücke (Knopf an der Lücke, oder das Lasso nahm alles darin): die Zeile, an der die Lücke hängt
   const typeset = job.mode === "typeset";
+  // Fotos von Zetteln (Walters Wunsch 15.12.): ihr Text an die Stelle (fotos) bzw. ein neues Dokument daraus (neu)
+  const fotos = job.mode === "fotos", neu = job.mode === "neu";
   const gap = typeset && job.luecke && LX.luecke ? LX.luecke(project, file, job.luecke) : null;
-  const spot = gap ? { file: gap.gap.file, from: gap.gap.line, to: gap.gap.line } : LX.sourceSpot(project, file, job.anchor);
+  const spot = gap ? { file: gap.gap.file, from: gap.gap.line, to: gap.gap.line } : neu ? null : LX.sourceSpot(project, file, job.anchor);
   // Was andere (Threads, Mathias) seit dem letzten Mal geändert haben, als eigener Stand vor dem Auftrag
   await LX.commit(project, "Stand vor einem Auftrag vom iPad").catch(() => null);
   const before = LX.projectStamp(project);
@@ -1673,6 +1824,31 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
       "Handschrift sichtlich einen neuen Absatz (oder steht sie zwischen zwei Absätzen), füge sie als eigenen Absatz ein, " +
       "mitten in einem Absatz als Fortsetzung genau an dieser Stelle. Ändere sonst nichts. Antworte nur mit einem kurzen " +
       "Satz, was du eingefügt hast.");
+  }
+  const nFotos = Array.isArray(files.fotos) ? files.fotos.length : 0;
+  const fotoWord = nFotos === 1 ? "ein Foto" : `${nFotos} Fotos`;
+  // Wie Text von Fotos übertragen wird (Einfügen und neues Dokument)
+  const transcribe = "Übertrage wortgetreu, was auf den Zetteln steht, in ihrer Sprache: Text als Text, Formeln als " +
+    "Mathematik, Aufzählungen als Listen, Überschriften als Abschnitte, Sätze, Lemmata und Beweise in den passenden " +
+    "Umgebungen; ergänze, kürze und korrigiere nichts außer offensichtlichen Schreibfehlern. Durchgestrichenes lässt du " +
+    "weg, Einfügungen (Pfeile, Zusätze am Rand) setzt du an ihre Stelle, Zeichnungen und Skizzen werden ein Kommentar " +
+    "% Sketch: … an ihrer Stelle (keine Bilder einbinden). Was du nicht sicher lesen kannst, markiere mit \\textbf{[?]} " +
+    "(nach deiner besten Lesart). Die Fotos sind in dieser Reihenfolge aufgenommen; derselbe Zettel kann zweimal " +
+    "vorkommen, dann nur einmal übertragen.";
+  if (fotos) {
+    const where = spot ? `in ${spot.file} nach Zeile ${spot.to}` : "an der markierten Stelle";
+    lines.push(`Er hat ${fotoWord} von Papierzetteln gemacht und auf die Stelle getippt, an die ihr Text soll: Füge den ` +
+      `Text ${where} als LaTeX ein. Steht die Stelle mitten in einem Absatz, setz ihn nach dem Ende dieses Absatzes ein ` +
+      "(als eigene Absätze), außer der Text auf dem Zettel setzt den Satz sichtlich fort. " + transcribe +
+      " Ändere sonst nichts. Antworte nur mit einem kurzen Satz, was du eingefügt hast (und ob etwas unleserlich war).");
+  }
+  if (neu) {
+    lines.push(`Er hat ${fotoWord} von einem schon geschriebenen Text gemacht (Papierzettel) und möchte daraus ein neues ` +
+      `LaTeX-Dokument: Schreib den Text in ${file}, an die Stelle des Hinweises im Körper (der Hinweis und seine ` +
+      "Kommentarzeilen kommen weg). " + transcribe + " Steht auf den Zetteln ein Titel, nimm ihn für \\title; sonst " +
+      "bleibt der Titel. Präambel und \\author nur ergänzen, was der Text braucht (etwa ein Paket); schreibt er seine " +
+      "anderen Dokumente in diesem Ordner mit eigenen Makros, darfst du sie übernehmen. Ändere keine andere Datei. " +
+      "Antworte nur mit einem kurzen Satz, was du geschrieben hast (und ob etwas unleserlich war).");
   }
   if (suggest && pyDoc) {
     lines.push(`Er hat Suggestion${effortMark(job)} gewählt: Ändere den Code nicht, sondern schreib deinen ` +
@@ -1747,7 +1923,8 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   // stehen, beim Verwerfen alter Apps (CLX) auch: Sein Kommentar bleibt, nur der grüne Block ist weg (Mathias 3.12.).
   // Seit 6.12. verwirft er mit Edit und einem X: Das X liegt in der Markierung und geht mit weg, sein Kommentar am
   // ursprünglichen Text bleibt (der ändert sich nicht)
-  let cleaned = suggest || job.mode === "discard", erased = 0;
+  // Fotos: Unter der Stelle liegt nichts, was wegkommt (er hat nur getippt), und ein neues Dokument hat noch nichts
+  let cleaned = suggest || job.mode === "discard" || fotos || neu, erased = 0;
   // Ab hier stapelt der Helfer keine Lücken mehr neu (fest), und was eben noch gestapelt wurde, wird erst fertig: Dann
   // stimmen Stelle und Lücke des Auftrags fürs Wegräumen. Eine Lücke, die er jetzt aufzieht, kommt mit diesem Lauf
   LX.hold(project.dir, true, true);
@@ -1760,7 +1937,8 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
     const eraseRect = typeset && gapNow?.rect ? unionAnchor(job.anchor, gapNow.rect) : job.anchor;
     if (gapNow) LX.lueckeEntfernen(project, file, job.luecke);
     for (let round = 0; ; round++) {
-      const built = await LX.buildProject(project, typeset ? "Typeset" : suggest ? "Vorschlag" : "Auftrag",
+      const built = await LX.buildProject(project, typeset ? "Typeset" : suggest ? "Vorschlag" : fotos ? "Text aus Fotos"
+        : neu ? "neu aus Fotos" : "Auftrag",
         cleaned ? {} : { file, erase: eraseRect, dropChanged: !typeset });
       const mine = built.find((b) => b.file === file);
       if (mine && mine.ok) { cleaned = true; erased += mine.erased || 0; }
@@ -1778,7 +1956,8 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   } finally {
     LX.hold(project.dir, false, true);
   }
-  const hash = await LX.commit(project, `${typeset ? "Typeset" : suggest ? "Vorschlag" : "Auftrag"} vom iPad (${job.doc.title || file}): ` +
+  const hash = await LX.commit(project, `${typeset ? "Typeset" : suggest ? "Vorschlag" : fotos ? "Text aus Fotos"
+    : neu ? "Neues Dokument aus Fotos" : "Auftrag"} vom iPad (${job.doc.title || file}): ` +
     text.split("\n")[0].slice(0, 120)).catch(() => null);
   log(job.id, suggest ? `LaTeX-Vorschlag geschrieben in ${project.name}${hash ? ` (git ${hash})` : ""}`
     : `LaTeX-Auftrag umgesetzt in ${project.name}${hash ? ` (git ${hash})` : ""}, ${erased} Striche weggeräumt`);

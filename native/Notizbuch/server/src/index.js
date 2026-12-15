@@ -49,8 +49,9 @@ const MAX_MARKDOWN_BYTES = 512 * 1024;
 // daraus macht, steht in helfer.mjs (DEFAULTS); unbekannte Stufen werden quick
 const EFFORTS = ["quick", "thorough", "fast"];
 // „Claude schreiben lassen“: Claude antwortet mit Notizen, die die App gedruckt auf die Seiten setzt (siehe cleanNotes)
-const MODES = ["write", "suggest", "approve", "discard", "annotate", "typeset"]; // annotate: Annotate, Annotate+ in LaTeX-Dokumenten (Notizen wie write, ohne die Quelle zu ändern; sonst schickt die App dafür write). LaTeX-Modus: suggest = Vorschlag (Suggestion, Suggestion+), approve = übernehmen (CLA), discard = verwerfen (CLX); approve und discard schicken nur Apps bis 245
+const MODES = ["write", "suggest", "approve", "discard", "annotate", "typeset", "fotos"]; // annotate: Annotate, Annotate+ in LaTeX-Dokumenten (Notizen wie write, ohne die Quelle zu ändern; sonst schickt die App dafür write). LaTeX-Modus: suggest = Vorschlag (Suggestion, Suggestion+), approve = übernehmen (CLA), discard = verwerfen (CLX); approve und discard schicken nur Apps bis 245
 // typeset: Typeset (Lasso-Menü oder Knopf an einer Lücke): die Handschrift als LaTeX genau an dieser Stelle in die Quelle
+// fotos: Fotos von Papierzetteln (Teile "foto"): ihr Text als LaTeX an dieser Stelle in die Quelle (Walters Wunsch 15.12.)
 /// Fragen, deren Antwort Notizen fürs Dokument hat (write, annotate): Seitenstand beim Übernehmen, Notizen verschieben
 const writesNotes = (info) => info?.mode === "write" || info?.mode === "annotate";
 const MAX_NOTES = 100;
@@ -69,6 +70,12 @@ const MAX_LERN_EVENTS = 200;
 const KARTEN_DOC = "vokabelfoto";
 const KARTEN_EFFORT = "vokabeln";
 const MAX_FOTO_BYTES = 6 * 1024 * 1024;
+// Fotos von Papierzetteln (Walters Wunsch 15.12.): mit einer Frage (mode "fotos": Claude setzt ihren Text an der Stelle in
+// die .tex) oder für ein neues LaTeX-Dokument in einem Projekt-Ordner (POST /api/projekte/<Ordner>/fotos, eine Frage im
+// Pseudo-Dokument NEU_DOC). Je Auftrag höchstens so viele Fotos, jedes höchstens MAX_FOTO_BYTES, zusammen höchstens
+const MAX_ASK_FOTOS = 12;
+const MAX_FOTOS_BYTES = 40 * 1024 * 1024;
+const NEU_DOC = "neu-aus-fotos";
 // Woher die Lernkarten-App Adressen dieses Servers aufrufen darf (CORS)
 const KARTEN_ORIGINS = ["https://mathiasbeiglboeck.github.io"];
 const kartenOrigin = (o) => KARTEN_ORIGINS.includes(o) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o || "");
@@ -285,7 +292,8 @@ export class Store extends DurableObject {
         if (id === "ws" && !sub) return this.acceptHelper(request);
         if (id === "open" && !sub && method === "GET") return json(this.openAsks());
         if (id && sub === "claim" && method === "POST") return await this.claimAsk(id, request);
-        if (id && (sub === "question" || sub === "page" || sub === "pages") && method === "GET") {
+        if (id && (sub === "question" || sub === "page" || sub === "pages" || /^foto-\d{1,2}$/.test(sub || "")) &&
+            method === "GET") {
           return this.blobResponse(`ask/${id}/${sub}`);
         }
         if (id && sub === "answer" && method === "PUT") return await this.answerAsk(id, request, url);
@@ -775,6 +783,7 @@ export class Store extends DurableObject {
   async createAsk(request, doc, askId, who = null) {
     if (!UUID_RE.test(askId)) return fail("Ungültige Kennung", "bad-id", 400);
     if (doc === KARTEN_DOC) return fail("Vokabelfotos über /api/karten/foto", "bad-doc", 400);
+    if (doc === NEU_DOC) return fail("Neue Dokumente aus Fotos über /api/projekte/<Ordner>/fotos", "bad-doc", 400);
     if (this.askRow(askId) || this.askGone(askId)) return json(this.docAsks(doc));
     // Billige Prüfungen, bevor die Bilder gelesen werden (danach noch einmal: dazwischen kann anderes laufen)
     const early = this.askRefused(doc, null);
@@ -795,6 +804,14 @@ export class Store extends DurableObject {
     } catch {}
     const qb = await q.arrayBuffer(), pb = await p.arrayBuffer();
     const context = await contextPart(form.get("pages"), meta?.pages, meta?.span);
+    // Fotos von Zetteln (mode "fotos"): Ohne Fotos gilt der Auftrag nicht; bei anderen Fragen bleiben sie weg
+    let fotos = [];
+    if (meta?.mode === "fotos" && doc !== LERN_DOC) {
+      const got = await fotoParts(form);
+      if (got.error) return got.error;
+      if (!got.fotos.length) return fail("Fotos fehlen", "bad-body", 400);
+      fotos = got.fotos;
+    }
     // Ab hier ohne Unterbrechung: Dazwischen läuft nichts anderes
     if (this.askRow(askId) || this.askGone(askId)) return json(this.docAsks(doc));
     const anchor = cleanAnchor(meta?.anchor), qt = imageType(qb), pt = imageType(pb);
@@ -808,8 +825,10 @@ export class Store extends DurableObject {
       this.writeBlob(`ask/${askId}/question`, qb, qt);
       this.writeBlob(`ask/${askId}/page`, pb, pt);
       if (context?.bytes) this.writeBlob(`ask/${askId}/pages`, context.bytes, "application/pdf");
+      fotos.forEach((f, i) => this.writeBlob(`ask/${askId}/foto-${i + 1}`, f.bytes, f.type));
       v = this.nextAsksV();
       const info = askInfo(doc, meta);
+      if (fotos.length) info.fotos = fotos.length;
       // Für wen Claude arbeitet (der Helfer zählt die Nutzung je Konto)
       if (who && who.id !== HAUPT) info.konto = who.id;
       // Wann die Frage hier ankam (die Uhr des Geräts kann falsch gehen, und es kann sie lange zurückgehalten haben)
@@ -877,7 +896,7 @@ export class Store extends DurableObject {
   /// Warum eine neue Frage nicht angenommen wird, sonst null. Mit `meta` auch: gestellt auf einem älteren Seitenstand
   /// (ein anderes Gerät hat inzwischen Seiten gelöscht oder eingefügt), dann stimmt ihre Stelle nicht mehr
   askRefused(doc, meta) {
-    if (doc === KARTEN_DOC) {
+    if (doc === KARTEN_DOC || doc === NEU_DOC) {
       if (this.sql.exec("SELECT COUNT(*) AS n FROM asks WHERE status IN ('open', 'claimed')").one().n >= MAX_OPEN_ASKS) {
         return fail("Zu viele offene Fragen", "too-many", 429);
       }
@@ -900,6 +919,51 @@ export class Store extends DurableObject {
       return fail("Zu viele offene Fragen", "too-many", 429);
     }
     return null;
+  }
+
+  /// Neues LaTeX-Dokument aus Fotos von Papierzetteln (Walters Wunsch 15.12.), aus POST /api/projekte/<Ordner>/fotos:
+  /// multipart mit meta (JSON: name = Titel, from) und den Fotos (Teile "foto"). Wird eine Frage im Pseudo-Dokument
+  /// NEU_DOC mit Ordner und Titel; der Helfer legt die .tex aus der Vorlage an (sie erscheint gleich, mit einem Hinweis),
+  /// und der Claude des Projekts schreibt sie aus den Fotos. ordner: der echte Name des Projekt-Ordners. who: wer fragt
+  async createNeuAusFotos(ordner, request, who = null) {
+    let form;
+    try {
+      form = await request.formData();
+    } catch {
+      return fail("multipart erwartet", "bad-body", 400);
+    }
+    const m = form.get("meta");
+    let meta = {};
+    try {
+      meta = JSON.parse(typeof m === "string" ? m : m ? await m.text() : "{}") || {};
+    } catch {}
+    const name = typeof meta.name === "string" ? meta.name.normalize("NFC").replace(/\s+/g, " ").trim() : "";
+    if (!name || name.length > 80 || /[\u0000-\u001f]/.test(name)) return fail("name fehlt oder ungültig", "name", 400);
+    const got = await fotoParts(form);
+    if (got.error) return got.error;
+    if (!got.fotos.length) return fail("Fotos fehlen", "bad-body", 400);
+    const refused = this.askRefused(NEU_DOC, null);
+    if (refused) return refused;
+    const askId = crypto.randomUUID().toUpperCase();
+    const now = Date.now() / 1000;
+    // mode "neu": ein Auftrag (der Helfer gibt ihn keinem zweiten Claude nebenher)
+    const info = { from: String(meta.from || "").slice(0, 40), mode: "neu", ordner, name, fotos: got.fotos.length, arrived: now };
+    if (who && who.id !== HAUPT) info.konto = who.id;
+    let v;
+    this.ctx.storage.transactionSync(() => {
+      got.fotos.forEach((f, i) => this.writeBlob(`ask/${askId}/foto-${i + 1}`, f.bytes, f.type));
+      // Erledigte von früher (niemand holt sie ab): nach 30 Tagen weg
+      this.sql.exec("DELETE FROM asks WHERE doc = ? AND status IN ('answered', 'failed') AND updated < ?", NEU_DOC, now - 30 * 86400);
+      v = this.nextAsksV();
+      this.sql.exec(
+        "INSERT INTO asks (id, doc, status, anchor, pv, effort, created, updated, info, v) " +
+          "VALUES (?, ?, 'open', ?, 0, ?, ?, ?, ?, ?)",
+        askId, NEU_DOC, JSON.stringify({ page: 0, x: 0, y: 0, w: 0, h: 0 }),
+        EFFORTS.includes(meta.effort) ? meta.effort : EFFORTS[0], now, now, JSON.stringify(info), v,
+      );
+    });
+    this.broadcast(null, { type: "ask" }, "helper");
+    return json({ ok: true, id: askId, ordner, name, fotos: got.fotos.length });
   }
 
   /// Markierung löschen, auf allen Geräten
@@ -942,6 +1006,11 @@ export class Store extends DurableObject {
     this.deleteBlob(`ask/${askId}/question`);
     this.deleteBlob(`ask/${askId}/page`);
     this.deleteBlob(`ask/${askId}/pages`);
+    // Fotos von Zetteln: so viele, wie die Frage nennt (info.fotos)
+    const row = this.sql.exec("SELECT info FROM asks WHERE id = ?", askId).toArray()[0];
+    let n = 0;
+    try { n = Math.min(Math.trunc(Number(JSON.parse(row?.info || "{}").fotos) || 0), MAX_ASK_FOTOS); } catch {}
+    for (let i = 1; i <= n; i++) this.deleteBlob(`ask/${askId}/foto-${i}`);
   }
 
   /// Nach dem Löschen oder Einfügen von Seiten: body {pv, anchors: {askId: anchor | null}, notes?, notesUnknown?}, null
@@ -1015,13 +1084,14 @@ export class Store extends DurableObject {
     const rows = this.sql
       .exec("SELECT id, doc, status, effort, created, lease, info FROM asks WHERE status IN ('open', 'claimed')")
       .toArray();
-    const modeOf = (r) => {
+    const infoOf = (r) => {
       try {
-        return JSON.parse(r.info || "{}").mode || null;
+        return JSON.parse(r.info || "{}") || {};
       } catch {
-        return null;
+        return {};
       }
     };
+    const modeOf = (r) => infoOf(r).mode || null;
     const later = rows.filter((r) => r.lease > now).map((r) => r.lease - now);
     return {
       asks: rows
@@ -1030,7 +1100,9 @@ export class Store extends DurableObject {
         // danach Vokabelfotos (Mio wartet in der Lernkarten-App)
         .sort((a, b) => (b.effort === LERN_EFFORT) - (a.effort === LERN_EFFORT) ||
           (b.effort === KARTEN_EFFORT) - (a.effort === KARTEN_EFFORT) || a.created - b.created)
-        .map((r) => ({ id: r.id, doc: r.doc, effort: r.effort, created: r.created, retry: r.status === "claimed", mode: modeOf(r) })),
+        .map((r) => ({ id: r.id, doc: r.doc, effort: r.effort, created: r.created, retry: r.status === "claimed", mode: modeOf(r),
+          // Neues Dokument aus Fotos: in welchem Projekt-Ordner (der Helfer gibt es dessen Claude)
+          ...(r.doc === NEU_DOC ? { ordner: infoOf(r).ordner || null } : {}) })),
       next: later.length ? Math.ceil(Math.min(...later)) : null,
     };
   }
@@ -1092,7 +1164,11 @@ export class Store extends DurableObject {
         pagesVersion: meta.pagesVersion || 0, pdfVersion: meta.pdfVersion || 0,
         hasPDF: this.sql.exec("SELECT 1 FROM blobmeta WHERE key = ?", `pdf/${row.doc}`).toArray().length > 0,
       },
-      images: { question: image("question"), page: image("page"), pages: image("pages") },
+      images: { question: image("question"), page: image("page"), pages: image("pages"),
+        // Fotos von Zetteln (mode "fotos", neue Dokumente aus Fotos): je Foto Größe und Art, unter /api/asks/<id>/foto-<n>
+        fotos: Array.from({ length: Math.min(Math.trunc(Number(info.fotos) || 0), MAX_ASK_FOTOS) }, (_, i) => image(`foto-${i + 1}`)) },
+      // Neues LaTeX-Dokument aus Fotos: Projekt-Ordner (echter Name) und Titel
+      ...(row.doc === NEU_DOC ? { neu: { ordner: info.ordner || null, name: info.name || null } } : {}),
       // Seiten um die Frage (Nummern ab 0, siehe contextPart): span [erste, letzte] und pages, die beschriebenen davon
       // außer der Seite der Frage, als PDF unter /api/asks/<id>/pages. Beides null, wenn die App sie nicht schickte
       // oder die Seiten seither rückten: anderer Seitenstand oder andere Seite der Frage, oder das Dokument hat einen
@@ -1517,6 +1593,27 @@ async function bodyJSON(request) {
 }
 
 /// PNG oder JPEG, an den ersten Bytes erkannt (sonst null)
+/// Die Fotos (Teile "foto", mit Dateinamen) eines multipart-Aufrufs, höchstens MAX_ASK_FOTOS, je MAX_FOTO_BYTES, zusammen
+/// MAX_FOTOS_BYTES: { fotos: [{bytes, type}] } oder { error: Antwort }
+async function fotoParts(form) {
+  const parts = form.getAll("foto").filter((f) => f && typeof f !== "string");
+  if (parts.length > MAX_ASK_FOTOS) return { error: fail(`Höchstens ${MAX_ASK_FOTOS} Fotos`, "too-many-photos", 413) };
+  let total = 0;
+  for (const f of parts) {
+    if (f.size > MAX_FOTO_BYTES) return { error: fail("Foto zu groß", "too-large", 413) };
+    total += f.size;
+  }
+  if (total > MAX_FOTOS_BYTES) return { error: fail("Fotos zusammen zu groß", "too-large", 413) };
+  const fotos = [];
+  for (const f of parts) {
+    const bytes = await f.arrayBuffer();
+    const type = imageType(bytes);
+    if (!type) return { error: fail("Kein Bild", "bad-body", 400) };
+    fotos.push({ bytes, type });
+  }
+  return { fotos };
+}
+
 function imageType(buffer) {
   const b = new Uint8Array(buffer.slice(0, 4));
   if (b.length === 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
@@ -1615,6 +1712,7 @@ function publicAsk(r) {
     // Typeset an einer Lücke: deren Kennung (die Apps zeigen dort „Typesetting …“)
     ...(info.luecke ? { luecke: info.luecke } : {}),
     ...(Array.isArray(info.notes) ? { notes: info.notes } : {}),
+    ...(info.fotos ? { fotos: info.fotos } : {}),
   };
 }
 

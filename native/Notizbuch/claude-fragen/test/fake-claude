@@ -85,7 +85,10 @@ try {
     return { name, size: st.size, nlink: st.nlink, symlink: st.isSymbolicLink(), file: st.isFile() };
   });
 } catch {}
-const rec = { t: Date.now(), args, stream: !!stdinMsg, imageBytes: streamImage ? Buffer.from(streamImage.source.data, "base64").length : 0, streamPrompt: streamText || null, cwd: process.cwd(), envKeys: Object.keys(process.env).filter((k) => /NOTIZBUCH|BETTERNOTES/i.test(k)), stdinTTY: process.stdin.isTTY || false, mode: mode.mode, sizes, weitere, pid: process.pid };
+// Fotos von Zetteln, die die Nachricht mit absolutem Pfad nennt (…/foto-1.jpg): ihre Größe (-1: fehlt), in calls.jsonl
+const fotoSizes = Object.fromEntries([...prompt.matchAll(/(\/[^\s:]*\/foto-\d+\.(?:jpg|png))/g)].map((m) => [m[1],
+  fs.existsSync(m[1]) ? fs.statSync(m[1]).size : -1]));
+const rec = { t: Date.now(), args, fotoSizes, stream: !!stdinMsg, imageBytes: streamImage ? Buffer.from(streamImage.source.data, "base64").length : 0, streamPrompt: streamText || null, cwd: process.cwd(), envKeys: Object.keys(process.env).filter((k) => /NOTIZBUCH|BETTERNOTES/i.test(k)), stdinTTY: process.stdin.isTTY || false, mode: mode.mode, sizes, weitere, pid: process.pid };
 fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify(rec) + "\n");
 if (mode.noStream && stdinMsg) { process.stderr.write("Error: stream-json input not supported\n"); process.exit(1); }
 const resume = get("--resume"), sid = get("--session-id");
