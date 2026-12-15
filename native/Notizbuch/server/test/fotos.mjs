@@ -3,6 +3,8 @@
 //   BASE=http://127.0.0.1:8791 KEY=testkey node test/fotos.mjs
 // - eine Frage mit mode "fotos" und Teilen "foto": Der Helfer holt die Fotos (/api/asks/<id>/foto-<n>), Claude setzt ihren
 //   Text an der Stelle in die .tex; mit der Antwort oder dem Löschen sind die Fotos weg
+// - Vortragsmodus (Mathias' Wunsch 15.12.): vortrag "stelle" oder "ende" nur bei mode "fotos"; "ende" gilt auch mit einem
+//   älteren Seitenstand (der Mac setzte das Dokument inzwischen neu), "stelle" und Walters Fotos dann nicht
 // - ein neues LaTeX-Dokument aus Fotos in einem Projekt-Ordner (POST /api/projekte/<Ordner>/fotos): eine Frage im
 //   Pseudo-Dokument „neu-aus-fotos“ mit Ordner und Titel, auch aus Walters App (sein Ordnername, sein Konto)
 const BASE = process.env.BASE || "http://127.0.0.1:8791";
@@ -120,6 +122,51 @@ r = await api("GET", `/api/asks/${a3}/foto-1`);
 ok(r.status === 404, "nichts gespeichert", r.status);
 await api("PUT", `/api/asks/${a3}/answer`, { json: { claim: r.data?.claim, markdown: "x" } }).catch(() => {});
 await api("DELETE", `/api/doc/${doc}/asks/${a3}`);
+
+console.log("Vortragsmodus (vortrag: stelle oder ende)");
+const a4 = uuid();
+r = await api("PUT", `/api/doc/${doc}/asks/${a4}`, { body: askForm({ anchor, pv: 5, effort: "quick", created: now(), from: "iPad",
+  mode: "fotos", vortrag: "ende" }, [JPG(1200, 29)]) });
+ok(r.status === 200 && r.data.asks.find((a) => a.id === a4)?.vortrag === "ende", "ans Ende: angenommen, die Apps sehen vortrag", r.data);
+let vj = (await claim(a4)).data;
+ok(vj.mode === "fotos" && vj.vortrag === "ende" && vj.images?.fotos?.length === 1, "der Helfer bekommt vortrag ende", vj);
+await api("PUT", `/api/asks/${a4}/answer`, { json: { claim: vj.claim, markdown: "Added to Talk notes." } });
+// Der Mac setzt das Dokument neu (etwa mit dem Text des vorigen Fotos): neuer Seitenstand
+r = await api("PUT", `/api/library/${doc}`, { json: { id: doc, title: "Paper " + R, kind: "pdf", created: now() - 100, modified: now(),
+  pageCount: 3, pagesVersion: 9, pdfVersion: 9, folder: "Fotos" + R } });
+ok(r.status === 200, "neuer Seitenstand 9", r.data);
+const a5 = uuid();
+r = await api("PUT", `/api/doc/${doc}/asks/${a5}`, { body: askForm({ anchor, pv: 5, effort: "quick", created: now(), from: "iPad",
+  mode: "fotos", vortrag: "ende" }, [JPG(1300, 31)]) });
+ok(r.status === 200 && r.data.asks.find((a) => a.id === a5)?.vortrag === "ende", "ans Ende mit altem Seitenstand: trotzdem angenommen", r.data);
+r = await api("PUT", `/api/doc/${doc}/asks/${uuid()}`, { body: askForm({ anchor, pv: 5, effort: "quick", created: now(), mode: "fotos",
+  vortrag: "stelle" }, [JPG(1300)]) });
+ok(r.status === 409 && r.data.code === "stale-pages", "an eine Stelle mit altem Seitenstand: abgelehnt (die Stelle stimmt nicht mehr)", r.data);
+r = await api("PUT", `/api/doc/${doc}/asks/${uuid()}`, { body: askForm({ anchor, pv: 5, effort: "quick", created: now(), mode: "fotos" },
+  [JPG(1300)]) });
+ok(r.status === 409 && r.data.code === "stale-pages", "Walters Fotos mit altem Seitenstand: abgelehnt wie bisher", r.data);
+const a6 = uuid();
+r = await api("PUT", `/api/doc/${doc}/asks/${a6}`, { body: askForm({ anchor, pv: 9, effort: "quick", created: now(), mode: "fotos",
+  vortrag: "stelle" }, [JPG(1400, 37)]) });
+ok(r.status === 200 && r.data.asks.find((a) => a.id === a6)?.vortrag === "stelle", "an die Stelle: angenommen", r.data);
+const a7 = uuid();
+r = await api("PUT", `/api/doc/${doc}/asks/${a7}`, { body: askForm({ anchor, pv: 9, effort: "quick", created: now(), mode: "fotos",
+  vortrag: "irgendwo" }, [JPG(1400, 41)]) });
+ok(r.status === 200 && !("vortrag" in r.data.asks.find((a) => a.id === a7)), "unbekannter Wert: Fotos wie bisher, ohne vortrag", r.data);
+const a8 = uuid();
+r = await api("PUT", `/api/doc/${doc}/asks/${a8}`, { body: askForm({ anchor, pv: 9, effort: "quick", created: now(), mode: "write",
+  vortrag: "ende" }, []) });
+ok(r.status === 200 && !("vortrag" in r.data.asks.find((a) => a.id === a8)), "vortrag nur bei mode fotos", r.data);
+r = await api("PUT", `/api/doc/${doc}/asks/${uuid()}`, { body: askForm({ anchor, pv: 9, effort: "quick", created: now(), mode: "fotos",
+  vortrag: "ende" }, []) });
+ok(r.status === 400, "ans Ende ohne Fotos: abgelehnt", r.data);
+for (const id of [a5, a6, a7]) {
+  vj = (await claim(id)).data;
+  if (id === a6) ok(vj.vortrag === "stelle" && vj.images?.fotos?.length === 1, "der Helfer bekommt vortrag stelle", vj);
+  if (id === a7) ok(vj.vortrag === null && vj.mode === "fotos", "ohne vortrag: null", vj);
+  await api("PUT", `/api/asks/${id}/answer`, { json: { claim: vj.claim, markdown: "ok" } });
+}
+await api("DELETE", `/api/doc/${doc}/asks/${a8}`);
 
 console.log("Neues LaTeX-Dokument aus Fotos (Projekt-Ordner)");
 const ORD = "Fotos" + R;

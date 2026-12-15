@@ -5,6 +5,8 @@
 //    Helfer setzt neu und räumt nichts weg (unter der Stelle hat er nur getippt).
 // 2. Im Ordner (POST /api/projekte/<Ordner>/fotos): Die .tex entsteht aus der Vorlage mit einem Hinweis und erscheint
 //    gleich; Claude schreibt sie aus den Fotos, der Hinweis ist dann weg. Scheitert Claude, sagt es das Dokument.
+// 3. Vortragsmodus (Mathias' Wunsch 15.12.): vortrag "ende" (Talk notes, auch mit älterem Seitenstand, das Foto davor zum
+//    Vergleich, nichts Neues = nichts setzen) und "stelle"; Walters Fotos ohne vortrag wie bisher.
 // Braucht latexmk und pdflatex (sonst übersprungen).
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -213,6 +215,100 @@ async function main() {
   ok(fs.readFileSync(path.join(PROJ, "main.tex"), "utf8").includes("FROMPHOTO"), "„main.tex“ unberührt");
   ok((helperLog().match(/main 2\.tex aus der Vorlage angelegt/g) || []).length <= 1 || true, "eine .tex für beide Versuche");
   ok(!fs.existsSync(path.join(PROJ, "main 3.tex")), "der zweite Versuch nahm dieselbe .tex");
+
+  console.log("== Vortragsmodus: Fotos ans Ende (Talk notes), nur Neues, das Foto davor zum Vergleich");
+  const talkAsk = async (meta, foto) => {
+    const id = uuid();
+    const t = new FormData();
+    t.append("meta", JSON.stringify({ effort: "quick", created: Date.now() / 1000, from: "iPad", mode: "fotos", ...meta }));
+    t.append("question", new Blob([JPG(2000, 3)], { type: "image/jpeg" }), "question.jpg");
+    t.append("page", new Blob([JPG(3000, 5)], { type: "image/jpeg" }), "page.jpg");
+    t.append("foto", new Blob([foto], { type: "image/jpeg" }), "foto-1.jpg");
+    const res = await api("PUT", `/api/doc/${D}/asks/${id}`, { body: t });
+    return { id, res };
+  };
+  const endAnchor = { page: 0, x: 40, y: 700, w: 40, h: 24 };
+  const pvOld = Number((await libDoc((d) => d.id === D))?.pagesVersion) || 0;
+  setMode({ mode: "text", text: "Definition 1 aus dem Vortrag in Talk notes eingefügt.",
+    edit: [{ datei: "main.tex", alt: "\\end{document}", neu: "\\section{Talk notes}\nTALKONE A game is a pair.\n\n\\end{document}" }] });
+  const n5 = commits();
+  let t1 = await talkAsk({ anchor: endAnchor, pv: pvOld, vortrag: "ende" }, JPG(4500, 43));
+  ok(t1.res.status === 200, "erstes Vortragsfoto hochgeladen", t1.res.data);
+  const d5 = await settled(D, t1.id);
+  ok(d5?.status === "answered" && d5.answer.startsWith("Definition 1"), "beantwortet", d5);
+  const c5 = runs().find((c) => promptOf(c).includes(`fragen/${t1.id}/`));
+  const p5 = promptOf(c5);
+  ok(p5.includes("Fotos aus einem Vortrag für das Dokument") && p5.includes("Foto 1 von 1") &&
+    p5.includes("\\section{Talk notes}") && p5.includes("Nur Neues") && !p5.includes("die Stelle, an die der Text soll") &&
+    !p5.includes("Papierzetteln") && !p5.includes("vorher-1") && !/nach Zeile \d+/.test(p5),
+    "ans Ende: Fotos, Talk notes, nur Neues, ohne Stelle und ohne Vergleichsfoto", p5.slice(0, 2500));
+  ok(Object.values(c5?.fotoSizes || {}).join() === "4500", "das Foto lag bereit", c5?.fotoSizes);
+  ok(fs.readFileSync(path.join(PROJ, "main.tex"), "utf8").includes("TALKONE"), "Text in der Quelle");
+  ok(await waitFor(() => commits() > n5 && /Vortrag \(Fotos\) vom iPad/.test(gitLog(3)), 30000), "eingecheckt als „Vortrag (Fotos)“", gitLog(3));
+  ok(/übernommen: .*ein Foto vom Vortrag, ans Ende/.test(helperLog()), "im Protokoll: Foto vom Vortrag, ans Ende");
+  const pvNew = await waitFor(async () => {
+    const v = Number((await libDoc((d) => d.id === D))?.pagesVersion) || 0;
+    return v > pvOld ? v : null;
+  }, 30000);
+  ok(pvNew > pvOld, "neu gesetzt: neuer Seitenstand", [pvOld, pvNew]);
+
+  // Dieselbe Tafel noch einmal, mit mehr darauf; die App kennt den neuen Seitenstand noch nicht (alter pv)
+  setMode({ mode: "text", text: "Lemma 2 ergänzt, Definition 1 stand schon da.",
+    edit: [{ datei: "main.tex", alt: "TALKONE A game is a pair.", neu: "TALKONE A game is a pair.\n\nTALKTWO Lemma 2 holds." }] });
+  const t2 = await talkAsk({ anchor: endAnchor, pv: pvOld, vortrag: "ende" }, JPG(4700, 47));
+  ok(t2.res.status === 200, "zweites Foto mit altem Seitenstand: angenommen", t2.res.data);
+  const d6 = await settled(D, t2.id);
+  ok(d6?.status === "answered" && d6.answer.startsWith("Lemma 2"), "beantwortet", d6);
+  const c6 = runs().find((c) => promptOf(c).includes(`fragen/${t2.id}/`));
+  const p6 = promptOf(c6);
+  const vorher = path.join(HOME, "chats", D, "fragen", t2.id, "vorher-1.jpg");
+  ok(p6.includes(vorher) && p6.includes("das Foto davor liegt zum Vergleich bei") && fs.existsSync(vorher) &&
+    fs.statSync(vorher).size === 4500, "das Foto davor liegt zum Vergleich bei (Kopie im Ordner des Auftrags)", p6.slice(0, 1800));
+  ok(arg(c6, "--add-dir") === path.join(HOME, "chats", D, "fragen", t2.id), "Claude darf dort lesen", c6?.args.filter((a) => a.length < 200));
+  const src6 = fs.readFileSync(path.join(PROJ, "main.tex"), "utf8");
+  ok(src6.includes("TALKTWO") && src6.split("TALKONE").length === 2, "nur das Neue dazu", src6);
+
+  // Nichts Neues: Claude ändert nichts, der Helfer setzt nicht neu
+  setMode({ mode: "text", text: "Nichts Neues auf dem Foto." });
+  const z7 = JSON.parse(fs.readFileSync(zfile, "utf8"));
+  const n7 = commits();
+  const t3 = await talkAsk({ anchor: endAnchor, pv: pvNew, vortrag: "ende" }, JPG(4800, 53));
+  const d7 = await settled(D, t3.id);
+  ok(d7?.status === "answered" && d7.answer.startsWith("Nichts Neues"), "nichts Neues: beantwortet", d7);
+  const c7 = runs().find((c) => promptOf(c).includes(`fragen/${t3.id}/`));
+  ok(promptOf(c7).includes(path.join(HOME, "chats", D, "fragen", t3.id, "vorher-1.jpg")) &&
+    fs.statSync(path.join(HOME, "chats", D, "fragen", t3.id, "vorher-1.jpg")).size === 4700, "Vergleichsfoto: das vom zweiten Auftrag");
+  await sleep(3000);
+  ok(JSON.parse(fs.readFileSync(zfile, "utf8")).version === z7.version && commits() === n7, "nicht neu gesetzt, nichts eingecheckt",
+    [z7.version, commits(), n7]);
+
+  console.log("== Vortragsmodus: an die getippte Stelle");
+  setMode({ mode: "text", text: "Satz 3 aus dem Vortrag nach Satz 2 eingefügt.",
+    edit: [{ datei: "main.tex", alt: "Sentence 3 says", neu: "TALKSPOT Theorem 3.\n\nSentence 3 says" }] });
+  const pvS = Number((await libDoc((d) => d.id === D))?.pagesVersion) || 0;
+  const t4 = await talkAsk({ anchor, pv: pvS, vortrag: "stelle" }, JPG(5100, 59));
+  ok(t4.res.status === 200, "hochgeladen", t4.res.data);
+  const d8 = await settled(D, t4.id);
+  ok(d8?.status === "answered", "beantwortet", d8);
+  const p8 = promptOf(runs().find((c) => promptOf(c).includes(`fragen/${t4.id}/`)));
+  ok(p8.includes("die Stelle, an die der Text soll (pink umrandet; so sah die Seite beim Fotografieren aus)") &&
+    /an die Stelle, auf die er getippt hat \(in main\.tex nach Zeile \d+; im Bild der Stelle pink umrandet\)/.test(p8) &&
+    p8.includes("maßgeblich ist das Bild der Stelle") && p8.includes("Nur Neues") && p8.includes("vorher-1.jpg") &&
+    !p8.includes("Talk notes"), "an die Stelle: Quellzeile als Hinweis, das Bild maßgeblich, nur Neues", p8.slice(0, 2500));
+  ok(fs.readFileSync(path.join(PROJ, "main.tex"), "utf8").includes("TALKSPOT"), "Text an der Stelle");
+
+  console.log("== Walters Fotos bleiben, wie sie waren (ohne vortrag)");
+  setMode({ mode: "text", text: "Eingefügt.", edit: [{ datei: "main.tex", alt: "Sentence 2 says", neu: "PAPERNOTE.\n\nSentence 2 says" }] });
+  const pvW = await waitFor(async () => {
+    const v = Number((await libDoc((d) => d.id === D))?.pagesVersion) || 0;
+    return v > pvS ? v : null;
+  }, 30000);
+  const t5 = await talkAsk({ anchor, pv: pvW || pvS }, JPG(5300, 61));
+  const d9 = await settled(D, t5.id);
+  ok(d9?.status === "answered", "beantwortet", d9);
+  const p9 = promptOf(runs().find((c) => promptOf(c).includes(`fragen/${t5.id}/`)));
+  ok(/Er hat ein Foto von Papierzetteln gemacht/.test(p9) && !p9.includes("Vortrag") && !p9.includes("vorher-1"),
+    "Papierzettel wie bisher: kein Vortrag, kein Vergleichsfoto", p9.slice(0, 1500));
 }
 
 try {

@@ -189,9 +189,11 @@ const finish = () => {
   // Wann der Lauf fertig war (mehrere Claudes gleichzeitig: lief ein anderer Lauf schon, bevor dieser fertig war?)
   fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ ended: process.pid, t: Date.now() }) + "\n");
   // mode.edit: [{datei, alt, neu}] ändert Dateien im Arbeitsordner wie Claudes Edit (alt → neu, einmal), bevor er antwortet;
-  // unless: nicht, wenn die Nachricht diesen Text enthält (ein zweiter Claude nebenher darf nicht schreiben)
+  // unless: nicht, wenn die Nachricht diesen Text enthält (ein zweiter Claude nebenher darf nicht schreiben); if: nur, wenn
+  // sie ihn enthält (etwa nur bei Fotos ans Ende)
   for (const e of Array.isArray(mode.edit) ? mode.edit : []) {
     if (typeof e.unless === "string" && prompt.includes(e.unless)) continue;
+    if (typeof e.if === "string" && !prompt.includes(e.if)) continue;
     const p = path.join(process.cwd(), e.datei);
     let t = null;
     try { t = fs.readFileSync(p, "utf8"); } catch {}

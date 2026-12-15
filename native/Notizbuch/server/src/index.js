@@ -52,6 +52,9 @@ const EFFORTS = ["quick", "thorough", "fast"];
 const MODES = ["write", "suggest", "approve", "discard", "annotate", "typeset", "fotos"]; // annotate: Annotate, Annotate+ in LaTeX-Dokumenten (Notizen wie write, ohne die Quelle zu ändern; sonst schickt die App dafür write). LaTeX-Modus: suggest = Vorschlag (Suggestion, Suggestion+), approve = übernehmen (CLA), discard = verwerfen (CLX); approve und discard schicken nur Apps bis 245
 // typeset: Typeset (Lasso-Menü oder Knopf an einer Lücke): die Handschrift als LaTeX genau an dieser Stelle in die Quelle
 // fotos: Fotos von Papierzetteln (Teile "foto"): ihr Text als LaTeX an dieser Stelle in die Quelle (Walters Wunsch 15.12.)
+// Mit vortrag (Mathias' Vortragsmodus, Wunsch 15.12.): Fotos von Tafel oder Folien eines Vortrags, "stelle" an die
+// getippte Stelle, "ende" ans Ende des Dokuments (Abschnitt „Talk notes“); Claude übernimmt jeweils nur, was neu ist
+const VORTRAG = ["stelle", "ende"];
 /// Fragen, deren Antwort Notizen fürs Dokument hat (write, annotate): Seitenstand beim Übernehmen, Notizen verschieben
 const writesNotes = (info) => info?.mode === "write" || info?.mode === "annotate";
 const MAX_NOTES = 100;
@@ -912,7 +915,10 @@ export class Store extends DurableObject {
     const d = this.sql.exec("SELECT meta FROM docs WHERE id = ?", doc).toArray()[0];
     const docMeta = d ? JSON.parse(d.meta) : null;
     if (!docMeta || docMeta.deleted) return fail("Dokument nicht auf dem Server", "no-doc", 404);
-    if (meta && Math.trunc(Number(meta.pv) || 0) < (Number(docMeta.pagesVersion) || 0)) {
+    // Fotos im Vortragsmodus ans Ende hängen an keiner Stelle: Setzte der Mac das Dokument inzwischen neu (etwa mit dem
+    // Text des vorigen Fotos), gilt der Auftrag trotzdem
+    const anywhere = meta?.mode === "fotos" && meta?.vortrag === "ende";
+    if (meta && !anywhere && Math.trunc(Number(meta.pv) || 0) < (Number(docMeta.pagesVersion) || 0)) {
       return fail("Die Seiten haben sich inzwischen geändert", "stale-pages", 409);
     }
     if (this.sql.exec("SELECT COUNT(*) AS n FROM asks WHERE status IN ('open', 'claimed')").one().n >= MAX_OPEN_ASKS) {
@@ -1154,6 +1160,8 @@ export class Store extends DurableObject {
       created: row.created, from: info.from || null, mode: info.mode || null, konto: info.konto || HAUPT,
       // Typeset an einer Lücke: deren Kennung (luecken.js), sonst null
       luecke: info.luecke || null,
+      // Vortragsmodus (mode "fotos"): "stelle" oder "ende", sonst null (Fotos von Papierzetteln)
+      vortrag: info.vortrag || null,
       // Seit wie vielen Sekunden die Frage am Server liegt (ältere Fragen: seit dem Fragen auf dem Gerät; nach
       // pages-changed seit dem Neustellen, rewriteAsk)
       age: Math.max(0, now - (Number(info.arrived) || Number(row.created) || now)),
@@ -1661,6 +1669,8 @@ function askInfo(doc, meta) {
   if (info.mode === "typeset" && typeof meta.luecke === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(meta.luecke)) {
     info.luecke = meta.luecke;
   }
+  // Vortragsmodus: Fotos von Tafel oder Folien, an die Stelle oder ans Ende
+  if (info.mode === "fotos" && VORTRAG.includes(meta.vortrag)) info.vortrag = meta.vortrag;
   if (doc === LERN_DOC) {
     const t = lernTarget(meta);
     info.wort = t.wort;
@@ -1713,6 +1723,7 @@ function publicAsk(r) {
     ...(info.luecke ? { luecke: info.luecke } : {}),
     ...(Array.isArray(info.notes) ? { notes: info.notes } : {}),
     ...(info.fotos ? { fotos: info.fotos } : {}),
+    ...(info.vortrag ? { vortrag: info.vortrag } : {}),
   };
 }
 

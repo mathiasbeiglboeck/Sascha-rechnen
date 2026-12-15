@@ -726,8 +726,11 @@ async function answer(ask, route = {}) {
     const title = job.doc.title || "Dokument";
     const where = job.anchor.page >= 0 ? `Seite ${job.anchor.page + 1}` : "Seite gelöscht";
     const others = [...jobs.values()].filter((j) => j !== me && !j.kid).length;
+    const nFotos = Array.isArray(job.images?.fotos) ? job.images.fotos.length : 0;
     log(ask.id, `übernommen: „${title}“, ${where}, ${effortWord(ask)}` +
       (job.mode === "write" || job.mode === "annotate" ? ", schreibt ins Dokument" : "") +
+      (job.mode === "fotos" ? `, ${nFotos === 1 ? "ein Foto" : `${nFotos} Fotos`}` +
+        (job.vortrag === "ende" ? " vom Vortrag, ans Ende" : job.vortrag === "stelle" ? " vom Vortrag, an die Stelle" : "") : "") +
       (side ? `, nebenher (zweiter Claude, ${route.name} arbeitet noch)` : "") +
       (others ? `, gleichzeitig mit ${others === 1 ? "einem anderen Auftrag" : `${others} anderen Aufträgen`}` : ""));
   }
@@ -1728,6 +1731,78 @@ async function neuGescheitert(job, error) {
     "Please take the photos again.");
 }
 
+// ---------- Vortragsmodus (Mathias' Wunsch 15.12.) ----------
+//
+// In einem Vortrag fotografiert er Tafel oder Folien (Kamera in der Leiste eines LaTeX-Dokuments). Ein Auftrag mit mode
+// "fotos" und vortrag "stelle" (er hat auf eine Stelle getippt) oder "ende" (ans Ende, Abschnitt „Talk notes“; ohne Stelle,
+// der Server nimmt ihn auch mit einem älteren Seitenstand an). Er fotografiert weiter, während Claude arbeitet: Die Aufträge
+// warten am Server und kommen der Reihe nach an den Claude des Projekts. Fotografiert er dieselbe Tafel noch einmal, soll
+// nur Neues dazukommen: Claude vergleicht mit dem Dokument, und das letzte Foto des vorigen Auftrags aus demselben Dokument
+// liegt zum Vergleich bei (state.vortrag, höchstens TALK_HOURS alt). Ein älterer Server kennt vortrag nicht: Dann ist es
+// ein gewöhnlicher Auftrag mit Fotos an der Stelle (die App setzt sie bei „ans Ende“ ans Ende der letzten Seite)
+
+const TALK_HOURS = 6;
+const isTalk = (job) => job?.vortrag === "stelle" || job?.vortrag === "ende";
+
+/// Das Vergleichsfoto des vorigen Auftrags (falls es das noch gibt) als vorher-1.jpg neben die Fotos dieses Auftrags:
+/// files.vorher. Kopiert, damit Claude es im erlaubten Ordner des Auftrags liest
+function talkBefore(job, dir, files) {
+  const last = state.vortrag?.[job.doc.id];
+  if (!last?.foto || last.id === job.id || Date.now() - (Number(last.t) || 0) > TALK_HOURS * 3600000) return;
+  try {
+    const qdir = path.join(dir, "fragen", job.id);
+    const target = path.join(qdir, "vorher-1" + (path.extname(last.foto) || ".jpg"));
+    if (!fs.existsSync(target)) fs.copyFileSync(last.foto, target);
+    files.vorher = path.relative(dir, target);
+  } catch {}
+}
+
+/// Nach einem gelungenen Lauf: das letzte Foto dieses Auftrags für den nächsten merken (je Dokument eins)
+function talkRemember(job, dir, files) {
+  const list = Array.isArray(files.fotos) ? files.fotos : [];
+  if (!list.length) return;
+  state.vortrag = state.vortrag || {};
+  state.vortrag[job.doc.id] = { id: job.id, foto: path.join(dir, list[list.length - 1]), t: Date.now() };
+  // Höchstens 50 Dokumente, die ältesten zuerst weg
+  const ids = Object.keys(state.vortrag);
+  if (ids.length > 50) {
+    ids.sort((a, b) => (state.vortrag[a].t || 0) - (state.vortrag[b].t || 0));
+    for (const id of ids.slice(0, ids.length - 50)) delete state.vortrag[id];
+  }
+  saveState(state);
+}
+
+/// Die Anweisung für Fotos aus einem Vortrag. atEnd: ans Ende (Abschnitt „Talk notes“), sonst an die Stelle `spot`
+const TALK_PROMPT = ({ fotoWord, atEnd, spot, before }) => [
+  `Er hört gerade einen Vortrag und hat ${fotoWord} von der Tafel, einem Whiteboard oder den Folien (Beamer) gemacht, ` +
+    "oft schräg, unscharf oder teils verdeckt. Arbeite den Inhalt in die .tex ein:",
+  atEnd
+    ? "- Wohin: ans Ende, in den Abschnitt \\section{Talk notes} am Ende des Haupttexts (vor Literaturverzeichnis, " +
+      "Anhang und \\end{document}). Gibt es ihn noch nicht, leg ihn dort an; ist der Körper des Dokuments noch leer (etwa " +
+      "nur ein leerer Abschnitt aus der Vorlage), ersetzt er diesen. Neues kommt der Reihe nach ans Ende dieses " +
+      "Abschnitts. Zeigt ein Foto den Anfang eines neuen Vortrags (Titelfolie, Titel und Name an der Tafel), beginne " +
+      "darin ein \\subsection{…} mit Titel und Vortragendem."
+    : `- Wohin: an die Stelle, auf die er getippt hat (${spot ? `in ${spot.file} nach Zeile ${spot.to}; ` : ""}im Bild der ` +
+      "Stelle pink umrandet). Steht sie mitten in einem Absatz, setz den Text nach dem Ende dieses Absatzes ein, als " +
+      "eigene Absätze.",
+  "- Nur Neues: Er fotografiert oft dieselbe Tafel oder Folie mehrmals, etwa wenn mehr dazugekommen ist. Vergleiche " +
+    "mit dem, was schon im Dokument steht, vor allem mit dem, was du aus früheren Fotos dieses Vortrags eingefügt hast" +
+    (before ? " (das Foto davor liegt zum Vergleich bei)" : "") + ", und übernimm nur, was noch fehlt, dort, wo es " +
+    "hingehört (meist direkt anschließend). Ist nichts Neues darauf, ändere nichts. Hat der Vortragende etwas verbessert, " +
+    "das du schon übertragen hast, verbessere es im Dokument.",
+  "- Was: der mathematische Inhalt, Definitionen, Sätze, Lemmata, Beweise und Beweisskizzen, Beispiele, Formeln und " +
+    "Stichpunkte, in LaTeX im Stil des Dokuments und in den passenden Umgebungen (fehlt eine, darfst du sie in der " +
+    "Präambel ergänzen). Halte dich an das, was dasteht: keine eigenen Beweise oder Erklärungen, nichts Wesentliches " +
+    "weglassen; offensichtliche Schreibfehler darfst du verbessern. Weg bleibt, was nicht zum Inhalt gehört: Logos, Kopf- " +
+    "und Fußzeilen, Foliennummern, Name und Datum auf jeder Folie, Personen, Raum. Zeichnungen und Skizzen beschreibst du " +
+    "knapp als \\textit{[Figure: …]} an ihrer Stelle (keine Bilder einbinden). Was du nicht sicher lesen kannst, " +
+    "markiere mit \\textbf{[?]} (nach deiner besten Lesart).",
+  "- Sprache: die des Dokuments (seine Koautoren lesen es, also nie Deutsch, außer das Dokument ist deutsch); steht auf " +
+    "der Tafel Text in einer anderen Sprache, übersetze ihn, Formeln bleiben, wie sie sind.",
+  "- Mehrere Fotos eines Auftrags sind in der Reihenfolge der Aufnahme. Ändere sonst nichts. Antworte nur mit einem " +
+    "kurzen Satz, was du eingefügt hast und wo (und ob etwas unleserlich war), oder „Nichts Neues auf dem Foto.“",
+].join("\n");
+
 /// Der Anfang jeder Nachricht an den Claude eines LaTeX-Projekts (auch nebenher): woher sie kommt, die Bilder, die
 /// Quellzeilen unter der Stelle, bei Python-Dokumenten deren Regeln. {lines, pyDoc, hasPy}
 function latexHead(job, dir, files, lx, spot) {
@@ -1735,21 +1810,34 @@ function latexHead(job, dir, files, lx, spot) {
   // Fotos von Zetteln (mode "fotos": Text an der Stelle einfügen; "neu": ein neues Dokument daraus)
   const fotos = Array.isArray(files.fotos) ? files.fotos : [];
   const fotoLines = fotos.map((f, i) => `- ${path.join(dir, f)}: Foto ${i + 1} von ${fotos.length}`);
-  const lines = job.mode === "neu" ? [
+  // Vortragsmodus (Mathias' Wunsch 15.12.): Fotos von Tafel oder Folien; das Foto davor zum Vergleich (talkBefore)
+  const talk = job.mode === "fotos" && isTalk(job);
+  const before = talk && files.vorher ? [`- ${path.join(dir, files.vorher)}: zum Vergleich das letzte Foto des vorigen ` +
+    "Auftrags aus diesem Vortrag (schon eingearbeitet; sieh es dir nur an, wenn du es im Verlauf nicht mehr hast)"] : [];
+  const lines = talk && job.vortrag === "ende" ? [
+    `Fotos aus einem Vortrag für das Dokument „${job.doc.title || file}“ (Quelle ${file}):`,
+    ...fotoLines,
+    ...before,
+  ] : job.mode === "neu" ? [
     `Neues Dokument ${file} in diesem Projekt (eben aus der Vorlage angelegt; im Körper steht nur ein Hinweis, dass du es ` +
       "schreibst), aus Fotos von Papierzetteln:",
     ...fotoLines,
   ] : [
     `Nachricht aus dem Dokument „${job.doc.title || file}“ (Quelle ${file.endsWith("/") ? `die .py im Ordner ${file}` : file}):`,
     ...(job.mode === "fotos"
-      ? [`- ${path.join(dir, files.question)}: die Stelle, an die der Text soll (pink umrandet)`, ...fotoLines]
+      ? [`- ${path.join(dir, files.question)}: die Stelle, an die der Text soll (pink umrandet${talk ? "; so sah die Seite " +
+        "beim Fotografieren aus" : ""})`, ...fotoLines, ...before]
       : [`- ${path.join(dir, files.question)}: seine handgeschriebene Nachricht`]),
     `- ${path.join(dir, files.page)}: die Seite, die Stelle farbig umrandet`,
-    spot ? `- Unter der markierten Stelle liegt ${spot.file}, Zeile${spot.from === spot.to ? ` ${spot.from}` : `n ${spot.from} bis ${spot.to}`}.`
+    spot ? `- Unter der markierten Stelle liegt ${spot.file}, Zeile${spot.from === spot.to ? ` ${spot.from}` : `n ${spot.from} bis ${spot.to}`}` +
+      (talk ? " (ein Hinweis: Setzte der Mac das Dokument nach dem Foto neu, kann sie verrutscht sein; maßgeblich ist das Bild " +
+        "der Stelle)." : ".")
       : "- Die Stelle ließ sich keiner Quellzeile zuordnen; finde sie über den Text im Bild.",
   ];
   // Die Seitennummer im Notizbuch (etwa für {"seiten": […]} beim Entfernen von Claudes Tinte, REMOVE_INK)
-  if (INK && job.mode !== "neu" && job.anchor.page >= 0) lines.push(`- Im Notizbuch steht die Stelle auf Seite ${job.anchor.page + 1}.`);
+  if (INK && job.mode !== "neu" && !(talk && job.vortrag === "ende") && job.anchor.page >= 0) {
+    lines.push(`- Im Notizbuch steht die Stelle auf Seite ${job.anchor.page + 1}.`);
+  }
   // Eine .py als Dokument (Wunsch 10.12.): ihre Regeln (PYTHON_RULES) statt der für LaTeX
   const isCode = (f) => (LXmod.isCode ? LXmod.isCode(f) : /\.py$/i.test(f));
   const pyDoc = isCode(file);
@@ -1793,10 +1881,14 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   const proj = projectChat(project.dir);
   // Typeset an einer Lücke (Knopf an der Lücke, oder das Lasso nahm alles darin): die Zeile, an der die Lücke hängt
   const typeset = job.mode === "typeset";
-  // Fotos von Zetteln (Walters Wunsch 15.12.): ihr Text an die Stelle (fotos) bzw. ein neues Dokument daraus (neu)
+  // Fotos von Zetteln (Walters Wunsch 15.12.): ihr Text an die Stelle (fotos) bzw. ein neues Dokument daraus (neu).
+  // Vortragsmodus (Mathias' Wunsch 15.12.): Fotos von Tafel oder Folien, an die Stelle oder ans Ende (atEnd, ohne Stelle)
   const fotos = job.mode === "fotos", neu = job.mode === "neu";
+  const talk = fotos && isTalk(job), atEnd = talk && job.vortrag === "ende";
   const gap = typeset && job.luecke && LX.luecke ? LX.luecke(project, file, job.luecke) : null;
-  const spot = gap ? { file: gap.gap.file, from: gap.gap.line, to: gap.gap.line } : neu ? null : LX.sourceSpot(project, file, job.anchor);
+  const spot = gap ? { file: gap.gap.file, from: gap.gap.line, to: gap.gap.line } : neu || atEnd ? null
+    : LX.sourceSpot(project, file, job.anchor);
+  if (talk) talkBefore(job, dir, files);
   // Was andere (Threads, Mathias) seit dem letzten Mal geändert haben, als eigener Stand vor dem Auftrag
   await LX.commit(project, "Stand vor einem Auftrag vom iPad").catch(() => null);
   const before = LX.projectStamp(project);
@@ -1852,7 +1944,9 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
     "% Sketch: … an ihrer Stelle (keine Bilder einbinden). Was du nicht sicher lesen kannst, markiere mit \\textbf{[?]} " +
     "(nach deiner besten Lesart). Die Fotos sind in dieser Reihenfolge aufgenommen; derselbe Zettel kann zweimal " +
     "vorkommen, dann nur einmal übertragen.";
-  if (fotos) {
+  if (talk) {
+    lines.push(TALK_PROMPT({ fotoWord, atEnd, spot, before: Boolean(files.vorher) }));
+  } else if (fotos) {
     const where = spot ? `in ${spot.file} nach Zeile ${spot.to}` : "an der markierten Stelle";
     lines.push(`Er hat ${fotoWord} von Papierzetteln gemacht und auf die Stelle getippt, an die ihr Text soll: Füge den ` +
       `Text ${where} als LaTeX ein. Steht die Stelle mitten in einem Absatz, setz ihn nach dem Ende dieses Absatzes ein ` +
@@ -1929,6 +2023,8 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   let result = await runOnce([sideText(extra), lines.join("\n")].filter(Boolean).join("\n\n"));
   // Die Antworten nebenher stehen jetzt im Chat
   if (result.ok || result.sessionUsed) sideForget(lane, extra.map((e) => e.id));
+  // Vortragsmodus: Das letzte Foto ist das Vergleichsfoto für den nächsten Auftrag aus diesem Dokument
+  if (talk && result.ok) talkRemember(job, dir, files);
   if (!result.ok || cur()?.cancelled) return result;
   let text = result.text;
   // Annotate ändert nichts. Hat trotzdem jemand geschrieben (ein Koautor über iCloud, ein Thread), setzt der Helfer das
@@ -1973,7 +2069,7 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   } finally {
     LX.hold(project.dir, false, true);
   }
-  const hash = await LX.commit(project, `${typeset ? "Typeset" : suggest ? "Vorschlag" : fotos ? "Text aus Fotos"
+  const hash = await LX.commit(project, `${typeset ? "Typeset" : suggest ? "Vorschlag" : talk ? "Vortrag (Fotos)" : fotos ? "Text aus Fotos"
     : neu ? "Neues Dokument aus Fotos" : "Auftrag"} vom iPad (${job.doc.title || file}): ` +
     text.split("\n")[0].slice(0, 120)).catch(() => null);
   log(job.id, suggest ? `LaTeX-Vorschlag geschrieben in ${project.name}${hash ? ` (git ${hash})` : ""}`
