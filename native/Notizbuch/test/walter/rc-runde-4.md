@@ -1,6 +1,6 @@
 # RC round on the MacBook Pro: Walter's app, wishes of 15.12. (Pencil Pro, gaps during a job, photos of paper notes)
 
-Branch `claude/project-thread-ti8c3h` (commit `f200890` or newer). Changes for Walter's edition since build 299:
+Branch `claude/project-thread-ti8c3h` (commit `2e718a2` or newer: it holds the test helper and this file). Changes for Walter's edition since build 299:
 
 - Squeezing the Apple Pencil Pro switches lasso ↔ pen (double tap stays the eraser); the lasso menu opens by itself
   BELOW the selection (above only if there is no room).
@@ -45,7 +45,7 @@ S=~/Documents/ClaudeCode/Sascha
 NODEBIN=$(dirname "$(ls $S/.notizbuch-tools/*/bin/node | head -1)")
 REPO=$S/notizbuch-build            # fetch only, never checkout/reset/pull there
 git -C $REPO fetch origin claude/project-thread-ti8c3h
-git -C $REPO rev-parse FETCH_HEAD  # report it; must be f200890… or newer
+git -C $REPO rev-parse FETCH_HEAD  # report it; must be 2e718a2… or newer
 NUM=$(git -C $REPO rev-list --count FETCH_HEAD); echo $NUM   # build number, must be > 299
 W=$(mktemp -d /tmp/bn-walter4-XXXX)
 git -C $REPO archive FETCH_HEAD native/Notizbuch | tar -x -C $W
@@ -137,7 +137,8 @@ Tap Open (if iOS asks) and Apply; close the settings with `notizbuch://debug/set
 
 ## 5. Text from photos in the open document, and a gap while Claude types
 
-- 5a `open open?id=$DOC` (the document "main") → screenshot `p01-toolbar`. Expected: after the share icon a camera icon.
+- 5a `open open?id=$DOC` (the document "main") → screenshot `p01-toolbar`. If app.log says "open: kein Dokument":
+  `open docs` and take the id of "main" in Thesis from app.log ("doc <id> „main“ in Thesis …"). Expected: after the share icon a camera icon.
   Then `open tool?mode=pen&edit`.
 - 5b Tap the camera icon (finger) → in the simulator the photo picker appears (no camera) → screenshot `p02-picker` →
   Cancel. Nothing else happens.
