@@ -97,19 +97,10 @@ function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e
 const lv = n => S.lv[n] || 0;
 
 // ---------- Ton & Sprache ----------
-let voices = [];
-function loadVoices() { try { voices = speechSynthesis.getVoices(); } catch (e) {} }
-if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.addEventListener?.("voiceschanged", loadVoices); }
+// Vorlesen mit einer guten deutschen Stimme statt der ersten, die das Handy meldet (siehe stimme.js)
 function say(text) {
-  if (!S.ton || !("speechSynthesis" in window)) return;
-  try {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    const v = voices.find(v => v.lang === "de-AT") || voices.find(v => v.lang === "de-DE") || voices.find(v => (v.lang || "").startsWith("de"));
-    u.lang = v ? v.lang : "de-AT"; if (v) u.voice = v;
-    u.rate = 0.92;
-    speechSynthesis.speak(u);
-  } catch (e) {}
+  if (!S.ton) return;
+  Stimme.sprich(text, "de-AT", 0.92);
 }
 const sayB = n => say(`Der ${ORD[n]} Bezirk: ${B[n].name}`);
 let actx;

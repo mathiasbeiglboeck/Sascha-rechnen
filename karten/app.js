@@ -147,8 +147,8 @@ function home() {
           <span class="bar" title="sicher gewusst"><i style="width:${pct}%"></i></span>
         </button></li>`; }).join("")}</ul>
       <div class="go">
-        <div class="counts">${[10, 20, 30, 50].map(n => `<button class="cnt ${S.count === n ? "on" : ""}" data-n="${n}">${n}</button>`).join("")}</div>
-        <button class="big" id="start" ${pool.length ? "" : "disabled"}>${S.count} Karten lernen</button>
+        <div class="counts">${[10, 20, 30, 50, 0].map(n => `<button class="cnt ${S.count === n ? "on" : ""}" data-n="${n}">${n || "Alle"}</button>`).join("")}</div>
+        <button class="big" id="start" ${pool.length ? "" : "disabled"}>${S.count ? S.count : `Alle ${pool.length}`} Karten lernen</button>
         <p class="hint">${S.sel.size ? `aus ${S.sel.size === 1 ? "„" + esc([...S.sel][0].split("::").pop()) + "“" : S.sel.size + " Stapeln"}` : "aus allen Stapeln"}${learned ? ` · ${learned} Karten schon kennengelernt` : ""}</p>
       </div>` : `
       <div class="empty">
@@ -208,7 +208,7 @@ async function doImport(file) {
 
 // ================= Lernen =================
 function startSession() {
-  const picked = pickCards(poolCards(), S.count);
+  const picked = pickCards(poolCards(), S.count || Infinity); // 0 = alle Karten der gewählten Stapel
   if (!picked.length) return;
   S.session = { queue: picked.map(c => ({ c, tries: 0 })), total: picked.length, done: 0, first: {}, step: 0 };
   S.view = "learn"; showCard();
@@ -255,15 +255,8 @@ const CARD_CSS = `
   .s { font-size: 19px; font-style: italic; color: #4c5a52; margin-top: 12px; }
   .tts { font-size: 16px; border: 1px solid #e0d8c6; background: #fff; border-radius: 16px; width: 32px; height: 32px; cursor: pointer; vertical-align: middle; margin-left: 6px; font-style: normal; }
 `;
-function speak(text, lang) {
-  try {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text); u.lang = lang; u.rate = 0.9;
-    const v = speechSynthesis.getVoices().find(v => v.lang.replace("_", "-") === lang) || speechSynthesis.getVoices().find(v => v.lang.startsWith(lang.slice(0, 2)));
-    if (v) u.voice = v;
-    speechSynthesis.speak(u);
-  } catch {}
-}
+// Vorlesen mit einer guten Stimme statt der ersten, die das Handy meldet (siehe stimme.js)
+function speak(text, lang) { Stimme.sprich(text, lang, 0.9); }
 let audio = null;
 async function play(name) {
   const u = await mediaUrl(name); if (!u) return;
@@ -336,7 +329,7 @@ function finish() {
     <h1>${lines[Math.floor(Math.random() * lines.length)]}</h1>
     <p>${ss.total} Karten, davon <b>${right}</b> gleich gewusst.</p>
     ${today > ss.total ? `<p class="sub">Heute schon ${today} Karten gelernt.</p>` : ""}
-    <button class="big" id="more">Noch ${S.count} Karten</button>
+    <button class="big" id="more">${S.count ? `Noch ${S.count} Karten` : "Nochmal alle Karten"}</button>
     <button class="ghost" id="back">Zurück</button>
   </div>`;
   S.session = null;
