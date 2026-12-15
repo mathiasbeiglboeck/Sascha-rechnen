@@ -147,10 +147,21 @@ final class ToolState: ObservableObject {
         show(mode == .lasso ? "Lasso" : "Pen", seconds: 0.9)
     }
 
-    /// Drücken am Pencil Pro: alle Menüs aus und wieder ein. Ist nur die Leiste mit dem Datum ausgeblendet, holt ein
-    /// Drücken sie zurück (statt auch noch die Zeile auszublenden); beim Einblenden kommt sie ohnehin mit. In Walters
-    /// App blendet das Drücken nichts aus (Wunsch 9.12.: das Menü bleibt immer eingeblendet), es holt höchstens alles
-    /// zurück
+    /// Drücken am Pencil Pro. In Mathias' App: alle Menüs aus und wieder ein (toggleMenus). In Walters App Lasso ↔ Stift
+    /// wie zweimal Drehen (Wunsch 15.12., iPad Air mit Pencil Pro: „mit Stift zusammendrücken auf Lasso umschalten“,
+    /// Doppeltippen bleibt der Radierer); seine Menüs bleiben ohnehin immer eingeblendet
+    func squeeze() {
+        if Edition.isWalter {
+            toggleLasso()
+        } else {
+            toggleMenus()
+        }
+    }
+
+    /// Alle Menüs aus und wieder ein (Drücken am Pencil Pro in Mathias' App). Ist nur die Leiste mit dem Datum
+    /// ausgeblendet, holt ein Drücken sie zurück (statt auch noch die Zeile auszublenden); beim Einblenden kommt sie
+    /// ohnehin mit. In Walters App blendet nichts aus (Wunsch 9.12. und 15.12.: das Menü bleibt immer eingeblendet), es
+    /// holt höchstens alles zurück
     func toggleMenus() {
         if Edition.isWalter {
             menusHidden = false
@@ -353,7 +364,7 @@ struct EditorView: View {
                 case "clock": tapClock()
                 case "date": tapDate()
                 case "device": tapDevice()
-                case "squeeze": tools.toggleMenus()
+                case "squeeze": tools.squeeze()
                 default: break
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -430,7 +441,7 @@ struct CanvasRepresentable: UIViewControllerRepresentable {
             guard let tools, tools.canvas?.doc.id == id, tools.findStatus != status else { return }
             tools.findStatus = status
         }
-        controller.onToggleMenus = { [weak tools] in tools?.toggleMenus() }
+        controller.onSqueeze = { [weak tools] in tools?.squeeze() }
         controller.onToggleEraser = { [weak tools] in tools?.toggleEraser() }
         controller.onToggleLasso = { [weak tools] in tools?.toggleLasso() }
         tools.canvas = controller

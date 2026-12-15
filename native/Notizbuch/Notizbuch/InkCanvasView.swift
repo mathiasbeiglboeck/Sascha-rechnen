@@ -362,7 +362,8 @@ final class InkCanvasView: PKCanvasView {
     }
 
     /// Platz für die Liste (Größe `size`) in `region`: über der Auswahl `area` wie PencilKits Menü (waagrecht mittig zu
-    /// `point`), sonst darunter, rechts oder links daneben. Passt sie nirgends ganz daneben, dort, wo sie am wenigsten
+    /// `point`), sonst darunter, rechts oder links daneben. In Walters App zuerst darunter, sonst darüber (Wunsch 15.12.:
+    /// „soll automatisch darunter die Optionen erscheinen“). Passt sie nirgends ganz daneben, dort, wo sie am wenigsten
     /// von der Auswahl verdeckt; dieselben Plätze an den Rand geschoben oder in die Ecken nur, wenn sie deutlich weniger
     /// verdecken (sonst spränge die Liste für ein paar Punkte weit weg). `size` passt in `region`
     private static func place(_ size: CGSize, near point: CGPoint, avoiding area: CGRect, within region: CGRect) -> CGRect {
@@ -372,8 +373,10 @@ final class InkCanvasView: PKCanvasView {
         let x = clampX(point.x - size.width / 2)
         let above = area.minY - gap - size.height, below = area.maxY + gap
         let right = area.maxX + gap, left = area.minX - gap - size.width
-        let candidates = [CGPoint(x: x, y: above), CGPoint(x: x, y: below),
-                          CGPoint(x: right, y: clampY(area.minY)), CGPoint(x: left, y: clampY(area.minY))]
+        // Reihenfolge der Plätze über und unter der Auswahl (bei gleich guten gilt der erste)
+        let vertical = Edition.isWalter ? [below, above] : [above, below]
+        let candidates = (vertical.map { CGPoint(x: x, y: $0) }
+                          + [CGPoint(x: right, y: clampY(area.minY)), CGPoint(x: left, y: clampY(area.minY))])
             .map { CGRect(origin: $0, size: size) }
         if let free = candidates.first(where: { region.contains($0) }) { return free }
         func covered(_ rect: CGRect) -> CGFloat {
@@ -382,10 +385,9 @@ final class InkCanvasView: PKCanvasView {
         }
         let top = region.minY, bottom = region.maxY - size.height
         let leftEdge = region.minX, rightEdge = region.maxX - size.width
-        let corners = [CGPoint(x: leftEdge, y: above), CGPoint(x: rightEdge, y: above),
-                       CGPoint(x: leftEdge, y: below), CGPoint(x: rightEdge, y: below),
-                       CGPoint(x: right, y: top), CGPoint(x: right, y: bottom),
-                       CGPoint(x: left, y: top), CGPoint(x: left, y: bottom)]
+        let corners = (vertical.flatMap { [CGPoint(x: leftEdge, y: $0), CGPoint(x: rightEdge, y: $0)] }
+                       + [CGPoint(x: right, y: top), CGPoint(x: right, y: bottom),
+                          CGPoint(x: left, y: top), CGPoint(x: left, y: bottom)])
             .map { CGRect(origin: $0, size: size) }
         func clamped(_ rect: CGRect) -> CGRect {
             CGRect(x: clampX(rect.minX), y: clampY(rect.minY), width: size.width, height: size.height)
