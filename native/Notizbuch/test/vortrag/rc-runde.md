@@ -36,6 +36,9 @@ photos of a blackboard instead.
   using it: `pgrep -fl xcodebuild; pgrep -fl simctl`. If another session's xcodebuild or simctl runs (a bare
   `log stream` does not count), wait: check every 5 minutes, at most 30 minutes, then report. Don't touch other apps,
   servers or dialogs that aren't from this round. Never click or answer a keychain window.
+- Never hand simctl a file under `~/Documents` (e.g. `addmedia`): macOS then asks whether "SimulatorTrampoline" may
+  access the Documents folder, and every simctl call hangs until someone answers. Copy such files to `$W` first. Never
+  answer that dialog yourself.
 - Never uninstall `de.beiglboeck.notizbuch` (it holds other threads' test library). Its settings are backed up in step 3
   and restored in step 9. Install nothing on real devices; no archive, no upload.
 - Keep the Mac awake for the round: `caffeinate -dimsu &` (kill it at the end).
@@ -145,6 +148,9 @@ asks to app.log (status, page, pv, mode, vortrag).
 - 4h `open photos?n=1&board` → the bar → `open photos?cancel` → the bar disappears, no note about Claude, the number
   stays (or is lower, if a job finished meanwhile) → screenshot `v08-cancel`.
 
+The number counts the open photo jobs. The test helper often finishes a job within a few seconds, so in 4d–4h the
+number may be lower than stated (e.g. 2 instead of 3): that is fine, as long as it never exceeds the stated value.
+
 ## 5. Results
 
 - 5a Wait until the number next to the camera is gone (4 jobs of ~20–30 s each, plus typesetting: about 2–3 minutes).
@@ -156,7 +162,8 @@ asks to app.log (status, page, pv, mode, vortrag).
   one `409` and then a `200` (report the lines without the ids if they contain keys; they don't normally). In app.log
   (`open state` of 4f vs. 5a) the spot ask went from "local" to "answered" without a failure.
 - 5d Source: `grep -nE "TALK|section|FROMPHOTO" $PROJ/main.tex` → `\section{Talk notes}` before the bibliography with
-  one "TALKNOTE: Theorem 1 …" line and three "TALKNOTE: Example …" lines, and one "TALKSPOT: …" line after sentence 8.
+  one "TALKNOTE: Theorem 1 …" line and two "TALKNOTE: Example …" lines (the first of the three jobs to the end creates
+  the section with Theorem 1, the two later ones add an Example each), and one "TALKSPOT: …" line after sentence 8.
 - 5e The helper: `grep -E "übernommen|Vortrag" $TMP/helfer.out | tail -8` → lines "… ein Foto vom Vortrag, ans Ende",
   "… 2 Fotos vom Vortrag, ans Ende", "… ein Foto vom Vortrag, an die Stelle". The prompts:
   `$NODEBIN/node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse).filter(c=>c.args&&c.args.includes("-p"));for(const c of l){const p=c.args[c.args.indexOf("-p")+1];console.log(/Wohin: ans Ende/.test(p)?"ende":/Wohin: an die Stelle/.test(p)?"stelle":"other",/vorher-1/.test(p)?"with previous photo":"no previous photo")}' $FAKE`
@@ -169,7 +176,8 @@ asks to app.log (status, page, pv, mode, vortrag).
 ## 6. Talk Mode through the real UI
 
 - 6a Long-press the camera → tap "Talk Mode: Always at the End" → the camera icon is filled → screenshot `v14-talkmode`.
-- 6b Add a picture to the simulator's photo library: `xcrun simctl addmedia $SIM $OUT/v03-prompt.png`. Long-press the
+- 6b Add a picture to the simulator's photo library (from `$W`, never from `$OUT` under ~/Documents):
+  `cp $OUT/v03-prompt.png $W/ && xcrun simctl addmedia $SIM $W/v03-prompt.png`. Long-press the
   camera → "Choose Photos" → pick that picture → Add → no bar; note "… to the Talk notes at the end"; the number "1"
   → screenshot `v15-talkmode-sent`. (A short tap on the camera opens the scanner, which asks for the camera: don't use
   it here; if it opens anyway, Cancel and Don't Allow.)
