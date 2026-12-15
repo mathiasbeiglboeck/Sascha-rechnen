@@ -898,6 +898,11 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   // Projektordner, in denen gerade ein Auftrag läuft: erst danach setzen (buildProject). Gezählt: Annotate hält das
   // Projekt im Helfer über den ganzen Auftrag (bis die Tinte steht), latexClaude darin noch einmal
   const held = new Map();
+  // Davon die, in denen auch Lücken nicht neu gestapelt werden dürfen (hold mit fest): Annotate (seine Tinte steht an
+  // Seitenstellen), Claudes Tinte entfernen, Projekt löschen, und nach Claudes Lauf das Setzen samt Wegräumen des Auftrags.
+  // Sonst stapelt lueckenTick ein gehaltenes Projekt ohne LaTeX neu (Wunsch 15.12.: Platz aufziehen, während Claude
+  // arbeitet; restackA4)
+  const strict = new Map();
   // Projektordner, die removeProject eben gelöscht hat (beiseitegelegt oder ohne notizbuch.json): Ein Durchgang, der sie
   // noch vor dem Löschen gefunden hat, setzt darin nichts mehr (sonst käme ein eben gelöschtes Dokument wieder)
   const removed = new Set();
@@ -1323,7 +1328,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       for (let n = 2; fs.existsSync(out); n++) out = `${p} ${n}`;
       return out;
     };
-    hold(project.dir, true);
+    hold(project.dir, true, true);
     try {
       // 1. Sichern
       const lib = (await api("GET", "/api/library")).data.docs || [];
@@ -1418,7 +1423,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       return { ok: false, error: e.code === "EPERM" || e.code === "EACCES" ? "Kein Zugriff (Festplattenvollzugriff für den Helfer?)"
         : `${e.code || e.message}` };
     } finally {
-      hold(project.dir, false);
+      hold(project.dir, false, true);
     }
   }
 
@@ -1583,7 +1588,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         }
         const { project, file } = found;
         const key = path.join(project.dir, file);
-        if (busy.has(key) || held.has(project.dir)) { retry = true; continue; }
+        // Hält ein Auftrag das Projekt, nur neu stapeln (unten); hält er es fest, später
+        if (busy.has(key) || strict.has(project.dir)) { retry = true; continue; }
         if (!a4For(project, file)) {
           await report({ fehler: list.map((op) => ({ id: op.id, note: "Spaces only work in the A4 view." })) });
           continue;
@@ -1639,9 +1645,13 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         }
         if (erledigt.length) {
           // Inzwischen (beim Holen der Striche) angefangen zu setzen: nichts gespeichert, beim nächsten Mal
-          if (busy.has(key) || held.has(project.dir)) { retry = true; continue; }
+          if (busy.has(key) || strict.has(project.dir)) { retry = true; continue; }
           lueckenSpeichern(dir, st);
-          const res = await build(project, file, "Lücke");
+          // Arbeitet Claude gerade in diesem Projekt (eine Frage, ein Edit, Typeset): ohne LaTeX neu stapeln, damit der
+          // Platz gleich da ist und er hineinschreiben kann (Wunsch 15.12.). Was Claude ändert, setzt der Lauf danach,
+          // samt dieser Lücke an ihrer Zeile
+          const restack = held.has(project.dir);
+          const res = await build(project, file, restack ? "Lücke während eines Auftrags" : "Lücke", restack ? { restack: true } : {});
           if (res.skipped) { retry = true; continue; } // wird gerade gesetzt: Die Aufträge bleiben offen, beim nächsten Mal (done) gleich erledigt
           if (!res.ok) {
             log(`Lücken: ${project.name}/${file}: Setzen ging nicht (${res.error || "?"})`);
@@ -1676,6 +1686,45 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       "-synctex=1", "-interaction=nonstopmode",
       "-file-line-error", "-recorder", `-outdir=${path.relative(project.dir, outdir)}`, `-jobname=${job}`,
       ...(pretex ? [`-usepretex=${pretex}`] : []), file], { cwd: project.dir, env, timeout: 180000 });
+  }
+
+  /// Lücken ohne LaTeX neu legen (Wunsch 15.12.: Platz aufziehen und weiterschreiben, während Claude an einer Frage oder
+  /// einem Edit arbeitet). Hält ein Auftrag das Projekt, darf nichts aus den Quellen gesetzt werden (Claude ändert sie
+  /// vielleicht gerade). Für die Lücken reicht es aber, den A4-Lauf des Stands, der im Notizbuch liegt, neu zu stapeln:
+  /// Er liegt noch in a4/, solange seither kein Lauf scheiterte (fehler.txt) und er zum Stand passt (zustand.a4 seit
+  /// 15.12., davor: nicht neuer als das Setzen). Zeilen, Quellen und graue Zeile bleiben die des Stands, die Lücken hängen
+  /// an dessen Zeilen. Den Rest (Striche, Sprechblasen, Lagen der Lücken) macht build wie nach einem Setzen.
+  /// Ergebnis wie compileA4, oder null: geht so nicht
+  function restackA4(project, file, zustand) {
+    if (isCode(file) || !a4For(project, file) || zustand.ansicht !== "a4" || !zustand.doc) return null;
+    const stackNow = stackOf(project.cfg);
+    if (zustand.stapel !== stackNow) return null;
+    const dir = docDir(project, file);
+    const job = file.replace(/\.tex$/, "");
+    const a4dir = path.join(dir, "a4");
+    const need = { pdf: path.join(a4dir, job + ".pdf"), sync: path.join(a4dir, job + ".synctex.gz"),
+      geo: path.join(a4dir, job + ".nbgeo"), stand: path.join(dir, "stand.txt"), quellen: path.join(dir, "stand", "quellen") };
+    if (fs.existsSync(path.join(dir, "fehler.txt")) || !Object.values(need).every((f) => fs.existsSync(f))) return null;
+    try {
+      const bytes = fs.readFileSync(need.pdf);
+      const a4hash = createHash("sha256").update(bytes).digest("hex");
+      if (zustand.a4 ? zustand.a4 !== a4hash
+        : !(fs.statSync(need.pdf).mtimeMs <= Date.parse(zustand.gesetzt || "") + 1000)) return null;
+      const sync = readSynctex(need.sync);
+      const geo = Stapel.parseGeo(fs.readFileSync(need.geo, "utf8"));
+      const st = Stapel.stack(bytes, { stand: fs.readFileSync(need.stand, "utf8").trim(),
+        crops: (heights) => Stapel.cropsFrom(geo, sync.rows, heights), gaps: gapCuts(project, sync, lueckenLaden(dir).gaps),
+        endSpace: END_SPACE, perPage: stackNow === "seiten" });
+      const out = path.join(dir, "gestapelt.pdf");
+      fs.writeFileSync(out + ".tmp", st.pdf);
+      fs.renameSync(out + ".tmp", out);
+      return { ok: true, pdf: out, sync: Stapel.stackRows(sync, st.place, st.segments), pages: st.pages, a4pages: st.a4,
+        stacked: true, gapsOut: st.gaps, inputs: Array.isArray(zustand.inputs) && zustand.inputs.length ? zustand.inputs : [file],
+        a4hash, restack: true, error: "" };
+    } catch (e) {
+      log(`LaTeX: ${project.name}/${file}: ohne LaTeX neu stapeln ging nicht (${e.message}), später`);
+      return null;
+    }
   }
 
   /// Ansicht „a4“ (Standard): nur der gewohnte A4-Lauf (dazu je Seite der Satzspiegel in <job>.nbgeo), danach
@@ -1878,6 +1927,10 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   async function build(project, file, why, opts = {}) {
     const key = path.join(project.dir, file);
     if (busy.has(key) || gone(project)) return { skipped: true };
+    // opts.restack (lueckenTick): Hält ein Auftrag das Projekt, nur ohne LaTeX neu stapeln (restackA4), und nie, wenn er
+    // es fest hält. Hält es niemand mehr, ganz setzen (die Quellen sind dann fertig)
+    if (opts.restack && strict.has(project.dir)) return { skipped: true };
+    const restack = Boolean(opts.restack) && held.has(project.dir);
     busy.add(key);
     try {
       const dir = docDir(project, file);
@@ -1895,17 +1948,26 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       // Wie die A4-Seiten bisher lagen (zustand.stapel seit 10.12.; ein älterer A4-Stand: nahtlos auf hohen Seiten)
       const prevStack = prevView === "a4" ? (zustand.stapel || "hoch") : null;
       const standFile = path.join(dir, a4mode ? "stand.txt" : "stand.tex");
-      if (!fs.existsSync(standFile) || String(zustand.hash || "").split(":")[0] !== hashFiles(project.dir, before)) {
+      if (!restack && (!fs.existsSync(standFile) || String(zustand.hash || "").split(":")[0] !== hashFiles(project.dir, before))) {
         fs.writeFileSync(standFile, a4mode ? standText(t0, newestSource(project.dir, before), true)
           : standTeX(t0, newestSource(project.dir, before)));
       }
       // Lücken (nur „a4“): ihre Zeilen den geänderten Quellen nachführen; gespeichert erst, wenn das Setzen gelingt
-      const gapState = a4mode ? lueckenLaden(dir) : null;
+      // Beim Neustapeln hängen sie an den Zeilen des Stands (restackA4 liest sie selbst, ohne nachzuführen)
+      const gapState = a4mode && !restack ? lueckenLaden(dir) : null;
       const gaps = gapState && gapState.gaps.length ? gapsRemapped(project, dir, gapState.gaps) : [];
-      const r = a4mode ? await compileA4(project, file, fs.readFileSync(standFile, "utf8").trim(), gaps) : await compile(project, file);
+      let r;
+      if (restack) {
+        r = restackA4(project, file, zustand);
+        // Geht nicht ohne LaTeX (Code, kein passender A4-Lauf): wie bisher, bis der Auftrag fertig ist
+        if (!r) return { skipped: true, later: true };
+      } else {
+        r = a4mode ? await compileA4(project, file, fs.readFileSync(standFile, "utf8").trim(), gaps) : await compile(project, file);
+      }
       const inputs = r.inputs || (r.fls ? projectInputs(r.fls, project.dir) : [file]);
-      // failed: Code, der sich nicht setzen ließ (zu groß, keiner da): erst nach einer Änderung wieder versuchen
-      watched.set(key, { stamp: stamp(project.dir, inputs), inputs, failed: !r.ok && isCode(file) });
+      // failed: Code, der sich nicht setzen ließ (zu groß, keiner da): erst nach einer Änderung wieder versuchen. Nicht
+      // nach dem Neustapeln: Die Quellen sind dann noch nicht gesetzt
+      if (!restack) watched.set(key, { stamp: stamp(project.dir, inputs), inputs, failed: !r.ok && isCode(file) });
       if (!r.ok) {
         fs.writeFileSync(path.join(dir, "fehler.txt"), r.error || "Setzen fehlgeschlagen");
         log(`LaTeX: ${project.name}/${file} lässt sich nicht setzen (${why})`);
@@ -1918,8 +1980,15 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       if (r.a4pdf && !isCode(file)) {
         try { fs.copyFileSync(r.a4pdf, path.join(project.dir, file.replace(/\.tex$/, ".pdf"))); } catch {}
       }
-      const hash = hashFiles(project.dir, inputs) + ":" + createHash("sha256").update(fs.readFileSync(r.pdf)).digest("hex");
+      // Neu gestapelt: Die Quellen sind die des Stands (sein Teil des Hashs bleibt)
+      const hash = (restack ? String(zustand.hash || "").split(":")[0] : hashFiles(project.dir, inputs)) + ":" +
+        createHash("sha256").update(fs.readFileSync(r.pdf)).digest("hex");
+      // Welcher A4-Lauf zu diesem Stand gehört (restackA4 stapelt ihn neu, solange er in a4/ liegt)
+      const a4hash = restack ? r.a4hash
+        : r.stacked && r.a4pdf ? createHash("sha256").update(fs.readFileSync(r.a4pdf)).digest("hex") : null;
       if (zustand.hash === hash && zustand.doc) {
+        // Gleich gesetzt, aber der A4-Lauf ist neu geschrieben (eine Zeitangabe im PDF): ihn als den des Stands vermerken
+        if (a4hash && zustand.a4 !== a4hash) writeJSON(zustandFile, { ...zustand, a4: a4hash });
         // Der Auftrag stand hier, geändert wurde ein anderes Dokument: nur den Auftrag wegräumen
         let erased = 0;
         const rect = opts.erase && anchorRect(opts.erase, zustand.pages);
@@ -1946,6 +2015,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const lib = (await api("GET", "/api/library")).data.docs || [];
       let meta = zustand.doc && lib.find((d) => d.id === zustand.doc);
       if (meta && meta.deleted) meta = null; // in der App gelöscht: neu anlegen
+      if (restack && !meta) return { ok: false, error: "Das Dokument ist nicht mehr im Notizbuch" };
       // Titel: der Dateiname ohne .tex; Code siehe codeTitle
       const title = isCode(file) ? codeTitle(file) : file.replace(/\.tex$/, "");
       const nowS = now() / 1000;
@@ -1990,7 +2060,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           for (const rel of new Set([...oldFiles.values()])) {
             let before = null, after = "";
             try { before = fs.readFileSync(path.join(dir, "stand", "quellen", rel), "utf8"); } catch {}
-            try { after = r.quellen?.[rel] ?? fs.readFileSync(path.join(project.dir, rel), "utf8"); } catch {}
+            // Neu gestapelt: gleiche Quellen, jede Zeile bleibt die ihre (rückt nur um die Lücken)
+            try { after = restack ? before ?? "" : r.quellen?.[rel] ?? fs.readFileSync(path.join(project.dir, rel), "utf8"); } catch {}
             if (before !== null) maps.set(rel, lineMap(before, after));
           }
           all = all || await strokes(meta.id);
@@ -2047,7 +2118,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           }
         }
         spend(moved + asksMoved, erased);
-        log(`LaTeX: ${project.name}/${file} neu gesetzt (${pageCount} S., ${moved} Striche verschoben, ${changed} an ` +
+        log(`LaTeX: ${project.name}/${file} neu ${restack ? "gestapelt, ohne LaTeX" : "gesetzt"} (${pageCount} S., ` +
+          `${moved} Striche verschoben, ${changed} an ` +
           `umgeschriebenen Stellen, ${erased} gelöscht` + (asksMoved ? `, ${asksMoved} Sprechblasen gerückt` : "") +
           `, ${Math.round((now() - t0) / 1000)} s, ${why})`);
       }
@@ -2055,24 +2127,33 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const stand = path.join(dir, "stand");
       fs.rmSync(stand + ".neu", { recursive: true, force: true });
       fs.mkdirSync(path.join(stand + ".neu", "quellen"), { recursive: true });
-      for (const rel of new Set([...files.values(), ...inputs.filter((f) => f.endsWith(".tex"))])) {
-        const to = path.join(stand + ".neu", "quellen", rel);
-        fs.mkdirSync(path.dirname(to), { recursive: true });
-        try { fs.copyFileSync(path.join(project.dir, rel), to); } catch {}
-      }
-      // Eine .py genau so, wie sie gesetzt wurde (sie kann sich seither geändert haben; dann rückt der nächste Lauf nach)
-      for (const [rel, text] of Object.entries(r.quellen || {})) {
-        const to = path.join(stand + ".neu", "quellen", rel);
-        fs.mkdirSync(path.dirname(to), { recursive: true });
-        fs.writeFileSync(to, text);
+      if (restack) {
+        // Die Quellen bleiben die des Stands: Was Claude gerade schreibt, setzt erst der Lauf nach dem Auftrag, und der
+        // führt Striche und Lücken von diesen Quellen aus nach
+        fs.cpSync(path.join(stand, "quellen"), path.join(stand + ".neu", "quellen"), { recursive: true });
+      } else {
+        for (const rel of new Set([...files.values(), ...inputs.filter((f) => f.endsWith(".tex"))])) {
+          const to = path.join(stand + ".neu", "quellen", rel);
+          fs.mkdirSync(path.dirname(to), { recursive: true });
+          try { fs.copyFileSync(path.join(project.dir, rel), to); } catch {}
+        }
+        // Eine .py genau so, wie sie gesetzt wurde (sie kann sich seither geändert haben; dann rückt der nächste Lauf nach)
+        for (const [rel, text] of Object.entries(r.quellen || {})) {
+          const to = path.join(stand + ".neu", "quellen", rel);
+          fs.mkdirSync(path.dirname(to), { recursive: true });
+          fs.writeFileSync(to, text);
+        }
       }
       if (r.sync) fs.writeFileSync(path.join(stand + ".neu", "sync.json"), Stapel.syncToJSON(sync));
       else fs.copyFileSync(r.synctex, path.join(stand + ".neu", "synctex.gz"));
       fs.rmSync(stand, { recursive: true, force: true });
       fs.renameSync(stand + ".neu", stand);
       const lage = r.stacked ? gapsForApp(r.gapsOut, pages) : [];
+      // gesetzt: wann LaTeX zuletzt lief (neu gestapelt: wann, eigens)
       writeJSON(zustandFile, { doc: meta.id, hash, inputs, pages, version, ansicht: view, ...(stackNow ? { stapel: stackNow } : {}),
-        gesetzt: new Date(now()).toISOString(), ...(lage.length ? { luecken: lage } : {}) });
+        gesetzt: restack && zustand.gesetzt ? zustand.gesetzt : new Date(now()).toISOString(),
+        ...(restack ? { gestapelt: new Date(now()).toISOString() } : {}), ...(a4hash ? { a4: a4hash } : {}),
+        ...(lage.length ? { luecken: lage } : {}) });
       if (gapState && gaps.length) {
         // Nachgeführte Zeilen speichern; was inzwischen dazukam oder wegfiel (Auftrag, Typeset), bleibt so
         const cur = lueckenLaden(dir), byId = new Map(gaps.map((g) => [g.id, g]));
@@ -2263,11 +2344,34 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     return h.ok ? h.output.trim() : null;
   }
 
-  const hold = (dir, on) => {
-    const n = (held.get(dir) || 0) + (on ? 1 : -1);
-    if (n > 0) held.set(dir, n);
-    else held.delete(dir);
+  /// fest: auch kein Neustapeln für Lücken (strict), solange es gilt. Lösen mit demselben fest
+  const hold = (dir, on, fest = false) => {
+    const count = (m) => {
+      const n = (m.get(dir) || 0) + (on ? 1 : -1);
+      if (n > 0) m.set(dir, n);
+      else m.delete(dir);
+    };
+    count(held);
+    if (fest) count(strict);
   };
+
+  /// Warten, bis im Projekt nichts mehr gesetzt oder gestapelt wird (höchstens `ms`). Nach hold(…, true, true): Danach
+  /// beginnt dort kein Neustapeln mehr, Stellen und Lücken bleiben, wie sie sind. true: ruhig
+  async function settle(project, ms = 120000) {
+    const t0 = Date.now();
+    const busyHere = () => [...busy].some((k) => k.startsWith(project.dir + path.sep));
+    while (busyHere()) {
+      if (Date.now() - t0 > ms) return false;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return true;
+  }
+
+  /// Seitenstand (zustand.version) eines Dokuments, wie er im Notizbuch liegt, oder null. Ändert er sich, während ein
+  /// Auftrag läuft, hat lueckenTick neu gestapelt: Die Stelle des Auftrags liegt dann woanders (siehe helfer.mjs)
+  function docVersion(project, file) {
+    return readJSON(path.join(docDir(project, file), "zustand.json"), {})?.version ?? null;
+  }
 
   /// Was Annotate in einem LaTeX-Dokument braucht (annotate.mjs, latexNotes): die Seiten im Notizbuch (bp), die
   /// SyncTeX-Zeilen des Stands dort, je tag die Datei relativ zum Projekt, wenn diese Zeilen ihre waagrechte Lage nicht
@@ -2298,7 +2402,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     return { pages: z.pages, rows: sync.rows, files, a4rows, view: z.ansicht || null, source };
   }
 
-  return { start, tick, build, compile, compileA4, hold, icloudSync, folderSync, createProject, adoptIcloudFolders, newTex, removeProject,
+  return { start, tick, build, compile, compileA4, hold, settle, docVersion, restackA4, icloudSync, folderSync, createProject, adoptIcloudFolders, newTex, removeProject,
     isA4, findDoc, sourceSpot, standInfo, strokes, projectStamp, buildProject, commit, budget, spend, gapMs, cfg,
     lueckenTick, luecke, lueckeEntfernen, gapAnchor, kontenHolen, kontoFor };
 }

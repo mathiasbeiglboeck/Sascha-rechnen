@@ -645,7 +645,8 @@ function stop(child) {
 /// Sicherung unter chats/<Dokument>/claude-tinte-entfernt). Ein LaTeX-Projekt ruht solange, damit kein Neusetzen die
 /// Striche verschoben zurückbringt. Ergebnis: der Hinweis für die Sprechblase
 async function removeClaudeInk(job, files, request, lx) {
-  if (lx) LX.hold(lx.project.dir, true);
+  // Fest: Auch Lücken stapelt der Helfer solange nicht neu (die Striche sollen bleiben, wo sie sind)
+  if (lx) LX.hold(lx.project.dir, true, true);
   let r;
   try {
     r = await INK.removeInk(job, files, request, path.join(CHATS, job.doc.id));
@@ -656,7 +657,7 @@ async function removeClaudeInk(job, files, request, lx) {
     log(job.id, "Claudes Tinte nicht entfernt:", e.message);
     r = { error: String(e.message).slice(0, 200) };
   } finally {
-    if (lx) LX.hold(lx.project.dir, false);
+    if (lx) LX.hold(lx.project.dir, false, true);
   }
   return INK.removalNote(r, request);
 }
@@ -740,9 +741,10 @@ async function answer(ask, route = {}) {
       // denselben Chat gleichzeitig fortsetzen
       lx = LX && route.lx ? route.lx : null;
       // Annotate in einem LaTeX-Dokument: Das Projekt bleibt angehalten, bis die Tinte steht (nicht nur, solange Claude
-      // arbeitet). Setzte der Helfer es dazwischen neu, stünden die Anmerkungen an der Lage von vorher
+      // arbeitet). Setzte der Helfer es dazwischen neu, stünden die Anmerkungen an der Lage von vorher. Fest: auch kein
+      // Neustapeln für Lücken (der Server schickte die Anmerkungen sonst zum Neuschreiben zurück, die Seiten änderten sich)
       if (lx && job.mode === "annotate") {
-        LX.hold(lx.project.dir, true);
+        LX.hold(lx.project.dir, true, true);
         heldDir = lx.project.dir;
       }
       // Ein Dokument aus dem Notizbuch-Ordner eines Themenordners (etwa „me“): der eine Claude dieses Themas
@@ -907,7 +909,7 @@ async function answer(ask, route = {}) {
   } finally {
     clearInterval(renew);
     me.claim = null;
-    if (heldDir) LX.hold(heldDir, false);
+    if (heldDir) LX.hold(heldDir, false, true);
   }
   return true;
 }
@@ -1597,6 +1599,24 @@ function latexHead(job, dir, files, lx, spot) {
   return { lines, pyDoc, hasPy };
 }
 
+/// Die Stelle eines Auftrags, wie sie jetzt am Server steht: Stapelte der Helfer während des Auftrags für eine Lücke neu
+/// (Wunsch 15.12.), rückten die Sprechblasen mit (latex.mjs askAnchorMoves). Geht das nicht, bleibt die alte
+async function refreshAnchor(job) {
+  try {
+    const list = (await api("GET", `/api/doc/${job.doc.id}/asks`)).data?.asks || [];
+    const a = list.find((x) => x?.id === job.id)?.anchor;
+    if (!a || ![a.page, a.x, a.y, a.w, a.h].every(Number.isFinite)) return;
+    if (a.page !== job.anchor.page || Math.abs(a.y - job.anchor.y) >= 0.5) {
+      log(job.id, `Stelle nach dem Neustapeln: Seite ${a.page + 1}, y ${Math.round(a.y)} (vorher Seite ` +
+        `${job.anchor.page + 1}, y ${Math.round(job.anchor.y)})`);
+    }
+    job.anchor = { ...job.anchor, page: a.page, x: a.x, y: a.y, w: a.w, h: a.h };
+  } catch (e) {
+    if (LOCAL_ERRORS.has(e.code)) throw e;
+    log(job.id, "Stelle nicht neu geholt:", e.message);
+  }
+}
+
 async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   const { project, file } = lx;
   const bin = findClaude();
@@ -1612,6 +1632,9 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   // Was andere (Threads, Mathias) seit dem letzten Mal geändert haben, als eigener Stand vor dem Auftrag
   await LX.commit(project, "Stand vor einem Auftrag vom iPad").catch(() => null);
   const before = LX.projectStamp(project);
+  // Seitenstand des Dokuments: Ändert er sich, während Claude arbeitet, hat der Helfer für eine Lücke neu gestapelt
+  // (latex.mjs restackA4), und die Stelle des Auftrags liegt jetzt woanders
+  const version0 = LX.docVersion ? LX.docVersion(project, file) : null;
   const qdir = path.join(dir, path.dirname(files.question));
   const { lines, pyDoc, hasPy } = latexHead(job, dir, files, lx, spot);
   // Was zweite Claudes inzwischen nebenher beantwortet haben: an den Anfang dieser Nachricht
@@ -1725,24 +1748,35 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
   // Seit 6.12. verwirft er mit Edit und einem X: Das X liegt in der Markierung und geht mit weg, sein Kommentar am
   // ursprünglichen Text bleibt (der ändert sich nicht)
   let cleaned = suggest || job.mode === "discard", erased = 0;
-  // Typeset: die Lücke schließt sich, die Handschrift darin (bzw. in der Markierung) kommt weg, sonst nichts
-  const eraseRect = typeset && gap?.rect ? unionAnchor(job.anchor, gap.rect) : job.anchor;
-  if (gap) LX.lueckeEntfernen(project, file, job.luecke);
-  for (let round = 0; ; round++) {
-    const built = await LX.buildProject(project, typeset ? "Typeset" : suggest ? "Vorschlag" : "Auftrag",
-      cleaned ? {} : { file, erase: eraseRect, dropChanged: !typeset });
-    const mine = built.find((b) => b.file === file);
-    if (mine && mine.ok) { cleaned = true; erased += mine.erased || 0; }
-    const bad = built.filter((b) => b.ok === false);
-    if (!bad.length) break;
-    if (round >= 2 || cur()?.cancelled) {
-      text += `\n\n**LaTeX-Fehler, das PDF ist noch das alte:** ${bad.map((b) => b.file).join(", ")}`;
-      break;
+  // Ab hier stapelt der Helfer keine Lücken mehr neu (fest), und was eben noch gestapelt wurde, wird erst fertig: Dann
+  // stimmen Stelle und Lücke des Auftrags fürs Wegräumen. Eine Lücke, die er jetzt aufzieht, kommt mit diesem Lauf
+  LX.hold(project.dir, true, true);
+  try {
+    if (LX.settle) await LX.settle(project);
+    if (LX.docVersion && LX.docVersion(project, file) !== version0) await refreshAnchor(job);
+    // Typeset: die Lücke schließt sich, die Handschrift darin (bzw. in der Markierung) kommt weg, sonst nichts. Ihre Lage
+    // von jetzt (eine Lücke darüber, eben aufgezogen, schob sie vielleicht hinunter)
+    const gapNow = gap && LX.luecke ? LX.luecke(project, file, job.luecke) || gap : gap;
+    const eraseRect = typeset && gapNow?.rect ? unionAnchor(job.anchor, gapNow.rect) : job.anchor;
+    if (gapNow) LX.lueckeEntfernen(project, file, job.luecke);
+    for (let round = 0; ; round++) {
+      const built = await LX.buildProject(project, typeset ? "Typeset" : suggest ? "Vorschlag" : "Auftrag",
+        cleaned ? {} : { file, erase: eraseRect, dropChanged: !typeset });
+      const mine = built.find((b) => b.file === file);
+      if (mine && mine.ok) { cleaned = true; erased += mine.erased || 0; }
+      const bad = built.filter((b) => b.ok === false);
+      if (!bad.length) break;
+      if (round >= 2 || cur()?.cancelled) {
+        text += `\n\n**LaTeX-Fehler, das PDF ist noch das alte:** ${bad.map((b) => b.file).join(", ")}`;
+        break;
+      }
+      log(job.id, `LaTeX-Fehler nach dem Auftrag (${bad.map((b) => b.file).join(", ")}), Claude behebt ihn`);
+      const fix = await runOnce("Beim Setzen meldet LaTeX Fehler. Behebe sie, ohne sonst etwas zu ändern:\n\n" +
+        bad.map((b) => `${b.file}:\n${String(b.error || "").slice(0, 3000)}`).join("\n\n"));
+      if (!fix.ok) break;
     }
-    log(job.id, `LaTeX-Fehler nach dem Auftrag (${bad.map((b) => b.file).join(", ")}), Claude behebt ihn`);
-    const fix = await runOnce("Beim Setzen meldet LaTeX Fehler. Behebe sie, ohne sonst etwas zu ändern:\n\n" +
-      bad.map((b) => `${b.file}:\n${String(b.error || "").slice(0, 3000)}`).join("\n\n"));
-    if (!fix.ok) break;
+  } finally {
+    LX.hold(project.dir, false, true);
   }
   const hash = await LX.commit(project, `${typeset ? "Typeset" : suggest ? "Vorschlag" : "Auftrag"} vom iPad (${job.doc.title || file}): ` +
     text.split("\n")[0].slice(0, 120)).catch(() => null);

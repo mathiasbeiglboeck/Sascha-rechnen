@@ -2,6 +2,7 @@
 // mit, Links bleiben; Ordnerabgleich mit iCloud, Anlegen von Projekten und neuen .tex. Braucht latexmk und pdflatex.
 // node test/latex-a4-test.mjs [texbin]
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -283,6 +284,107 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     r = await H.build(project, "paper.tex", "Typeset", { erase: lage.rect });
     ok(r.ok && r.erased >= 1 && !strokes.has(inkId), "Handschrift der Lücke gelöscht", JSON.stringify(r));
     ok((lastPub()?.gaps || []).length === 0, "keine Lücke mehr gemeldet", JSON.stringify(lastPub()));
+  }
+
+  // ---------- Lücken während eines Auftrags (15.12.) ----------
+  // Arbeitet Claude an einer Frage oder einem Edit, hält der Auftrag das Projekt (latexClaude). Eine Lücke, die Walter
+  // dann aufzieht, stapelt der Helfer ohne LaTeX neu (restackA4): Der Platz ist gleich da. Was Claude an den Quellen
+  // ändert, setzt erst der Lauf nach dem Auftrag, und die Lücke bleibt dabei an ihrer Zeile. Hält der Helfer das Projekt
+  // fest (Annotate, nach Claudes Lauf), wartet sie
+  {
+    const zdir = path.join(proj, ".notizbuch", "paper");
+    const zf = () => JSON.parse(fs.readFileSync(path.join(zdir, "zustand.json"), "utf8"));
+    const lastPub = () => gapReports.filter((g) => Array.isArray(g.gaps)).pop();
+    const op = (id) => gapOps.find((o) => o.id === id);
+    const sha = (f) => createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+    // lueckenTick, bis der Auftrag umgesetzt ist (ein zurückgestellter Durchgang kann inzwischen von selbst laufen)
+    const tickUntil = async (id) => {
+      for (let i = 0; i < 200 && !op(id)?.fertig; i++) {
+        await H.lueckenTick();
+        if (!op(id)?.fertig) await new Promise((res) => setTimeout(res, 50));
+      }
+    };
+    const docId = r.doc;
+    const mineY = () => [...strokes.values()].filter((v) => v.doc === docId).map((v) => JSON.parse(v.data))
+      .filter((w) => w.p[0][0] === 720).map((w) => w.p[0][1]);
+    const z0 = zf();
+    ok(typeof z0.a4 === "string" && z0.a4 === sha(path.join(zdir, "a4", "paper.pdf")), "Stand kennt seinen A4-Lauf", String(z0.a4));
+    ok(H.docVersion(project, "paper.tex") === z0.version, "Seitenstand des Dokuments", String(H.docVersion(project, "paper.tex")));
+    const target = rowY("ZIELZEILE");
+    const yBelow = rowY(par(11).slice(0, 30)).y - 3;
+    put(wire(720, yBelow));
+    // Die Stelle eines Edits, der gerade läuft (weiter unten): Seine Sprechblase rückt mit
+    const bAt = at(yBelow);
+    asks.set("ASK-E", { id: "ASK-E", doc: docId, status: "claimed", mode: "write", anchor: { page: bAt.page, x: 650, y: bAt.y, w: 20, h: 3 },
+      pv: z0.version });
+    const askY = () => { const a = asks.get("ASK-E").anchor; return L.pageFrames(zf().pages)[a.page].top + a.y; };
+    const a4Before = sha(path.join(zdir, "a4", "paper.pdf"));
+    const standBefore = fs.readFileSync(path.join(zdir, "stand", "quellen", "paper.tex"), "utf8");
+    const srcBefore = fs.readFileSync(path.join(proj, "paper.tex"), "utf8");
+
+    // Claude arbeitet (latexClaude hält das Projekt) und schreibt oben etwas dazu; Walter zieht unter der Zielzeile Platz auf
+    H.hold(project.dir, true);
+    fs.writeFileSync(path.join(proj, "paper.tex"), srcBefore.replace("\\section{Goal}", "CLAUDE " + par(17, 120) + "\n\n\\section{Goal}"));
+    clock += 60000;
+    const tAt = at(target.y);
+    gapOps.push({ id: "op5", doc: docId, op: "open", page: tAt.page, y: tAt.y + 4, h: 120, pv: z0.version });
+    await tickUntil("op5");
+    const g5 = lastPub()?.gaps?.find((g) => g.id === "op5");
+    ok(op("op5").fertig === "erledigt" && g5 && Math.abs(g5.h - 120) < 0.6, "während eines Auftrags: Lücke gleich da",
+      JSON.stringify({ op: op("op5"), pub: lastPub() }) + logs.slice(-4).join("\n"));
+    ok(g5 && g5.page === tAt.page && g5.y > tAt.y && g5.y < tAt.y + 30, "… direkt unter der Zeile", JSON.stringify({ g5, tAt }));
+    ok(logs.some((l) => /paper\.tex neu gestapelt, ohne LaTeX .*Lücke während eines Auftrags/.test(l)), "ohne LaTeX gestapelt",
+      logs.slice(-4).join("\n"));
+    ok(sha(path.join(zdir, "a4", "paper.pdf")) === a4Before, "kein LaTeX-Lauf (A4-Lauf unverändert)");
+    ok(fs.readFileSync(path.join(zdir, "stand", "quellen", "paper.tex"), "utf8") === standBefore, "Stand: noch die Quellen von vorher");
+    const z5 = zf();
+    const gapH = () => JSON.parse(fs.readFileSync(path.join(zdir, "luecken.json"), "utf8")).gaps.find((g) => g.id === "op5")?.h;
+    const h5 = gapH();
+    ok(z5.hash.split(":")[0] === z0.hash.split(":")[0] && z5.hash !== z0.hash && z5.gesetzt === z0.gesetzt && z5.gestapelt &&
+      z5.version > z0.version && z5.a4 === z0.a4, "Zustand: Quellen wie gesetzt, PDF neu", JSON.stringify({ z0, z5 }));
+    ok(lib.get(docId).pagesVersion === z5.version, "neuer Seitenstand im Notizbuch", JSON.stringify(lib.get(docId)));
+    ok(mineY().some((y) => Math.abs(y - (yBelow + 120)) < 0.8), "Strich darunter um die Lücke gerückt", JSON.stringify({ yBelow, ys: mineY() }));
+    ok(Math.abs(askY() - (yBelow + 120)) < 0.8 && asks.get("ASK-E").pv === z5.version, "Sprechblase des Auftrags rückt mit",
+      JSON.stringify({ yBelow, ask: asks.get("ASK-E") }));
+
+    // Nach Claudes Lauf hält der Helfer fest (setzen, Auftrag wegräumen): Eine Änderung an der Lücke wartet
+    H.hold(project.dir, true, true);
+    ok(await H.settle(project, 2000), "nichts mehr in Arbeit");
+    gapOps.push({ id: "op6", doc: docId, op: "resize", gap: "op5", h: 60 });
+    await H.lueckenTick();
+    ok(!op("op6").fertig && h5 > 0 && gapH() === h5, "fest gehalten: Auftrag wartet", JSON.stringify({ op: op("op6"), h5, h: gapH() }));
+    ok(H.restackA4(project, "paper.tex", { ...zf(), a4: "0" }) === null, "anderer A4-Lauf: nicht ohne LaTeX");
+    // Das Setzen nach dem Auftrag: Claudes Änderung kommt, die Lücke bleibt an ihrer Zeile
+    clock += 60000;
+    const built = await H.buildProject(project, "Auftrag");
+    const mine = built.find((b) => b.file === "paper.tex");
+    const zl5 = fs.readFileSync(path.join(proj, "paper.tex"), "utf8").split("\n").findIndex((l) => l.startsWith("ZIELZEILE")) + 1;
+    const t5 = rowY("ZIELZEILE"), t5At = at(t5.y), b5 = rowY(par(11).slice(0, 30));
+    const g5b = lastPub()?.gaps?.find((g) => g.id === "op5");
+    ok(mine?.ok && !mine.unchanged, "nach dem Auftrag gesetzt", JSON.stringify(built));
+    ok(/CLAUDE/.test(fs.readFileSync(path.join(zdir, "stand", "quellen", "paper.tex"), "utf8")) && zf().gesetzt !== z0.gesetzt &&
+      !zf().gestapelt && zf().a4 === sha(path.join(zdir, "a4", "paper.pdf")), "jetzt mit Claudes Änderung", JSON.stringify(zf()));
+    ok(JSON.parse(fs.readFileSync(path.join(zdir, "luecken.json"), "utf8")).gaps.find((g) => g.id === "op5")?.line === zl5,
+      "Lücke hängt weiter an der Zielzeile", String(zl5));
+    ok(g5b && g5b.page === t5At.page && g5b.y > t5At.y && g5b.y < t5At.y + 30 && Math.abs(g5b.h - 120) < 0.6,
+      "… und liegt direkt darunter", JSON.stringify({ g5b, t5At }));
+    ok(mineY().some((y) => Math.abs(y - (b5.y - 3)) < 0.8), "Strich wieder neben seiner Zeile", JSON.stringify({ b5, ys: mineY() }));
+    ok(Math.abs(askY() - (b5.y - 3)) < 0.8, "Sprechblase auch", JSON.stringify({ b5, ask: asks.get("ASK-E") }));
+
+    // Auftrag fertig: Der wartende Auftrag geht durch (mit LaTeX, wie sonst)
+    H.hold(project.dir, false, true);
+    H.hold(project.dir, false);
+    clock += 60000;
+    await tickUntil("op6");
+    const g6 = lastPub()?.gaps?.find((g) => g.id === "op5");
+    ok(op("op6").fertig === "erledigt" && g6 && Math.abs(g6.h - 60) < 0.6, "danach: wartender Auftrag umgesetzt", JSON.stringify({ op: op("op6"), g6 }));
+    ok(mineY().some((y) => Math.abs(y - (b5.y - 63)) < 0.8), "Strich rückt hinauf", JSON.stringify(mineY()));
+    // Aufräumen: Lücke zu, Frage weg
+    gapOps.push({ id: "op7", doc: docId, op: "close", gap: "op5" });
+    clock += 60000;
+    await tickUntil("op7");
+    ok(op("op7").fertig === "erledigt" && (lastPub()?.gaps || []).length === 0, "Lücke wieder zu", JSON.stringify(op("op7")));
+    asks.delete("ASK-E");
   }
 
   // Gestapeltes PDF mit Lücken, wie es aussieht (RC-Runde 6.12.: das Stück unter einer Lücke lag um seinen Abstand zum
