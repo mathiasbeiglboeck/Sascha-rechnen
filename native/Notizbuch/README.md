@@ -7,15 +7,20 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
 - Stift mit 5 Farben und 5 Dicken, Radierer (löscht ganze Striche), Rückgängig.
 - Markdown (`.md`, über „Importieren“, „Öffnen in“ oder den Briefkasten) wird einmal auf A4-Seiten gesetzt, mit Formeln wie in
   den Antworten von „Claude fragen“; danach ist es ein PDF-Dokument wie jedes andere (der Text ist nicht bearbeitbar).
-- Apple Pencil Pro: **Drücken** blendet alle Menüs aus und wieder ein, **Doppeltippen** wechselt zwischen Stift und Radierer,
-  **zweimal hin und her drehen** (knapp über dem Blatt, wie beim Schweben: vier Drehungen im Wechsel binnen 2 s, je etwa
-  25° oder mehr; Aufsetzen oder Wegheben zählt neu) wechselt zum Lasso, noch einmal gedreht zum Stift.
+- Apple Pencil Pro: **Drücken** schaltet das Lasso ein und aus (seit 15.12., vorher blendete es alle Menüs aus),
+  **Doppeltippen** wechselt zwischen Stift und Radierer, **zweimal hin und her drehen** (knapp über dem Blatt, wie beim
+  Schweben: vier Drehungen im Wechsel binnen 2 s, je etwa 25° oder mehr; Aufsetzen oder Wegheben zählt neu) wechselt
+  ebenfalls zum Lasso, noch einmal gedreht zum Stift. Ist die Leiste ausgeblendet, sagt ein kurzer Hinweis, was gilt.
 - iPad (ab iPadOS 26) in der Zeile oben: Antippen der **Uhrzeit** führt zu den Notizbüchern, des **Datums** blendet Leiste
-  und Tabs aus und wieder ein (Drücken am Pencil Pro und erneutes Öffnen bringen sie auch zurück), von **WLAN und Akku**
-  wechselt es zwischen Stift und Radierer.
-- iPad: Der Knopf ganz rechts in der Leiste wechselt zum **Minimalmenü** (Wunsch 13.12., für iPads ohne Pencil Pro): vier
-  kleine Symbole ganz am linken Rand, ihre Mitte auf 2/3 der Höhe (von unten): Stift, Radierer, Lasso und zurück zur
-  ganzen Leiste. Das Gerät merkt sich, welches Menü gilt; Datum und Drücken blenden auch das Minimalmenü aus.
+  und Tabs aus und wieder ein (erneutes Öffnen bringt sie auch zurück), von **WLAN und Akku** wechselt es zwischen Stift
+  und Radierer.
+- iPad mit Pencil Pro (Wunsch 15.12.; Modelle in PencilPro.swift, sonst ab dem ersten Drücken): Der Knopf ganz rechts in
+  der Leiste (Pfeil nach oben, „Hide Menu“) klickt das **Menü ganz weg**, ebenso das Datum: Oben stehen dann nur noch
+  **Uhrzeit** und **Akku**. Akku antippen holt das Menü zurück, Uhrzeit antippen führt zu den Notizbüchern. Ein offenes
+  Suchfeld geht mit weg und kommt mit dem Menü zurück. Ein Minimalmenü gibt es dort nicht.
+- iPad ohne Pencil Pro: Der Knopf ganz rechts in der Leiste wechselt zum **Minimalmenü** (Wunsch 13.12.): vier kleine
+  Symbole ganz am linken Rand, ihre Mitte auf 2/3 der Höhe (von unten): Stift, Radierer, Lasso und zurück zur ganzen
+  Leiste. Das Gerät merkt sich, welches Menü gilt; das Datum blendet auch das Minimalmenü aus.
 - **Sprechblasen** von „Claude fragen“: lang drücken (0,4 s), dann ziehen verschiebt sie (Wunsch 13.12.). Sie bleiben an
   dieser Stelle relativ zu ihrer Frage; das merkt sich nur dieses Gerät.
 - **Lasso-Auswahl mit zwei Fingern** (Wunsch 13.12.): Zwei Finger auf oder um die Auswahl vergrößern, verkleinern und

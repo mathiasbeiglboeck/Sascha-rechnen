@@ -6,7 +6,8 @@ import UIKit
 /// und Akku, dazwischen die Tabs (Wunsch 19.11.). In die Statusleiste des Systems lassen sich die Tabs nicht setzen:
 /// Ein Tippen dort gehört iPadOS (es scrollt nach oben), die Tabs würden nicht reagieren. Seit dem Wunsch vom 25.11.
 /// führt ein Tippen auf die Uhrzeit zu den Notizbüchern, auf das Datum blendet es die Leiste aus und ein, auf WLAN und
-/// Akku wechselt es zwischen Stift und Radierer (siehe EditorView).
+/// Akku wechselt es zwischen Stift und Radierer (siehe EditorView). Mit Pencil Pro lässt sich das Menü ganz wegklicken
+/// (Wunsch 15.12.): Dann stehen nur Uhrzeit und Akku (`minimal`), und der Akku holt das Menü zurück.
 struct StatusLine: View {
     /// Höhe der Zeile: Die Statusleiste des Systems ist am iPad 24 Punkte hoch, die Tabs brauchen 26
     static let height: CGFloat = 28
@@ -14,6 +15,9 @@ struct StatusLine: View {
     @ObservedObject var tabs: TabsModel
     /// Tabs zeigen (nicht mit dem Minimalmenü)
     let showTabs: Bool
+    /// Nur Uhrzeit und Akku (Menü mit Pencil Pro weggeklickt): kein Datum, keine Tabs, kein WLAN. Der Akku steht dann
+    /// immer, auch ohne bekannten Ladestand (Simulator): Er ist der Weg zurück zum Menü
+    var minimal = false
     @ObservedObject var device = DeviceStatus.shared
     /// Antippen der Uhrzeit, des Datums, von WLAN und Akku (nil: nichts, etwa über der Seitenübersicht)
     var onClock: (() -> Void)? = nil
@@ -80,13 +84,14 @@ struct StatusLine: View {
     private var deviceArea: some View {
         deviceState.fixedSize()
             .padding(.trailing, Self.edge)
-            .tappable(onDevice, hint: "Pen or eraser")
+            .tappable(onDevice, hint: minimal ? "Show the menu" : "Pen or eraser")
             .padding(.trailing, -Self.edge)
     }
 
     /// Im schmalen Fenster nur die Uhrzeit, damit für die Tabs Platz bleibt; ohne Tabs (etwa bei mit dem Datum
-    /// ausgeblendeter Leiste) auch dort das Datum, sonst käme die Leiste dort nicht mehr zurück
-    private var showDate: Bool { sizeClass != .compact || !showTabs }
+    /// ausgeblendeter Leiste) auch dort das Datum, sonst käme die Leiste dort nicht mehr zurück. Mit weggeklicktem Menü
+    /// (`minimal`) nie: Dort holt der Akku es zurück
+    private var showDate: Bool { !minimal && (sizeClass != .compact || !showTabs) }
 
     private var clock: some View {
         TimelineView(.everyMinute) { context in
@@ -123,13 +128,15 @@ struct StatusLine: View {
 
     private var deviceState: some View {
         HStack(spacing: 5) {
-            if let wifi = device.wifi {
+            if !minimal, let wifi = device.wifi {
                 Image(systemName: wifi ? "wifi" : "wifi.slash")
                     .accessibilityLabel(wifi ? "Wi-Fi" : "No connection")
             }
             if let level = device.batteryLevel {
                 Text(level, format: .percent.precision(.fractionLength(0)))
                     .monospacedDigit()
+            }
+            if device.batteryLevel != nil || minimal {
                 Image(systemName: device.batterySymbol)
                     .foregroundStyle(device.batteryLow ? Color.paletteRed : Color.primary)
             }
