@@ -12,12 +12,13 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
   Schweben: vier Drehungen im Wechsel binnen 2 s, je etwa 25° oder mehr; Aufsetzen oder Wegheben zählt neu) wechselt
   ebenfalls zum Lasso, noch einmal gedreht zum Stift. Ist die Leiste ausgeblendet, sagt ein kurzer Hinweis, was gilt.
 - iPad (ab iPadOS 26) in der Zeile oben: Antippen der **Uhrzeit** führt zu den Notizbüchern, des **Datums** blendet Leiste
-  und Tabs aus und wieder ein (erneutes Öffnen bringt sie auch zurück), von **WLAN und Akku** wechselt es zwischen Stift
-  und Radierer.
-- iPad mit Pencil Pro (Wunsch 15.12.; Modelle in PencilPro.swift, sonst ab dem ersten Drücken): Der Knopf ganz rechts in
-  der Leiste (Pfeil nach oben, „Hide Menu“) klickt das **Menü ganz weg**, ebenso das Datum: Oben stehen dann nur noch
-  **Uhrzeit** und **Akku**. Akku antippen holt das Menü zurück, Uhrzeit antippen führt zu den Notizbüchern. Ein offenes
-  Suchfeld geht mit weg und kommt mit dem Menü zurück. Ein Minimalmenü gibt es dort nicht.
+  und Tabs aus und wieder ein (erneutes Öffnen bringt sie auch zurück), von **WLAN und Akku** wechselt es ohne Pencil Pro
+  zwischen Stift und Radierer.
+- iPad mit Pencil Pro (Wunsch 15.12.; Modelle in PencilPro.swift, sonst ab dem ersten Drücken): Antippen von **Akku** (oder
+  WLAN) blendet das **Menü ganz aus** und wieder ein, ebenso das Datum; einen eigenen Knopf dafür gibt es nicht (der Pfeil
+  aus Build 350 ist wieder weg), Stift ↔ Radierer geht per Doppeltippen. Ausgeblendet stehen oben nur noch **Uhrzeit** und
+  **Akku**: Akku antippen holt das Menü zurück, Uhrzeit antippen führt zu den Notizbüchern. Ein offenes Suchfeld geht mit
+  weg und kommt mit dem Menü zurück. Ein Minimalmenü gibt es dort nicht.
 - iPad ohne Pencil Pro: Der Knopf ganz rechts in der Leiste wechselt zum **Minimalmenü** (Wunsch 13.12.): vier kleine
   Symbole ganz am linken Rand, ihre Mitte auf 2/3 der Höhe (von unten): Stift, Radierer, Lasso und zurück zur ganzen
   Leiste. Das Gerät merkt sich, welches Menü gilt; das Datum blendet auch das Minimalmenü aus.

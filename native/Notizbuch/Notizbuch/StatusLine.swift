@@ -6,8 +6,8 @@ import UIKit
 /// und Akku, dazwischen die Tabs (Wunsch 19.11.). In die Statusleiste des Systems lassen sich die Tabs nicht setzen:
 /// Ein Tippen dort gehört iPadOS (es scrollt nach oben), die Tabs würden nicht reagieren. Seit dem Wunsch vom 25.11.
 /// führt ein Tippen auf die Uhrzeit zu den Notizbüchern, auf das Datum blendet es die Leiste aus und ein, auf WLAN und
-/// Akku wechselt es zwischen Stift und Radierer (siehe EditorView). Mit Pencil Pro lässt sich das Menü ganz wegklicken
-/// (Wunsch 15.12.): Dann stehen nur Uhrzeit und Akku (`minimal`), und der Akku holt das Menü zurück.
+/// Akku wechselt es zwischen Stift und Radierer (siehe EditorView). Mit Pencil Pro blenden WLAN und Akku stattdessen das
+/// Menü ganz aus und wieder ein (Wunsch 15.12., `menuToggle`): Ausgeblendet stehen nur Uhrzeit und Akku (`minimal`).
 struct StatusLine: View {
     /// Höhe der Zeile: Die Statusleiste des Systems ist am iPad 24 Punkte hoch, die Tabs brauchen 26
     static let height: CGFloat = 28
@@ -15,8 +15,10 @@ struct StatusLine: View {
     @ObservedObject var tabs: TabsModel
     /// Tabs zeigen (nicht mit dem Minimalmenü)
     let showTabs: Bool
-    /// Nur Uhrzeit und Akku (Menü mit Pencil Pro weggeklickt): kein Datum, keine Tabs, kein WLAN. Der Akku steht dann
+    /// WLAN und Akku blenden das Menü aus und ein (iPad mit Pencil Pro) statt Stift ↔ Radierer. Der Akku steht dann
     /// immer, auch ohne bekannten Ladestand (Simulator): Er ist der Weg zurück zum Menü
+    var menuToggle = false
+    /// Nur Uhrzeit und Akku (Menü mit Pencil Pro ausgeblendet): kein Datum, keine Tabs, kein WLAN
     var minimal = false
     @ObservedObject var device = DeviceStatus.shared
     /// Antippen der Uhrzeit, des Datums, von WLAN und Akku (nil: nichts, etwa über der Seitenübersicht)
@@ -84,7 +86,7 @@ struct StatusLine: View {
     private var deviceArea: some View {
         deviceState.fixedSize()
             .padding(.trailing, Self.edge)
-            .tappable(onDevice, hint: minimal ? "Show the menu" : "Pen or eraser")
+            .tappable(onDevice, hint: menuToggle ? (minimal ? "Show the menu" : "Hide the menu") : "Pen or eraser")
             .padding(.trailing, -Self.edge)
     }
 
@@ -136,7 +138,7 @@ struct StatusLine: View {
                 Text(level, format: .percent.precision(.fractionLength(0)))
                     .monospacedDigit()
             }
-            if device.batteryLevel != nil || minimal {
+            if device.batteryLevel != nil || menuToggle || minimal {
                 Image(systemName: device.batterySymbol)
                     .foregroundStyle(device.batteryLow ? Color.paletteRed : Color.primary)
             }
