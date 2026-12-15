@@ -486,6 +486,36 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
     kontenList = null;
   }
 
+  // Eine .tex, die ein PDF einbindet, das nicht im Ordner liegt (RC 15.12.: Walters OT_Lecture_Notes(1).tex mit
+  // \includepdf seiner Mitschrift wurde seit 10.12. jede Minute vergeblich gesetzt): einmal versucht, dann erst wieder,
+  // wenn sich etwas ändert. Kommt das PDF dazu, setzt der Helfer von selbst neu, obwohl die .tex gleich blieb (latexmk
+  // kannte die fehlende Datei nicht und meldete ohne -g nur den alten Fehler)
+  {
+    const sample = path.join(proj, "paper.pdf");
+    ok(fs.existsSync(sample), "A4-PDF als Beispiel-PDF da");
+    fs.writeFileSync(path.join(proj, "anhang.tex"), ["\\documentclass{article}", "\\usepackage{pdfpages}", "\\begin{document}",
+      "Vorwort.", "", "\\includepdf[pages=-]{scan.pdf}", "\\end{document}", ""].join("\n"));
+    const tries = () => logs.filter((l) => l.includes("anhang.tex lässt sich nicht setzen")).length;
+    const dd = path.join(proj, ".notizbuch", "anhang");
+    for (let i = 0; i < 2; i++) { clock += 61000; await H.tick(); }
+    ok(tries() === 1 && /scan\.pdf/.test(fs.existsSync(path.join(dd, "fehler.txt")) ? fs.readFileSync(path.join(dd, "fehler.txt"), "utf8") : ""),
+      "fehlendes PDF: versucht, Fehler in fehler.txt", logs.slice(-4).join("\n"));
+    for (let i = 0; i < 4; i++) { clock += 61000; await H.tick(); }
+    ok(tries() === 1, "nicht jede Minute wieder, solange sich nichts ändert", logs.filter((l) => l.includes("anhang")).join("\n"));
+    // Eine andere Datei im Ordner ändert sich (das A4-PDF einer anderen .tex): kein neuer Versuch
+    fs.utimesSync(sample, new Date(), new Date(clock));
+    for (let i = 0; i < 2; i++) { clock += 61000; await H.tick(); }
+    ok(tries() === 1, "das PDF neben einer anderen .tex zählt nicht", logs.filter((l) => l.includes("anhang")).join("\n"));
+    fs.copyFileSync(sample, path.join(proj, "scan.pdf"));
+    for (let i = 0; i < 3; i++) { clock += 61000; await H.tick(); }
+    const za = fs.existsSync(path.join(dd, "zustand.json")) ? JSON.parse(fs.readFileSync(path.join(dd, "zustand.json"), "utf8")) : null;
+    ok(tries() === 1 && za && za.doc && lib.has(za.doc) && !fs.existsSync(path.join(dd, "fehler.txt")),
+      "PDF dazugelegt: von selbst gesetzt", logs.filter((l) => l.includes("anhang")).join("\n"));
+    if (za && za.doc) lib.delete(za.doc);
+    for (const f of ["anhang.tex", "anhang.pdf", "scan.pdf"]) fs.rmSync(path.join(proj, f), { force: true });
+    H.folderSync(project);
+  }
+
   // Ein bestehendes Projekt mit langer Seite wird A4 (Standard seit 6.12.): Striche wandern mit, vorher gesichert
   {
     const altDir = path.join(root, "ClaudeCode", "Alt");
