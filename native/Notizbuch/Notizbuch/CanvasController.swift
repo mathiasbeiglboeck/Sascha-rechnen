@@ -10,7 +10,7 @@ import Combine
 /// dagegen in Bildschirmpunkten (Faktor `k`), damit PencilKit bei Zoom 1 nativ und scharf rendert
 /// und nicht ein kleineres Bild hochskaliert.
 final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilInteractionDelegate {
-    /// Drücken am Pencil Pro (ToolState.squeeze): in Mathias' App Menüs aus und ein, in Walters App Lasso ↔ Stift
+    /// Drücken am Pencil Pro (ToolState.squeeze): Lasso ↔ Stift, in beiden Ausgaben (seit 15.12.)
     var onSqueeze: () -> Void = {}
     var onToggleEraser: () -> Void = {}
     /// Pencil Pro zweimal hin und her gedreht: Lasso ↔ Stift
@@ -1618,7 +1618,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         eraserCursor.isHidden = false
     }
 
-    // MARK: Pencil Pro: Drücken blendet die Menüs aus (in Walters App: Lasso), Doppeltippen wechselt zum Radierer
+    // MARK: Pencil Pro: Drücken schaltet das Lasso ein und aus, Doppeltippen wechselt zum Radierer
 
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {

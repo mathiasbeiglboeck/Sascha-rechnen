@@ -42,19 +42,36 @@ final class ToolState: ObservableObject {
     @Published var mode = ToolMode.pen
     /// Am iPhone startet jedes Dokument im Nur-Sehen-Modus
     @Published var viewOnly = UIDevice.current.userInterfaceIdiom == .phone
+    /// Alle Menüs aus, auch die eigene Zeile oben. Bis 15.12. per Drücken am Pencil Pro; seit Drücken das Lasso schaltet,
+    /// nur noch für Tests (notizbuch://debug/tool?menus=0)
     @Published var menusHidden = false
     /// Am iPad mit der eigenen Zeile: Antippen des Datums blendet die Leiste aus und wieder ein (Wunsch 25.11., für das
     /// iPad mini ohne Drücken am Pencil). Uhrzeit, Datum und Akku bleiben dabei stehen, die Tabs gehen mit der Leiste.
-    /// Nicht in Walters App: Dort bleibt die Leiste immer stehen (Wunsch 9.12.)
+    /// Mit Pencil Pro blendet auch der Knopf rechts in der Leiste sie aus, und von der Zeile bleiben nur Uhrzeit und Akku
+    /// (hidesWholeMenu). Nicht in Walters App: Dort bleibt die Leiste immer stehen (Wunsch 9.12.)
     @Published var barHidden = false
     /// Am iPad wählbar: statt der Leiste oben das Minimalmenü am linken Rand (MiniMenu: Stift, Radierer, Lasso und
     /// zurück zur ganzen Leiste; Wunsch 13.12., für iPads ohne Drücken am Pencil Pro, etwa das iPad mini mit dem
     /// einfachen Pencil; davor eine eingeklappte Leiste oben mit nur dem Radierer). Bleibt auf dem Gerät gespeichert.
-    /// Walters App hat kein Einklappen und startet immer ausgeklappt, auch wenn ein früherer Build sie eingeklappt
-    /// gespeichert hat
+    /// Mit Pencil Pro gibt es das Minimalmenü nicht (hidesWholeMenu), auch wenn es hier gespeichert ist. Walters App hat
+    /// kein Einklappen und startet immer ausgeklappt, auch wenn ein früherer Build sie eingeklappt gespeichert hat
     @Published var menuCollapsed = !Edition.isWalter && UserDefaults.standard.bool(forKey: "menuCollapsed") {
         didSet { UserDefaults.standard.set(menuCollapsed, forKey: "menuCollapsed") }
     }
+    /// Gerät mit Apple Pencil Pro (PencilPro: aus der Liste der Modelle, oder hier wurde schon einmal gedrückt). Zum
+    /// Testen im Simulator umstellbar: notizbuch://debug/tool?pencilpro=0|1
+    @Published var pencilPro = PencilPro.known
+
+    /// Mathias' App am iPad mit Pencil Pro (Wunsch 15.12.): Lasso und Radierer gibt es am Pencil (Drücken, Doppeltippen),
+    /// darum lässt sich das Menü mit dem Knopf rechts in der Leiste ganz wegklicken (statt des Minimalmenüs). Dann stehen
+    /// oben nur Uhrzeit und Akku: Akku antippen holt das Menü zurück, Uhrzeit antippen führt zur Übersicht. Nicht in
+    /// Walters App (seine Leiste bleibt immer stehen) und nicht am iPhone (keine eigene Zeile, kein Pencil)
+    var hidesWholeMenu: Bool {
+        pencilPro && !Edition.isWalter && UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    /// Das Menü ist so weggeklickt: Von der eigenen Zeile stehen nur Uhrzeit und Akku
+    var onlyClockAndBattery: Bool { hidesWholeMenu && barHidden && !menusHidden }
     /// Kurzer Hinweis, wenn bei ausgeblendeten Menüs das Werkzeug wechselt
     @Published var flash: String?
     /// Walters App (Wunsch 15.12.): Das Dokument auf der Leinwand ist aus LaTeX gesetzt, die Leiste zeigt die Kamera für
@@ -154,33 +171,18 @@ final class ToolState: ObservableObject {
         show(mode == .lasso ? "Lasso" : "Pen", seconds: 0.9)
     }
 
-    /// Drücken am Pencil Pro. In Mathias' App: alle Menüs aus und wieder ein (toggleMenus). In Walters App Lasso ↔ Stift
-    /// wie zweimal Drehen (Wunsch 15.12., iPad Air mit Pencil Pro: „mit Stift zusammendrücken auf Lasso umschalten“,
-    /// Doppeltippen bleibt der Radierer); seine Menüs bleiben ohnehin immer eingeblendet
+    /// Drücken am Pencil Pro: Lasso ↔ Stift wie zweimal Drehen, in beiden Ausgaben. Wunsch 15.12. für Walters App (iPad
+    /// Air mit Pencil Pro: „mit Stift zusammendrücken auf Lasso umschalten“) und am selben Tag für Mathias' App („fest
+    /// drücken, dass Lasso ein und aus schaltet“); Doppeltippen bleibt der Radierer. Bis dahin blendete Drücken in
+    /// Mathias' App alle Menüs aus, das macht jetzt der Knopf rechts in der Leiste (hidesWholeMenu). Mit ausgeblendeter
+    /// Leiste sagt ein kurzer Hinweis, was jetzt gilt. Nur ein Pencil Pro kann drücken: Das Gerät gilt danach als eines
+    /// mit Pencil Pro, auch wenn sein Modell noch nicht in der Liste steht
     func squeeze() {
-        if Edition.isWalter {
-            toggleLasso()
-        } else {
-            toggleMenus()
+        if !pencilPro {
+            pencilPro = true
+            PencilPro.noteSqueeze()
         }
-    }
-
-    /// Alle Menüs aus und wieder ein (Drücken am Pencil Pro in Mathias' App). Ist nur die Leiste mit dem Datum
-    /// ausgeblendet, holt ein Drücken sie zurück (statt auch noch die Zeile auszublenden); beim Einblenden kommt sie
-    /// ohnehin mit. In Walters App blendet nichts aus (Wunsch 9.12. und 15.12.: das Menü bleibt immer eingeblendet), es
-    /// holt höchstens alles zurück
-    func toggleMenus() {
-        if Edition.isWalter {
-            menusHidden = false
-            barHidden = false
-            return
-        }
-        if barHidden && !menusHidden {
-            barHidden = false
-            return
-        }
-        menusHidden.toggle()
-        if !menusHidden { barHidden = false }
+        toggleLasso()
     }
 }
 
@@ -202,7 +204,10 @@ struct EditorView: View {
     private var ownStatusLine: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
     }
-    private var collapsed: Bool { UIDevice.current.userInterfaceIdiom == .pad && tools.menuCollapsed }
+    /// Minimalmenü links statt der Leiste; nicht mit Pencil Pro (dort lässt sich das Menü ganz wegklicken)
+    private var collapsed: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && tools.menuCollapsed && !tools.hidesWholeMenu
+    }
     /// Tabs stehen über der Leiste, wenn sie eingeblendet und ausgeklappt ist; auch ein einzelner, damit sich jeder
     /// Tab mit seinem Kreuz schließen lässt (der letzte führt zurück zur Übersicht)
     private var tabsShown: Bool { !tools.menusHidden && !tools.barHidden && !collapsed && !tabs.ids.isEmpty }
@@ -212,7 +217,7 @@ struct EditorView: View {
     /// ganz oben
     private var flashTop: CGFloat {
         if tools.menusHidden { return 10 }
-        let find: CGFloat = tools.findShown ? FindBar.height + 6 : 0
+        let find: CGFloat = tools.findShown && !tools.onlyClockAndBattery ? FindBar.height + 6 : 0
         return (tools.barHidden || collapsed ? aboveBar + 10 : 64 + aboveBar) + find
     }
 
@@ -227,13 +232,21 @@ struct EditorView: View {
         if tools.overviewShown { tools.overviewShown = false }
         tabs.closeEditor()
     }
-    /// Datum: Leiste aus und wieder ein (nicht in Walters App: Dort bleibt sie stehen, und das Datum ist kein Knopf)
+    /// Datum: Leiste aus und wieder ein (nicht in Walters App: Dort bleibt sie stehen, und das Datum ist kein Knopf). Mit
+    /// Pencil Pro wie der Knopf rechts in der Leiste: Danach stehen nur noch Uhrzeit und Akku, das Datum nicht mehr
     private func tapDate() {
         guard !Edition.isWalter else { return }
         tools.barHidden.toggle()
     }
-    /// WLAN und Akku: Stift ↔ Radierer, wie Doppeltippen am Pencil
-    private func tapDevice() { tools.toggleEraser() }
+    /// WLAN und Akku: Stift ↔ Radierer, wie Doppeltippen am Pencil. Ist das Menü mit Pencil Pro weggeklickt (nur Uhrzeit
+    /// und Akku stehen), holt der Akku es zurück (Wunsch 15.12.)
+    private func tapDevice() {
+        if tools.onlyClockAndBattery {
+            tools.barHidden = false
+        } else {
+            tools.toggleEraser()
+        }
+    }
 
     var body: some View {
         // Leiste als Overlay: Wird sie breiter, darf das nie die Größe der Leinwand ändern
@@ -243,8 +256,9 @@ struct EditorView: View {
                     if !tools.menusHidden {
                         VStack(spacing: 6) {
                             if ownStatusLine {
-                                StatusLine(tabs: tabs, showTabs: tabsShown, onClock: { tapClock() },
-                                           onDate: Edition.isWalter ? nil : { tapDate() }, onDevice: { tapDevice() })
+                                StatusLine(tabs: tabs, showTabs: tabsShown, minimal: tools.onlyClockAndBattery,
+                                           onClock: { tapClock() }, onDate: Edition.isWalter ? nil : { tapDate() },
+                                           onDevice: { tapDevice() })
                             } else if tabsShown {
                                 TabStrip(tabs: tabs)
                                     .transition(.opacity)
@@ -256,7 +270,8 @@ struct EditorView: View {
                                     .padding(.horizontal, 12)
                                     .transition(.opacity)
                             }
-                            if tools.findShown {
+                            // Mit weggeklicktem Menü auch das Suchfeld (es bleibt offen und kommt mit dem Menü zurück)
+                            if tools.findShown && !tools.onlyClockAndBattery {
                                 FindBar(tools: tools)
                                     .padding(.horizontal, 12)
                                     .transition(.opacity)
@@ -332,7 +347,8 @@ struct EditorView: View {
         .animation(.easeOut(duration: 0.15), value: tools.overviewShown)
         // Am iPad ersetzt die eigene Zeile die Statusleiste, auch über der Seitenübersicht
         .statusBarHidden(tools.menusHidden || ownStatusLine)
-        .persistentSystemOverlays(tools.menusHidden ? .hidden : .automatic)
+        // Ohne Menüs, auch mit weggeklicktem Menü (nur Uhrzeit und Akku), verschwindet nach kurzem der Balken unten
+        .persistentSystemOverlays(tools.menusHidden || tools.onlyClockAndBattery ? .hidden : .automatic)
         .animation(.easeOut(duration: 0.2), value: tools.menusHidden)
         .animation(.easeOut(duration: 0.2), value: tools.barHidden)
         .animation(.easeOut(duration: 0.2), value: tools.menuCollapsed)
@@ -348,7 +364,8 @@ struct EditorView: View {
             func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
             // debug/tool?mode=pen|eraser|lasso|pointer&edit: Werkzeug wie in der Leiste wählen (edit: wie „Bearbeiten“);
             // &width=0…4, &overview=1|0 (Seitenübersicht), &overviewtap=N, &collapsed=1|0 (Minimalmenü links), &menus=0|1 (Menüs aus/an),
-            // &bar=0|1 (Leiste aus/an wie mit dem Datum)
+            // &bar=0|1 (Leiste aus/an wie mit dem Datum), &pencilpro=1|0 (Gerät mit oder ohne Pencil Pro, nur bis zum
+            // nächsten Start; ein Drücken stellt wieder auf 1)
             if url.path == "/tool" {
                 switch value("mode") {
                 case "pen"?: tools.mode = .pen
@@ -367,6 +384,7 @@ struct EditorView: View {
                 if let v = value("collapsed") { tools.menuCollapsed = v == "1" }
                 if let v = value("menus") { tools.menusHidden = v == "0" }
                 if let v = value("bar") { tools.barHidden = v == "0" }
+                if let v = value("pencilpro") { tools.pencilPro = v == "1" }
                 return
             }
             // debug/status?tap=clock|date|device: wie Antippen von Uhrzeit, Datum oder WLAN/Akku in der eigenen Zeile;
@@ -383,10 +401,11 @@ struct EditorView: View {
                 default: break
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    NSLog("Status-Debug: %@ → Editor %@, Leiste %@ (eingeklappt %@), Menüs %@, Übersicht %@, Werkzeug %@, Hinweis %@",
+                    NSLog("Status-Debug: %@ → Editor %@, Leiste %@ (eingeklappt %@), Menüs %@, Übersicht %@, Werkzeug %@, Hinweis %@, Pencil Pro %@ (%@), nur Uhr und Akku %@",
                           tap, tabs.editorShown ? "offen" : "zu", tools.barHidden ? "aus" : "an",
                           tools.menuCollapsed ? "ja" : "nein", tools.menusHidden ? "aus" : "an",
-                          tools.overviewShown ? "offen" : "zu", "\(tools.mode)", tools.flash ?? "-")
+                          tools.overviewShown ? "offen" : "zu", "\(tools.mode)", tools.flash ?? "-",
+                          tools.pencilPro ? "ja" : "nein", PencilPro.model, tools.onlyClockAndBattery ? "ja" : "nein")
                 }
                 return
             }
@@ -569,14 +588,20 @@ struct ToolBar: View {
                 divider
                 Button { tools.viewOnly = true } label: { Image(systemName: "eye").cell(wide) }
             }
-            // Zum Minimalmenü am linken Rand, nur in Mathias' App: In Walters App bleibt die Leiste immer ganz (Wunsch
-            // 9.12.)
+            // Rechts außen, nur in Mathias' App am iPad (in Walters App bleibt die Leiste immer ganz, Wunsch 9.12.): mit
+            // Pencil Pro das Menü ganz wegklicken, oben bleiben nur Uhrzeit und Akku (Wunsch 15.12.); sonst zum
+            // Minimalmenü am linken Rand
             if isPad && !Edition.isWalter {
                 divider
-                Button { tools.menuCollapsed = true } label: {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left").cell(wide)
+                if tools.hidesWholeMenu {
+                    Button { tools.barHidden = true } label: { Image(systemName: "chevron.up").cell(wide) }
+                        .accessibilityLabel("Hide Menu")
+                } else {
+                    Button { tools.menuCollapsed = true } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left").cell(wide)
+                    }
+                    .accessibilityLabel("Minimal Menu")
                 }
-                .accessibilityLabel("Minimal Menu")
             }
             }
         }
@@ -884,7 +909,8 @@ struct PhotoPrompt: View {
 /// linken Rand“). Kleine Symbole untereinander in einer Spalte, die am Rand anliegt (rechts abgerundet); ihre Mitte steht
 /// auf 2/3 der Fensterhöhe, von unten gemessen. Das aktuelle Werkzeug ist hinterlegt (den Zeigestift gibt es nur in der
 /// ganzen Leiste, dann keins). Der Radierer wie in der Leiste: Antippen schaltet ihn ein und aus, lang drücken zeigt
-/// „Remove Claude's Notes“. Farbe und Dicke bleiben, wie sie in der ganzen Leiste eingestellt sind
+/// „Remove Claude's Notes“. Farbe und Dicke bleiben, wie sie in der ganzen Leiste eingestellt sind. Auf iPads mit
+/// Pencil Pro gibt es das Minimalmenü nicht: Dort klickt der Knopf rechts in der Leiste das Menü ganz weg (Wunsch 15.12.)
 struct MiniMenu: View {
     @ObservedObject var tools: ToolState
 
