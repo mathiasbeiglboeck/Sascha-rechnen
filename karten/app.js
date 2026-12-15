@@ -147,8 +147,8 @@ function home() {
           <span class="bar" title="sicher gewusst"><i style="width:${pct}%"></i></span>
         </button></li>`; }).join("")}</ul>
       <div class="go">
-        <div class="counts">${[10, 20, 30, 50].map(n => `<button class="cnt ${S.count === n ? "on" : ""}" data-n="${n}">${n}</button>`).join("")}</div>
-        <button class="big" id="start" ${pool.length ? "" : "disabled"}>${S.count} Karten lernen</button>
+        <div class="counts">${[10, 20, 30, 50, 0].map(n => `<button class="cnt ${S.count === n ? "on" : ""}" data-n="${n}">${n || "Alle"}</button>`).join("")}</div>
+        <button class="big" id="start" ${pool.length ? "" : "disabled"}>${S.count ? S.count : `Alle ${pool.length}`} Karten lernen</button>
         <p class="hint">${S.sel.size ? `aus ${S.sel.size === 1 ? "„" + esc([...S.sel][0].split("::").pop()) + "“" : S.sel.size + " Stapeln"}` : "aus allen Stapeln"}${learned ? ` · ${learned} Karten schon kennengelernt` : ""}</p>
       </div>` : `
       <div class="empty">
@@ -208,7 +208,7 @@ async function doImport(file) {
 
 // ================= Lernen =================
 function startSession() {
-  const picked = pickCards(poolCards(), S.count);
+  const picked = pickCards(poolCards(), S.count || Infinity); // 0 = alle Karten der gewählten Stapel
   if (!picked.length) return;
   S.session = { queue: picked.map(c => ({ c, tries: 0 })), total: picked.length, done: 0, first: {}, step: 0 };
   S.view = "learn"; showCard();
@@ -329,7 +329,7 @@ function finish() {
     <h1>${lines[Math.floor(Math.random() * lines.length)]}</h1>
     <p>${ss.total} Karten, davon <b>${right}</b> gleich gewusst.</p>
     ${today > ss.total ? `<p class="sub">Heute schon ${today} Karten gelernt.</p>` : ""}
-    <button class="big" id="more">Noch ${S.count} Karten</button>
+    <button class="big" id="more">${S.count ? `Noch ${S.count} Karten` : "Nochmal alle Karten"}</button>
     <button class="ghost" id="back">Zurück</button>
   </div>`;
   S.session = null;
