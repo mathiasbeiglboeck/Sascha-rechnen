@@ -628,6 +628,20 @@ export function stamp(dir, files) {
   }).join("|");
 }
 
+/// Fingerabdruck des Ordners, solange sich eine .tex nicht setzen lässt: Name, Größe und Zeit jeder Datei, die sie
+/// einbinden kann (SOURCE_EXT), ohne die PDFs neben .tex (die schreibt der Helfer selbst). Fehlt ihr eine Datei (ein PDF für
+/// \includepdf, ein Bild), steht die nicht in der .fls des gescheiterten Laufs; kommt sie dazu, ändert sich dieser hier
+export function folderStamp(dir) {
+  const files = syncFiles(dir);
+  const out = [];
+  for (const [rel, st] of files) {
+    const ext = path.extname(rel).toLowerCase();
+    if (!SOURCE_EXT.has(ext) || (ext === ".pdf" && files.has(rel.slice(0, -ext.length) + ".tex"))) continue;
+    out.push(`${rel}:${st.size}:${st.mtimeMs}`);
+  }
+  return out.sort().join("|");
+}
+
 function hashFiles(dir, files) {
   const h = createHash("sha256");
   for (const f of files) {
@@ -893,6 +907,16 @@ export function syncFiles(dir) {
 export function create({ api, upload, log, getConfig, now = Date.now, run = runFile }) {
   const busy = new Set(); // Dokumente, die gerade gesetzt werden (Schlüssel: Projektordner + Datei)
   const watched = new Map(); // Schlüssel → {stamp, since}
+  // Fingerabdruck des Ordners (folderStamp) je Projekt für Dokumente, die sich nicht setzen ließen: höchstens alle 30 s
+  // neu gelesen (tick läuft alle paar Sekunden); fresh: jetzt
+  const folders = new Map();
+  const folderOf = (dir, fresh = false) => {
+    const c = folders.get(dir);
+    if (!fresh && c && now() - c.at < 30000) return c.stamp;
+    const s = folderStamp(dir);
+    folders.set(dir, { at: now(), stamp: s });
+    return s;
+  };
   // Projektordner, in denen gerade ein Auftrag läuft: erst danach setzen (buildProject). Gezählt: Annotate hält das
   // Projekt im Helfer über den ganzen Auftrag (bis die Tinte steht), latexClaude darin noch einmal
   const held = new Map();
@@ -1728,7 +1752,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   /// Ansicht „a4“ (Standard): nur der gewohnte A4-Lauf (dazu je Seite der Satzspiegel in <job>.nbgeo), danach
   /// die Seiten ohne oberen und unteren Rand gestapelt (stapel.mjs). stand: Text der grauen Zeile. Ergebnis wie compile,
   /// dazu sync (SyncTeX-Zeilen, schon auf den hohen Seiten) und pages. Geht das Stapeln nicht, das A4-PDF wie es ist
-  async function compileA4(project, file, stand, gaps = []) {
+  async function compileA4(project, file, stand, gaps = [], force = false) {
     const dir = docDir(project, file);
     const a4dir = path.join(dir, "a4");
     fs.mkdirSync(a4dir, { recursive: true });
@@ -1766,7 +1790,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     // Ohne Satzspiegel (<job>.nbgeo) neu setzen lassen: Lag die lange Seite davor, steht in a4/ ihr A4-Lauf ohne ihn, und
     // latexmk hielte ihn für aktuell (ein anderes -usepretex merkt es nicht). Dann käme jede Seite samt Rändern ins Notizbuch
     const geoMissing = !fs.existsSync(path.join(a4dir, job + ".nbgeo"));
-    const res = await latexmk(project, main, a4dir, "\\input{.notizbuch/nb-geo.tex}", geoMissing, job);
+    const res = await latexmk(project, main, a4dir, "\\input{.notizbuch/nb-geo.tex}", geoMissing || force, job);
     const read = (ext) => { try { return fs.readFileSync(path.join(a4dir, job + ext), "utf8"); } catch { return ""; } };
     const a4pdf = path.join(a4dir, job + ".pdf"), a4sync = path.join(a4dir, job + ".synctex.gz");
     const logText = read(".log");
@@ -1803,13 +1827,14 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   }
 
   /// latexmk im Projektordner. Ergebnis: {ok, pdf, synctex, aux, fls, log}
-  async function compile(project, file) {
+  async function compile(project, file, retry = false) {
     const dir = docDir(project, file);
     const out = path.join(dir, "bau");
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(path.join(project.dir, ".notizbuch", "nb-lang.tex"), PRETEX);
     const job = file.replace(/\.tex$/, "");
-    const latexmkHere = (outdir, pretex, force = false) => latexmk(project, file, outdir, pretex, force);
+    // retry: Der letzte Lauf scheiterte. latexmk setzte dann nur nach einer Änderung einer Datei neu, die es kennt (siehe build)
+    const latexmkHere = (outdir, pretex, force = false) => latexmk(project, file, outdir, pretex, force || retry);
     const read = (d, ext) => { try { return fs.readFileSync(path.join(d, job + ext), "utf8"); } catch { return ""; } };
     // Zuerst wie gewohnt auf A4 (das PDF zum Einreichen, und wo dort die Seiten beginnen), dann die lange Seite
     const a4dir = path.join(dir, "a4");
@@ -1960,12 +1985,23 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         // Geht nicht ohne LaTeX (Code, kein passender A4-Lauf): wie bisher, bis der Auftrag fertig ist
         if (!r) return { skipped: true, later: true };
       } else {
-        r = a4mode ? await compileA4(project, file, fs.readFileSync(standFile, "utf8").trim(), gaps) : await compile(project, file);
+        // Scheiterte der letzte Lauf (fehler.txt), latexmk erzwingen (-g): Ohne Änderung einer Datei, die es kennt, meldet es
+        // sonst nur den alten Fehler („Nothing to do“), auch wenn die fehlende Datei inzwischen da ist (RC 15.12.)
+        const retry = fs.existsSync(path.join(dir, "fehler.txt"));
+        r = a4mode ? await compileA4(project, file, fs.readFileSync(standFile, "utf8").trim(), gaps, retry)
+          : await compile(project, file, retry);
       }
       const inputs = r.inputs || (r.fls ? projectInputs(r.fls, project.dir) : [file]);
-      // failed: Code, der sich nicht setzen ließ (zu groß, keiner da): erst nach einer Änderung wieder versuchen. Nicht
-      // nach dem Neustapeln: Die Quellen sind dann noch nicht gesetzt
-      if (!restack) watched.set(key, { stamp: stamp(project.dir, inputs), inputs, failed: !r.ok && isCode(file) });
+      // failed: ließ sich nicht setzen (Code: zu groß, keiner da; eine .tex: Fehler im Dokument, eine Datei fehlt): erst
+      // nach einer Änderung wieder versuchen. Bei einer .tex zählt dann auch der Ordner (folder), damit eine fehlende Datei,
+      // die dazukommt, das Setzen wieder anstößt (RC 15.12.: Walters OT_Lecture_Notes(1).tex band per \includepdf eine
+      // Mitschrift ein, die nicht im Ordner lag, und wurde seit 10.12. jede Minute vergeblich gesetzt, rund 7000-mal).
+      // Nicht nach dem Neustapeln: Die Quellen sind dann noch nicht gesetzt
+      if (!restack) {
+        const folder = !r.ok && !isCode(file);
+        watched.set(key, { stamp: stamp(project.dir, inputs) + (folder ? "#" + folderOf(project.dir, true) : ""), inputs,
+          failed: !r.ok, ...(folder ? { folder: true } : {}) });
+      }
       if (!r.ok) {
         fs.writeFileSync(path.join(dir, "fehler.txt"), r.error || "Setzen fehlgeschlagen");
         log(`LaTeX: ${project.name}/${file} lässt sich nicht setzen (${why})`);
@@ -2195,7 +2231,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         const zustand = readJSON(path.join(docDir(project, file), "zustand.json"), null);
         // Ein Code-Ordner: welche .py er gerade hat (eine neue darin setzt ihn neu)
         const inputs = isPyDir(file) ? codeFiles(project, file) : w ? w.inputs : [file];
-        const s = stamp(project.dir, inputs);
+        // Ließ sich eine .tex nicht setzen, zählt auch der Ordner (eine fehlende Datei kommt dazu, siehe build)
+        const s = stamp(project.dir, inputs) + (w && w.folder ? "#" + folderOf(project.dir) : "");
         if (w && w.stamp === s && (zustand || w.failed)) continue;
         // Erst wenn sich eine Weile nichts mehr ändert (Claude schreibt oft mehrere Dateien nacheinander)
         const pending = w && w.pending;
