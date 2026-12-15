@@ -255,15 +255,8 @@ const CARD_CSS = `
   .s { font-size: 19px; font-style: italic; color: #4c5a52; margin-top: 12px; }
   .tts { font-size: 16px; border: 1px solid #e0d8c6; background: #fff; border-radius: 16px; width: 32px; height: 32px; cursor: pointer; vertical-align: middle; margin-left: 6px; font-style: normal; }
 `;
-function speak(text, lang) {
-  try {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text); u.lang = lang; u.rate = 0.9;
-    const v = speechSynthesis.getVoices().find(v => v.lang.replace("_", "-") === lang) || speechSynthesis.getVoices().find(v => v.lang.startsWith(lang.slice(0, 2)));
-    if (v) u.voice = v;
-    speechSynthesis.speak(u);
-  } catch {}
-}
+// Vorlesen mit einer guten Stimme statt der ersten, die das Handy meldet (siehe stimme.js)
+function speak(text, lang) { Stimme.sprich(text, lang, 0.9); }
 let audio = null;
 async function play(name) {
   const u = await mediaUrl(name); if (!u) return;
