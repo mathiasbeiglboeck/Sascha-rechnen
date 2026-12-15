@@ -10,8 +10,8 @@ import VisionKit
 ///
 /// In Mathias' App derselbe Weg als Vortragsmodus (Wunsch 15.12.): Fotos von Tafel oder Folien in einem Vortrag, an
 /// die Stelle, auf die er tippt, oder ans Ende in den Abschnitt „Talk notes“ (Frage mit vortrag "stelle" bzw. "ende");
-/// er fotografiert weiter, während Claude arbeitet. Lange gedrückt auch ein gewöhnliches Foto (ganzes Bild, falls der
-/// Scanner die Tafel falsch zuschneidet)
+/// er fotografiert weiter, während Claude arbeitet. Dort nimmt die gewöhnliche Kamera ohne Blitz auf (ganzes Bild; der
+/// Blitz war im Vortrag zu auffällig), lange gedrückt gibt es auch den Scanner
 enum PaperPhotos {
     /// Höchstens so viele Fotos je Auftrag (wie der Server, MAX_ASK_FOTOS)
     static let maxCount = 12
@@ -118,8 +118,8 @@ final class PaperScanner: NSObject, VNDocumentCameraViewControllerDelegate, PHPi
     static var canScan: Bool { VNDocumentCameraViewController.isSupported }
 
     /// Den Scanner zeigen; mit `library` (oder ohne Kamera) stattdessen die Fotos der Mediathek zur Auswahl, mit
-    /// `camera` die gewöhnliche Kamera (ein Foto, das ganze Bild; Vortragsmodus). Geht vorne gerade etwas zu (etwa die
-    /// Nachfrage nach dem Namen), erst danach
+    /// `camera` die gewöhnliche Kamera ohne Blitz (ein Foto, das ganze Bild; Vortragsmodus; ohne Kamera wie ohne
+    /// `camera`). Geht vorne gerade etwas zu (etwa die Nachfrage nach dem Namen), erst danach
     static func present(from presenter: UIViewController?, library: Bool = false, camera: Bool = false,
                         completion: @escaping ([UIImage]) -> Void) {
         guard let front = frontmost(from: presenter) else { return completion([]) }
@@ -144,14 +144,20 @@ final class PaperScanner: NSObject, VNDocumentCameraViewControllerDelegate, PHPi
             let picker = UIImagePickerController()
             picker.sourceType = .camera
             picker.cameraCaptureMode = .photo
+            // Ohne Blitz (Mathias 15.12. abends: im Vortrag zu auffällig); einschalten kann er ihn in der Kamera selbst.
+            // Beim Scanner gibt es dafür keine Schnittstelle, sein Blitz steht auf Automatik
+            let flash = UIImagePickerController.isFlashAvailable(for: picker.cameraDevice)
+            if flash { picker.cameraFlashMode = .off }
+            NSLog("Fotos: Kamera, %@", flash ? "Blitz aus" : "das Gerät hat keinen Blitz")
             picker.delegate = scanner
             picker.modalPresentationStyle = .fullScreen
             controller = picker
         } else if !library, canScan {
-            let camera = VNDocumentCameraViewController()
-            camera.delegate = scanner
-            camera.modalPresentationStyle = .fullScreen
-            controller = camera
+            NSLog("Fotos: Scanner%@", camera ? " (keine Kamera für ein gewöhnliches Foto)" : "")
+            let scan = VNDocumentCameraViewController()
+            scan.delegate = scanner
+            scan.modalPresentationStyle = .fullScreen
+            controller = scan
         } else {
             var config = PHPickerConfiguration()
             config.filter = .images

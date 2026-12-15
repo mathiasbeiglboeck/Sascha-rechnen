@@ -32,8 +32,9 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
   die Verformung auf einem iPadOS, zoomt einfach die Seite. Paket 335 (c33ddb1, BNSelectionGlow deselect), Testrunden
   test/lasso-zoom/rc-runde*.md.
 - **Vortragsmodus** (Wunsch 15.12., Mathias' App): In LaTeX-Dokumenten steht in der Leiste eine **Kamera**. Antippen
-  öffnet den Scanner des Systems für Tafel oder Folien (mehrere Fotos nacheinander, gerade gerückt), lange drücken
-  bietet auch ein gewöhnliches Foto (das ganze Bild), Fotos aus der Mediathek und „Talk Mode“. Danach auf die Stelle
+  öffnet die Kamera ohne Blitz (ein Foto, das ganze Bild; der Blitz war im Vortrag zu auffällig), lange drücken bietet
+  auch den Scanner des Systems für Tafel oder Folien (mehrere Fotos nacheinander, gerade gerückt; sein Blitz steht auf
+  Automatik und lässt sich nur in ihm abschalten), Fotos aus der Mediathek und „Talk Mode“. Danach auf die Stelle
   tippen, an die der Inhalt soll, oder „At the End“: Der Claude des Projekts schreibt ihn in die .tex, am Ende in einen
   Abschnitt „Talk notes“ (vor Literaturverzeichnis und Anhang). Wer keine Stelle wählt (neue Fotos, ein anderes
   Werkzeug, Dokument zu, iPad gesperrt), bekommt die Fotos ans Ende; nur „Cancel“ verwirft sie. Mit Talk Mode (gefüllte

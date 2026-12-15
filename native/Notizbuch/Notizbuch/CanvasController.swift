@@ -5315,8 +5315,8 @@ extension CanvasController {
     }
 
     /// Kamera in der Leiste: Fotos aufnehmen (der Scanner des Systems, mit `library` aus der Mediathek, mit `camera`
-    /// ein gewöhnliches Foto), dann auf die Stelle tippen, an die ihr Inhalt soll. Der Claude des Projekts schreibt ihn
-    /// dort in die .tex (Frage mit mode "fotos"), der Mac setzt neu; was auf der Seite steht, bleibt.
+    /// ein gewöhnliches Foto ohne Blitz), dann auf die Stelle tippen, an die ihr Inhalt soll. Der Claude des Projekts
+    /// schreibt ihn dort in die .tex (Frage mit mode "fotos"), der Mac setzt neu; was auf der Seite steht, bleibt.
     ///
     /// Vortragsmodus (Mathias' App): Neben der Bitte steht „At the End“ (Abschnitt „Talk notes“ am Ende), mit `atEnd`
     /// (Talk Mode) gehen die Fotos ohne Nachfrage gleich dorthin. Er fotografiert weiter, während Claude arbeitet: Die

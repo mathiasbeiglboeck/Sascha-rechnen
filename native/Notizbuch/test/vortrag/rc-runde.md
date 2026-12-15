@@ -2,9 +2,9 @@
 
 Branch `claude/project-thread-xadyxj` (commit given in the job, or newer). New in Mathias' app (wish of 15.12.):
 
-- In a LaTeX document the toolbar shows a camera (after the share icon). Tap: the system's document scanner for board
-  or slides; long press: "Scan Board or Slides", "Take Photo", "Choose Photos" and the toggle "Talk Mode: Always at the
-  End" (filled camera when on).
+- In a LaTeX document the toolbar shows a camera (after the share icon). Tap: the ordinary camera without flash (no
+  camera in the simulator: the system's document scanner); long press: "Take Photo (No Flash)", "Scan Board or Slides
+  (May Flash)", "Choose Photos" and the toggle "Talk Mode: Always at the End" (filled camera when on).
 - After the photos a bar asks "Tap where the content of the photo should go" with the buttons "At the End" and
   "Cancel". A tap on the page → the project's Claude inserts the content there (ask mode "fotos", vortrag "stelle").
   "At the End" → into a section "Talk notes" at the end (vortrag "ende"). Without a choice (new photos, another tool,
@@ -132,8 +132,9 @@ asks to app.log (status, page, pv, mode, vortrag).
 - 4a `open folder?name=Seminar`, then `open open?id=$DOC` (if app.log says "open: kein Dokument": `open docs` and take
   the id of "main" in Seminar from app.log), then `open tool?mode=pen&edit` → screenshot `v01-toolbar`. Expected: a
   camera icon right after the share icon; the whole toolbar fits on the screen (nothing cut off at the right end).
-- 4b Long-press the camera icon (click and hold ~1 s) → a menu with "Scan Board or Slides", "Take Photo", "Choose
-  Photos", a divider and "Talk Mode: Always at the End" (no check mark) → screenshot `v02-menu` → tap outside.
+- 4b Long-press the camera icon (click and hold ~1 s) → a menu with "Take Photo (No Flash)", "Scan Board or Slides
+  (May Flash)", "Choose Photos", a divider and "Talk Mode: Always at the End" (no check mark) → screenshot `v02-menu` →
+  tap outside.
 - 4c `open photos?n=1&board` → within ~2 s a bar at the top: "Tap where the content of the photo should go" with the
   buttons "At the End" (filled) and "Cancel" → screenshot `v03-prompt`.
 - 4d Tap "At the End" (click in the simulator) → the bar disappears, the note "Claude is adding the photo to the Talk
@@ -179,7 +180,7 @@ number may be lower than stated (e.g. 2 instead of 3): that is fine, as long as 
 - 6b Add a picture to the simulator's photo library (from `$W`, never from `$OUT` under ~/Documents):
   `cp $OUT/v03-prompt.png $W/ && xcrun simctl addmedia $SIM $W/v03-prompt.png`. Long-press the
   camera → "Choose Photos" → pick that picture → Add → no bar; note "… to the Talk notes at the end"; the number "1"
-  → screenshot `v15-talkmode-sent`. (A short tap on the camera opens the scanner, which asks for the camera: don't use
+  → screenshot `v15-talkmode-sent`. (A short tap on the camera opens the camera, in the simulator the scanner, which asks for the camera: don't use
   it here; if it opens anyway, Cancel and Don't Allow.)
 - 6c Long-press the camera → tap "Talk Mode: Always at the End" again → plain camera icon (Talk Mode off) →
   screenshot `v16-talkmode-off`. Wait until the number is gone.

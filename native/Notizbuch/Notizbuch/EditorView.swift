@@ -709,19 +709,20 @@ struct ToolBar: View {
         .accessibilityLabel("Text from Photos")
     }
 
-    /// Mathias' App, Vortragsmodus (Wunsch 15.12.): Antippen öffnet den Scanner (Tafel oder Folien, mehrere Fotos
-    /// nacheinander, gerade gerückt). Lange drücken: auch ein gewöhnliches Foto (das ganze Bild, falls der Scanner falsch
-    /// zuschneidet), Fotos aus der Mediathek und „Talk Mode“ (die Fotos gehen ohne Nachfrage ans Ende, gefüllte Kamera).
-    /// Ohne Talk Mode tippt er danach auf die Stelle oder auf „At the End“. Daneben die Zahl der Fotoaufträge, an denen
-    /// Claude noch arbeitet
+    /// Mathias' App, Vortragsmodus (Wunsch 15.12.): Antippen öffnet die Kamera ohne Blitz (ein Foto, das ganze Bild; der
+    /// Blitz des Scanners war im Vortrag zu auffällig, Wunsch 15.12. abends). Lange drücken: auch der Scanner (Tafel oder
+    /// Folien, mehrere Fotos nacheinander, gerade gerückt; sein Blitz steht auf Automatik, abschalten nur in ihm selbst),
+    /// Fotos aus der Mediathek und „Talk Mode“ (die Fotos gehen ohne Nachfrage ans Ende, gefüllte Kamera). Ohne Talk Mode
+    /// tippt er danach auf die Stelle oder auf „At the End“. Daneben die Zahl der Fotoaufträge, an denen Claude noch
+    /// arbeitet
     private func talkPhotoButton(_ wide: Bool) -> some View {
         HStack(spacing: 4) {
             Menu {
-                Button { tools.canvas?.startPhotoText(atEnd: tools.talkMode) } label: {
-                    Label("Scan Board or Slides", systemImage: "doc.viewfinder")
-                }
                 Button { tools.canvas?.startPhotoText(camera: true, atEnd: tools.talkMode) } label: {
-                    Label("Take Photo", systemImage: "camera")
+                    Label("Take Photo (No Flash)", systemImage: "camera")
+                }
+                Button { tools.canvas?.startPhotoText(atEnd: tools.talkMode) } label: {
+                    Label("Scan Board or Slides (May Flash)", systemImage: "doc.viewfinder")
                 }
                 Button { tools.canvas?.startPhotoText(library: true, atEnd: tools.talkMode) } label: {
                     Label("Choose Photos", systemImage: "photo.on.rectangle")
@@ -733,7 +734,7 @@ struct ToolBar: View {
             } label: {
                 Image(systemName: tools.talkMode ? "camera.fill" : "camera").cell(wide)
             } primaryAction: {
-                tools.canvas?.startPhotoText(atEnd: tools.talkMode)
+                tools.canvas?.startPhotoText(camera: true, atEnd: tools.talkMode)
             }
             .accessibilityLabel("Photos from a Talk")
             // Außerhalb des Menüs: dessen Beschriftung zeigt nur Symbole (wie die Zahl der Gäste beim Teilen)
