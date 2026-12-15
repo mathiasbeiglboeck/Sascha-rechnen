@@ -19,6 +19,11 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// Hinweis mit eigener Anzeigedauer; leerer Text blendet ihn aus
     var onFlashTimed: (String, Double) -> Void = { _, _ in }
     var onGuests: (Int?) -> Void = { _ in }
+    /// Walters App (Wunsch 15.12.): Ist das Dokument aus LaTeX gesetzt? Dann zeigt die Leiste die Kamera (Text von
+    /// Fotos von Papierzetteln, PaperPhotos.swift); gemeldet mit jedem neuen PDF
+    var onLaTeX: (Bool) -> Void = { _ in }
+    /// Text von Fotos: die Bitte, auf die Stelle zu tippen (nil: keine mehr)
+    var onPhotoPrompt: (String?) -> Void = { _ in }
     /// Für die offene Seitenübersicht: fremde Striche oder Seitenänderungen sind angekommen
     var onPagesChanged: (() -> Void)?
 
@@ -32,6 +37,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             guard pdf !== oldValue else { return }
             linksChanged()
             findPDFChanged()
+            photoTextChanged()
         }
     }
     /// Ob `pdf` vom Helfer aus LaTeX gesetzt ist (einmal je PDF nachgesehen). Nie in einer Kopie: Ihr PDF trägt die
@@ -104,6 +110,10 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private let askOverlay = AskOverlay()
     /// Was Claude bei „Claude schreiben lassen“ ins Dokument geschrieben hat: über den Seiten, unter der Tinte
     private let notesOverlay = NotesOverlay()
+    /// Text von Fotos (Walters Wunsch 15.12.): die Fotos der Zettel (JPEG), bis er auf die Stelle getippt hat, an die
+    /// ihr Text soll (nil: keine). Solange zeichnet nichts, und Antippen mit Pencil oder Finger wählt die Stelle
+    private var photoPlacement: [Data]?
+    private let photoTap = UITapGestureRecognizer()
     /// Lücken in LaTeX-Dokumenten (Gaps.swift): Streifen unter der Tinte, Knöpfe „Typeset“ und „×“ darüber
     private let gapOverlay = GapOverlay()
     /// Stand der Lücken am Server (nil: noch nicht geholt, oder kein LaTeX-Dokument)
@@ -301,6 +311,10 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         askTap.delegate = self
         askTap.addTarget(self, action: #selector(handleAskTap(_:)))
         canvas.addGestureRecognizer(askTap)
+        // Text von Fotos: Antippen der Stelle, nur solange er sie wählt (photoPlacement)
+        photoTap.addTarget(self, action: #selector(handlePhotoTap(_:)))
+        photoTap.isEnabled = false
+        canvas.addGestureRecognizer(photoTap)
         // Erst nach der Änderung zeichnen (nicht mitten darin): Was dabei passiert, darf die Fragen wieder ändern
         askWatch = sync.asks.$revisions
             .map { [id = doc.id] in $0[id] ?? 0 }
@@ -491,6 +505,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// bevor die nächste Leinwand öffnet. Ihr späteres Verschwinden ändert dann nichts mehr
     func leave() {
         left = true
+        cancelPhotoPlacement()
         detach()
         // Die Seitenübersicht gehört jetzt zum nächsten Tab (ihr Rückruf hielte sonst diese Leinwand fest)
         onPagesChanged = nil
@@ -1082,6 +1097,12 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // nach dem Radieren gleich erledigen. Nach dem Doppeltippen schwebt er meist noch; dann wartet es, bis er weg
         // ist (siehe redrawInkSoon)
         if erasing, mode != .eraser, !usingTool, !inkSettling, !pencilNear, redrawWork != nil { redrawInkNow() }
+        // Ein anderes Werkzeug (Leiste, Pencil), während er die Stelle für den Text von Fotos wählt: Er will doch
+        // schreiben, die Fotos fallen weg
+        if photoPlacement != nil {
+            let before: ToolMode = erasing ? .eraser : lasso ? .lasso : pointing ? .pointer : .pen
+            if mode != before || viewOnly != self.viewOnly { cancelPhotoPlacement(apply: false) }
+        }
         self.viewOnly = viewOnly
         inkColor = color
         inkWidth = width
@@ -1161,6 +1182,16 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             cancelLinkHold()
             cancelLinkPresentation()
         }
+        // Text von Fotos: Bis er auf die Stelle getippt hat, zeichnet, radiert und wählt nichts (der Pencil tippt nur)
+        let placing = photoPlacement != nil
+        if placing {
+            canvas.drawingGestureRecognizer.isEnabled = false
+            eraserGesture.isEnabled = false
+            pointerGesture.isEnabled = false
+            lassoTracker.isEnabled = false
+            selectionPinch.isEnabled = false
+        }
+        photoTap.isEnabled = placing
     }
 
     /// PencilKits eigene Schwebe-Gesten, solange der Radierer sie abgeschaltet hat
@@ -3382,6 +3413,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// Finger am iPhone)
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard gestureRecognizer === askTap else { return true }
+        // Er wählt die Stelle für den Text von Fotos: Antippen gilt dafür, auch auf einer Markierung
+        if photoPlacement != nil { return false }
         let toolOwns = (erasing || pointing) && !viewOnly && (!isPad || touch.type == .pencil)
         guard !toolOwns else { return false }
         // Kann diese Berührung zeichnen, wartet PencilKit kurz, ob es ein Antippen wird; der Rand um die Markierung
@@ -4584,6 +4617,27 @@ extension CanvasController {
             lassoBegan()
             lassoEnded(path)
             log("infinity: Seite \(n), Mitte \(Int(cx - frame.minX)), \(Int(cy - frame.minY)), Breite \(Int(2 * half))")
+        case "/photos":
+            // Text von Fotos ohne Kamera (Simulator): &n=2 Zettel mit Schreibschrift, dann wie nach dem Scanner die
+            // Bitte, auf die Stelle zu tippen; &cancel bricht ab (wie „Cancel“)
+            if has("cancel") {
+                cancelPhotoPlacement()
+                return log("photos: abgebrochen")
+            }
+            let n = value("n").flatMap { Int($0) } ?? 2
+            photosTaken(PaperPhotos.samples(n))
+            log("photos: \(n) Zettel")
+        case "/phototap":
+            // Antippen der Stelle für den Text von Fotos: &page=0&x=100&y=200 (Seitenpunkte auf der Seite)
+            guard let photos = photoPlacement else { return log("phototap: keine Fotos") }
+            guard k > 0, let n = value("page").flatMap({ Int($0) }), layout.frames.indices.contains(n) else {
+                return log("phototap: keine solche Seite")
+            }
+            let frame = layout.frames[n]
+            let x = frame.minX + CGFloat(value("x").flatMap { Double($0) } ?? 100)
+            let y = frame.minY + CGFloat(value("y").flatMap { Double($0) } ?? 200)
+            placePhotoText(photos, at: CGPoint(x: x, y: y))
+            log("phototap: Seite \(n), \(Int(x - frame.minX)), \(Int(y - frame.minY))")
         case "/card":
             guard let id = pick() else { return log("card: keine Frage") }
             showAnswer(id)
@@ -5211,6 +5265,158 @@ extension CanvasController {
                 self.reloadGapMarks()
                 self.onFlashTimed(SyncEngine.gapErrorText(error), 3)
             }
+        }
+    }
+}
+
+// MARK: Text von Fotos (Walters Wunsch 15.12.)
+
+extension CanvasController {
+    /// Walters App: die Kamera in der Leiste nur bei LaTeX-Dokumenten (nach jedem neuen PDF gemeldet)
+    fileprivate func photoTextChanged() {
+        guard Edition.isWalter else { return }
+        let latex = isLaTeXDocument
+        DispatchQueue.main.async { [weak self] in self?.onLaTeX(latex) }
+    }
+
+    /// Kamera in der Leiste: Fotos von Papierzetteln aufnehmen (der Scanner des Systems, mit `library` aus der
+    /// Mediathek), dann auf die Stelle tippen, an die ihr Text soll. Der Claude des Projekts schreibt ihn dort in die
+    /// .tex (Frage mit mode "fotos"), der Mac setzt neu; was auf der Seite steht, bleibt
+    func startPhotoText(library: Bool = false) {
+        guard sync.isConfigured else {
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
+            return
+        }
+        guard doc.kind == .pdf, isLaTeXDocument else {
+            onFlashTimed("Text from photos goes into LaTeX documents only", 2.5)
+            return
+        }
+        guard !viewOnly else {
+            onFlashTimed("Tap Edit first", 2)
+            return
+        }
+        cancelPhotoPlacement()
+        PaperScanner.present(from: self, library: library) { [weak self] images in
+            self?.photosTaken(images)
+        }
+    }
+
+    /// Die Fotos sind da (leer: abgebrochen): verkleinern, dann auf die Stelle warten
+    fileprivate func photosTaken(_ images: [UIImage]) {
+        guard !images.isEmpty, !left else { return }
+        onFlashTimed("Preparing \(PaperPhotos.named(images.count)) …", 8)
+        Task { [weak self] in
+            let jpegs = await Task.detached(priority: .userInitiated) { PaperPhotos.jpegs(images) }.value
+            guard let self, !self.left else { return }
+            guard !jpegs.isEmpty else {
+                self.onFlashTimed("Could not read the photos", 2.5)
+                return
+            }
+            self.onFlashTimed("", 0)
+            self.photoPlacement = jpegs
+            self.applyTool()
+            self.showPhotoPrompt("Tap where the text from \(PaperPhotos.named(jpegs.count)) should go")
+            #if DEBUG
+            NSLog("Fotos-Debug: %d Fotos bereit (%d KB), warte auf die Stelle", jpegs.count,
+                  jpegs.reduce(0) { $0 + $1.count } / 1024)
+            #endif
+        }
+    }
+
+    /// „Cancel“ neben der Bitte, ein anderes Werkzeug oder die Leinwand geht zu: Die Fotos fallen weg
+    func cancelPhotoPlacement(apply: Bool = true) {
+        guard photoPlacement != nil else { return }
+        photoPlacement = nil
+        if apply { applyTool() }
+        showPhotoPrompt(nil)
+    }
+
+    /// Nie mitten in einer Änderung der Ansicht (apply kommt aus SwiftUI); auch, wenn die Leinwand inzwischen zu ist
+    private func showPhotoPrompt(_ text: String?) {
+        let prompt = onPhotoPrompt
+        DispatchQueue.main.async { prompt(text) }
+    }
+
+    @objc fileprivate func handlePhotoTap(_ g: UITapGestureRecognizer) {
+        guard g.state == .ended, let photos = photoPlacement else { return }
+        let s = k * canvas.zoomScale
+        guard s > 0, !layout.frames.isEmpty else { return }
+        let p = g.location(in: canvas)
+        placePhotoText(photos, at: CGPoint(x: p.x / s, y: p.y / s))
+    }
+
+    /// Die Stelle für den Text: `point` in Seitenpunkten (alle Seiten untereinander). Die Frage geht wie Ask an den
+    /// Claude des Projekts, mit den Fotos daneben (foto-1.jpg …), dem Bild der Stelle (pink umrandet) und der Seite
+    fileprivate func placePhotoText(_ photos: [Data], at point: CGPoint) {
+        guard k > 0, !layout.frames.isEmpty else { return }
+        let page = layout.page(at: point.y)
+        let frame = layout.frames[page]
+        guard frame.insetBy(dx: -12, dy: -12).contains(point) else {
+            onFlashTimed("Tap on a page", 1.5)
+            return
+        }
+        // Die Stelle: ein Kästchen um den Punkt, etwa eine Zeile hoch, auf der Seite
+        let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+        let spot = CGRect(x: local.x - 20, y: local.y - 12, width: 40, height: 24)
+            .intersection(CGRect(origin: .zero, size: frame.size))
+        guard !spot.isNull, !spot.isEmpty else {
+            onFlashTimed("Tap on a page", 1.5)
+            return
+        }
+        photoPlacement = nil
+        applyTool()
+        showPhotoPrompt(nil)
+        askOverlay.flash(spot.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -4, dy: -4))
+
+        let toCanvas = CGAffineTransform(scaleX: k, y: k)
+        let strokes = canvas.drawing.strokes
+        let context = InfinityGesture.context(around: spot, pageSize: frame.size)
+        // Auf dem Bild der ganzen Seite ist die Stelle umrandet wie sonst die Frage
+        let outline = [CGPoint(x: spot.minX - 2, y: spot.minY - 2), CGPoint(x: spot.maxX + 2, y: spot.minY - 2),
+                       CGPoint(x: spot.maxX + 2, y: spot.maxY + 2), CGPoint(x: spot.minX - 2, y: spot.maxY + 2)]
+        let span = PageExport.contextSpan(around: page, count: layout.frames.count, effort: "quick")
+        let spanArea = layout.frames[span.lowerBound].union(layout.frames[span.upperBound]).applying(toCanvas)
+        let snap = PageExport(frames: layout.frames, pdf: pdf,
+                              ink: PKDrawing(strokes: strokes.filter { $0.renderBounds.intersects(spanArea) })
+                                  .transformed(using: toPage))
+        let pageNotes = settledNotes(pages: page...page), spanNotes = settledNotes(pages: span)
+        let ask = Ask(id: UUID().uuidString, status: "local",
+                      anchor: AskAnchor(page: page, x: Double(spot.minX), y: Double(spot.minY),
+                                        w: Double(spot.width), h: Double(spot.height)),
+                      pv: currentPagesVersion, effort: "quick", created: Date().timeIntervalSince1970,
+                      from: isPad ? "iPad" : "iPhone", mode: "fotos")
+        let folder = sync.asks.imageFolder(doc.id, ask.id)
+        let asks = sync.asks, id = doc.id
+        // Hinweise auch, wenn diese Leinwand inzwischen zu ist (Tab gewechselt)
+        let flash = onFlashTimed
+        Task {
+            let background = BackgroundWork("Fotos an Claude vorbereiten")
+            defer { background.end() }
+            var e = snap
+            e.notes = await pageNotes()
+            let export = e
+            do {
+                try await PageExport.run {
+                    let question = export.meaningJPEG(page: page, spot: spot, context: context,
+                                                      caption: PaperPhotos.caption)
+                    let pageImage = export.askPageJPEG(page: page, lasso: outline)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    for (i, photo) in photos.enumerated() {
+                        try photo.write(to: folder.appendingPathComponent("foto-\(i + 1).jpg"), options: .atomic)
+                    }
+                    try question.write(to: folder.appendingPathComponent("question.jpg"), options: .atomic)
+                    try pageImage.write(to: folder.appendingPathComponent("page.jpg"), options: .atomic)
+                }
+                // Die Markierung gleich; hinauf geht die Frage, sobald die Seiten um sie fertig sind
+                asks.add(id, ask, preparing: true)
+                flash("Claude is typing the text from \(PaperPhotos.named(photos.count)) here", 2.5)
+            } catch {
+                flash("Could not prepare the photos: \(error.localizedDescription)", 3)
+                return
+            }
+            e.notes = await spanNotes()
+            await PageExport.writeContext(e, span: span, question: page, pv: ask.pv, effort: "quick", to: folder)
+            asks.prepared(id, ask.id)
         }
     }
 }

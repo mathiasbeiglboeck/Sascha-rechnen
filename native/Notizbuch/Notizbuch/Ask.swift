@@ -62,7 +62,8 @@ struct Ask: Codable, Identifiable, Equatable {
     var from: String?
     var v: Int?
     /// "write": Annotate („Claude schreiben lassen“), die Antwort kommt mit Notizen fürs Dokument; in LaTeX-Dokumenten
-    /// Edit (die Quelle ändern, keine Notizen). "annotate": Annotate in LaTeX-Dokumenten. "suggest": Suggestion
+    /// Edit (die Quelle ändern, keine Notizen). "annotate": Annotate in LaTeX-Dokumenten. "suggest": Suggestion.
+    /// "fotos": Text von Fotos von Papierzetteln an dieser Stelle einfügen (Walters Wunsch 15.12., PaperPhotos.swift)
     var mode: String?
     /// Notizen auf den Seiten (nur bei mode "write" oder "annotate", sobald beantwortet)
     var notes: [AskNote]?
@@ -664,11 +665,17 @@ final class AskStore: ObservableObject {
                 continue
             }
             let context = Self.context(in: folder, for: ask)
+            // Text von Fotos (Walters Wunsch 15.12.): die Fotos der Zettel daneben
+            let fotos = ask.mode == "fotos" ? Self.photos(in: folder) : []
+            if ask.mode == "fotos" && fotos.isEmpty {
+                fail(doc, ask.id, "The photos are missing. Please take them again.")
+                continue
+            }
             let list: SyncEngine.AskList
             do {
-                if context?.pdf != nil { uploadingPages.insert(doc) }
+                if context?.pdf != nil || !fotos.isEmpty { uploadingPages.insert(doc) }
                 defer { uploadingPages.remove(doc) }
-                list = try await upload(doc, ask, question: question, page: page, context: context)
+                list = try await upload(doc, ask, question: question, page: page, context: context, fotos: fotos)
             } catch {
                 switch Self.classify(error) {
                 case .tooMany:
@@ -750,6 +757,16 @@ final class AskStore: ObservableObject {
         return nil
     }
 
+    /// Die Fotos von Papierzetteln neben einer Frage mit mode "fotos": foto-1.jpg, foto-2.jpg … (der Reihe nach)
+    private static func photos(in folder: URL) -> [Data] {
+        var photos: [Data] = []
+        while photos.count < PaperPhotos.maxCount,
+              let data = try? Data(contentsOf: folder.appendingPathComponent("foto-\(photos.count + 1).jpg")) {
+            photos.append(data)
+        }
+        return photos
+    }
+
     /// Die Seiten um die Frage (pages.json, bei Tinte daneben auch pages.pdf), wenn sie noch zu ihrer Stelle passen:
     /// Rückten die Seiten seither, stimmen ihre Nummern nicht mehr, dann geht die Frage ohne sie
     private static func context(in folder: URL, for ask: Ask) -> SyncEngine.AskPages? {
@@ -763,13 +780,13 @@ final class AskStore: ObservableObject {
 
     /// Eine neue Frage hinauf; ist ihr Dokument noch nicht am Server, erst die Bibliothek abgleichen
     private func upload(_ doc: UUID, _ ask: Ask, question: Data, page: Data,
-                        context: SyncEngine.AskPages?) async throws -> SyncEngine.AskList {
+                        context: SyncEngine.AskPages?, fotos: [Data]) async throws -> SyncEngine.AskList {
         do {
-            return try await sync.uploadAsk(doc, ask, question: question, page: page, context: context)
+            return try await sync.uploadAsk(doc, ask, question: question, page: page, context: context, fotos: fotos)
         } catch {
             guard case .noDoc = Self.classify(error) else { throw error }
             await sync.syncLibrary()
-            return try await sync.uploadAsk(doc, ask, question: question, page: page, context: context)
+            return try await sync.uploadAsk(doc, ask, question: question, page: page, context: context, fotos: fotos)
         }
     }
 

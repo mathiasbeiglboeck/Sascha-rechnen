@@ -57,6 +57,11 @@ final class ToolState: ObservableObject {
     }
     /// Kurzer Hinweis, wenn bei ausgeblendeten Menüs das Werkzeug wechselt
     @Published var flash: String?
+    /// Walters App (Wunsch 15.12.): Das Dokument auf der Leinwand ist aus LaTeX gesetzt, die Leiste zeigt die Kamera für
+    /// Text von Fotos von Papierzetteln (PaperPhotos.swift)
+    @Published var photoText = false
+    /// Nach den Fotos: die Bitte, auf die Stelle zu tippen, an die ihr Text soll (mit „Cancel“); nil: keine
+    @Published var photoPrompt: String?
     /// Zahl der Gäste, die gerade live zusehen (nil = nicht geteilt)
     @Published var guests: Int?
     /// Seitenübersicht (drei Spalten) ist offen
@@ -90,6 +95,8 @@ final class ToolState: ObservableObject {
         findShown = false
         findStatus = FindStatus()
         guests = nil
+        photoText = false
+        photoPrompt = nil
         if UIDevice.current.userInterfaceIdiom == .phone { viewOnly = true }
     }
 
@@ -271,6 +278,13 @@ struct EditorView: View {
                             .padding(.top, flashTop)
                             .transition(.opacity)
                     }
+                    // Text von Fotos: Bitte, auf die Stelle zu tippen (unter einem Hinweis, wenn einer steht)
+                    if let prompt = tools.photoPrompt {
+                        PhotoPrompt(text: prompt) { tools.canvas?.cancelPhotoPlacement() }
+                            .padding(.horizontal, 16)
+                            .padding(.top, flashTop + (tools.flash == nil ? 0 : 44))
+                            .transition(.opacity)
+                    }
                 }
             }
             // Minimalmenü am linken Rand: wie die Leiste aus mit dem Datum und dem Drücken am Pencil Pro
@@ -323,6 +337,7 @@ struct EditorView: View {
         .animation(.easeOut(duration: 0.2), value: tools.barHidden)
         .animation(.easeOut(duration: 0.2), value: tools.menuCollapsed)
         .animation(.easeOut(duration: 0.2), value: tools.flash)
+        .animation(.easeOut(duration: 0.2), value: tools.photoPrompt)
         .animation(.easeOut(duration: 0.2), value: tabsShown)
         .animation(.easeOut(duration: 0.15), value: tools.findShown)
         #if DEBUG
@@ -441,6 +456,15 @@ struct CanvasRepresentable: UIViewControllerRepresentable {
             guard let tools, tools.canvas?.doc.id == id, tools.findStatus != status else { return }
             tools.findStatus = status
         }
+        // Text von Fotos (Walters App): Kamera und Bitte nur für das Dokument, das gerade zu sehen ist
+        controller.onLaTeX = { [weak tools] latex in
+            guard let tools, tools.canvas?.doc.id == id, tools.photoText != latex else { return }
+            tools.photoText = latex
+        }
+        controller.onPhotoPrompt = { [weak tools] prompt in
+            guard let tools, tools.canvas?.doc.id == id || prompt == nil, tools.photoPrompt != prompt else { return }
+            tools.photoPrompt = prompt
+        }
         controller.onSqueeze = { [weak tools] in tools?.squeeze() }
         controller.onToggleEraser = { [weak tools] in tools?.toggleEraser() }
         controller.onToggleLasso = { [weak tools] in tools?.toggleLasso() }
@@ -536,6 +560,11 @@ struct ToolBar: View {
             Button { tools.canvas?.redo() } label: { Image(systemName: "arrow.uturn.forward").cell(wide) }
             divider
             shareMenu(wide)
+            // Text von Fotos von Papierzetteln, nur in Walters App und in LaTeX-Dokumenten (Wunsch 15.12.)
+            if Edition.isWalter && tools.photoText {
+                divider
+                photoButton(wide)
+            }
             if UIDevice.current.userInterfaceIdiom == .phone {
                 divider
                 Button { tools.viewOnly = true } label: { Image(systemName: "eye").cell(wide) }
@@ -605,6 +634,24 @@ struct ToolBar: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+    }
+
+    /// Kamera: Antippen öffnet den Scanner für Papierzettel, lange drücken bietet auch Fotos aus der Mediathek an. Danach
+    /// tippt er auf die Stelle, an die der Text soll (CanvasController.startPhotoText)
+    private func photoButton(_ wide: Bool) -> some View {
+        Menu {
+            Button { tools.canvas?.startPhotoText() } label: {
+                Label("Scan Paper Notes", systemImage: "doc.viewfinder")
+            }
+            Button { tools.canvas?.startPhotoText(library: true) } label: {
+                Label("Choose Photos", systemImage: "photo.on.rectangle")
+            }
+        } label: {
+            Image(systemName: "camera").cell(wide)
+        } primaryAction: {
+            tools.canvas?.startPhotoText()
+        }
+        .accessibilityLabel("Text from Photos")
     }
 
     private func shareMenu(_ wide: Bool) -> some View {
@@ -805,6 +852,29 @@ struct ToolBar: View {
             }
         }
         return Image(uiImage: image.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
+    }
+}
+
+/// Text von Fotos (Walters Wunsch 15.12.): Bitte, auf die Stelle zu tippen, an die der Text der Zettel soll, mit
+/// „Cancel“
+struct PhotoPrompt: View {
+    let text: String
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "hand.point.up.left")
+            Text(text)
+                .font(.callout.weight(.medium))
+                .multilineTextAlignment(.leading)
+            Button("Cancel", action: onCancel)
+                .font(.callout.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 7)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
     }
 }
 

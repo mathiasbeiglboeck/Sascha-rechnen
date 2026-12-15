@@ -39,6 +39,15 @@ struct LibraryView: View {
     /// Name einer neuen LaTeX-Datei im geöffneten iCloud-Projekt
     @State private var askingTexName = false
     @State private var texName = ""
+    /// Walters App (Wunsch 15.12.): ein neues LaTeX-Dokument aus Fotos von Papierzetteln. Erst der Name, dann der
+    /// Scanner (mit `photoLibrary` die Fotos der Mediathek); Claude schreibt es am Mac
+    @State private var askingPhotoTexName = false
+    @State private var photoTexName = ""
+    @State private var photoLibrary = false
+    /// Die Fotos gehen gerade hinauf
+    @State private var sendingPhotos = false
+    /// Fotos, die nicht hinaufgingen: „Try Again“ schickt sie noch einmal, ohne neue Fotos
+    @State private var unsentPhotos: UnsentPhotos?
     /// Ordner, dessen „Share with …“ offen ist
     @State private var sharing: String?
     /// Kurzer Hinweis unten (verschwindet nach ein paar Sekunden), etwa nach einem Auftrag an den Mac
@@ -227,6 +236,22 @@ struct LibraryView: View {
                             askingTexName = true
                         } label: { Label("New LaTeX Document", systemImage: "doc.text") }
                     }
+                    // Walters App: ein neues LaTeX-Dokument aus Fotos von Papierzetteln (Antippen: Scanner, lange
+                    // drücken: auch Fotos aus der Mediathek)
+                    if Edition.isWalter && store.isIcloudProject(currentFolder) {
+                        Menu {
+                            Button { askPhotoTexName(library: false) } label: {
+                                Label("Scan Paper Notes", systemImage: "doc.viewfinder")
+                            }
+                            Button { askPhotoTexName(library: true) } label: {
+                                Label("Choose Photos", systemImage: "photo.on.rectangle")
+                            }
+                        } label: {
+                            Label("New LaTeX Document from Photos", systemImage: "camera")
+                        } primaryAction: {
+                            askPhotoTexName(library: false)
+                        }
+                    }
                     Button { importing = true } label: { Label("Import PDF or Markdown", systemImage: "doc.badge.plus") }
                     Button {
                         tabs.open(store.createNotebook(inFolder: currentFolder))
@@ -270,6 +295,22 @@ struct LibraryView: View {
                     Task { await sync.syncLibrary() }
                     return
                 }
+                #if DEBUG
+                // Nur für Tests im Simulator (ohne Kamera): notizbuch://debug/texfromphotos?name=<Titel>&n=2 wie „New
+                // LaTeX Document from Photos“ im geöffneten Ordner, mit n Zetteln in Schreibschrift
+                if url.scheme == "notizbuch", url.host == "debug", url.path == "/texfromphotos" {
+                    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    let name = items.first(where: { $0.name == "name" })?.value ?? "Notes from Photos"
+                    let n = items.first(where: { $0.name == "n" })?.value.flatMap { Int($0) } ?? 2
+                    guard let folder = currentFolder else {
+                        NSLog("Bibliothek-Debug: texfromphotos: kein Ordner offen")
+                        return
+                    }
+                    NSLog("Bibliothek-Debug: texfromphotos „%@“ in %@, %d Zettel", name, folder, n)
+                    photosTaken(PaperPhotos.samples(n), folder: folder, name: name)
+                    return
+                }
+                #endif
                 // Nur für Tests im Simulator: notizbuch://debug/import?file=<Name in Dokumente> wie „Öffnen in“
                 if url.scheme == "notizbuch", url.host == "debug", url.path == "/import",
                    let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
@@ -442,9 +483,30 @@ struct LibraryView: View {
                 Text("The Mac creates the .tex file from the template in the iCloud folder and typesets it. "
                      + "It shows up here a few seconds later.")
             }
+            .alert("New LaTeX Document from Photos", isPresented: $askingPhotoTexName) {
+                TextField("Name", text: $photoTexName)
+                Button("Cancel", role: .cancel) {}
+                Button(photoLibrary ? "Choose Photos" : "Take Photos") { takePhotosForTex() }
+            } message: {
+                Text("Photograph your paper notes, one sheet after the other, then tap Save. Claude writes a LaTeX "
+                     + "document from them. It shows up here right away; the text follows a few minutes later.")
+            }
+            .alert("Photos Not Sent", isPresented: Binding(get: { unsentPhotos != nil && !sendingPhotos },
+                                                         set: { if !$0 { unsentPhotos = nil } })) {
+                Button("Cancel", role: .cancel) { unsentPhotos = nil }
+                Button("Try Again") {
+                    if let unsent = unsentPhotos { sendPhotosForTex(unsent.photos, folder: unsent.folder, name: unsent.name) }
+                }
+            } message: {
+                Text(unsentPhotos?.error ?? "")
+            }
             .overlay {
                 if typesetting > 0 {
                     ProgressView("Typesetting Markdown …")
+                        .padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                } else if sendingPhotos {
+                    ProgressView("Sending photos …")
                         .padding(20)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
@@ -817,6 +879,64 @@ extension LibraryView {
         }
     }
 
+    /// „New LaTeX Document from Photos“: erst der Name (wie bei „New LaTeX Document“)
+    private func askPhotoTexName(library: Bool) {
+        guard sync.isConfigured else {
+            show("Connect first: tap the setup link from Mathias, or paste it under Settings (gear, top left).")
+            return
+        }
+        photoTexName = ""
+        photoLibrary = library
+        askingPhotoTexName = true
+    }
+
+    /// Nach dem Namen der Scanner (oder die Mediathek); erst, wenn die Nachfrage ganz weg ist
+    private func takePhotosForTex() {
+        let raw = photoTexName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = raw.isEmpty ? "Notes from Photos" : raw
+        guard let folder = currentFolder else { return }
+        let library = photoLibrary
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            PaperScanner.present(from: nil, library: library) { images in
+                photosTaken(images, folder: folder, name: name)
+            }
+        }
+    }
+
+    /// Die Fotos sind da (leer: abgebrochen): verkleinern und hinauf
+    private func photosTaken(_ images: [UIImage], folder: String, name: String) {
+        guard !images.isEmpty else { return }
+        sendingPhotos = true
+        Task { @MainActor in
+            let jpegs = await Task.detached(priority: .userInitiated) { PaperPhotos.jpegs(images) }.value
+            guard !jpegs.isEmpty else {
+                sendingPhotos = false
+                show("Could not read the photos.")
+                return
+            }
+            sendPhotosForTex(jpegs, folder: folder, name: name)
+        }
+    }
+
+    /// Schickt die Fotos an den Mac: Er legt „<name>.tex“ im Projekt an (gleich zu sehen, mit einem Hinweis), dann
+    /// schreibt der Claude des Projekts sie aus den Fotos
+    private func sendPhotosForTex(_ photos: [Data], folder: String, name: String) {
+        sendingPhotos = true
+        unsentPhotos = nil
+        let device = UIDevice.current.userInterfaceIdiom == .phone ? "iPhone" : "iPad"
+        Task { @MainActor in
+            defer { sendingPhotos = false }
+            do {
+                try await sync.requestTexFromPhotos(in: folder, name: name, photos: photos, from: device)
+                show("Claude is writing “\(name)” from \(PaperPhotos.named(photos.count)). It shows up here in a moment, "
+                     + "the text a few minutes later.", seconds: 8)
+            } catch {
+                unsentPhotos = UnsentPhotos(folder: folder, name: name, photos: photos,
+                                            error: "“\(name)” was not created: \(SyncEngine.projectErrorText(error))")
+            }
+        }
+    }
+
     private func show(_ text: String, seconds: Double = 5) {
         noticeTask?.cancel()
         notice = text
@@ -1093,4 +1213,12 @@ struct DocCard: View {
             image = store.thumbnail(for: doc, width: 300)
         }
     }
+}
+
+/// Fotos für ein neues LaTeX-Dokument, die nicht hinaufgingen (LibraryView, „Try Again“)
+private struct UnsentPhotos {
+    var folder: String
+    var name: String
+    var photos: [Data]
+    var error: String
 }

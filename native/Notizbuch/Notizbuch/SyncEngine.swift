@@ -1157,14 +1157,12 @@ final class SyncEngine: ObservableObject {
         var pdf: Data?
     }
 
-    /// Neue Frage mit ihren beiden Bildern in einem Aufruf (multipart), dazu die Seiten um sie, wenn es sie gibt (ein
-    /// älterer Server übergeht sie); noch einmal hochladen ändert nichts
-    func uploadAsk(_ doc: UUID, _ ask: Ask, question: Data, page: Data,
-                   context: AskPages? = nil) async throws -> AskList {
+    /// Ein Formular (multipart/form-data) Teil für Teil; Bilder mit Dateinamen: Ohne kämen sie am Server als Text an
+    private struct Multipart {
         let boundary = "BetterNotes-" + UUID().uuidString
         var body = Data()
-        // Bilder mit Dateinamen: Ohne kämen sie am Server als Text an
-        func part(_ name: String, filename: String? = nil, type: String? = nil, _ data: Data) {
+
+        mutating func part(_ name: String, filename: String? = nil, type: String? = nil, _ data: Data) {
             var head = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\""
             if let filename { head += "; filename=\"\(filename)\"" }
             head += "\r\n"
@@ -1172,6 +1170,31 @@ final class SyncEngine: ObservableObject {
             body.append(Data((head + "\r\n").utf8))
             body.append(data)
             body.append(Data("\r\n".utf8))
+        }
+
+        /// Fotos von Papierzetteln (Walters Wunsch 15.12.) als foto-1.jpg …
+        mutating func photos(_ fotos: [Data]) {
+            for (i, foto) in fotos.enumerated() {
+                part("foto", filename: "foto-\(i + 1).jpg", type: "image/jpeg", foto)
+            }
+        }
+
+        var contentType: String { "multipart/form-data; boundary=\(boundary)" }
+
+        mutating func finished() -> Data {
+            body.append(Data("--\(boundary)--\r\n".utf8))
+            return body
+        }
+    }
+
+    /// Neue Frage mit ihren beiden Bildern in einem Aufruf (multipart), dazu die Seiten um sie, wenn es sie gibt (ein
+    /// älterer Server übergeht sie); noch einmal hochladen ändert nichts. `fotos`: bei Text von Fotos (mode "fotos")
+    /// die Fotos der Zettel
+    func uploadAsk(_ doc: UUID, _ ask: Ask, question: Data, page: Data,
+                   context: AskPages? = nil, fotos: [Data] = []) async throws -> AskList {
+        var form = Multipart()
+        func part(_ name: String, filename: String? = nil, type: String? = nil, _ data: Data) {
+            form.part(name, filename: filename, type: type, data)
         }
         struct Meta: Encodable {
             var anchor: AskAnchor
@@ -1184,7 +1207,8 @@ final class SyncEngine: ObservableObject {
             var pages: [Int]?
             /// "write": Annotate, Annotate+ („Claude schreiben lassen“) bzw. im LaTeX-Modus Edit, Edit+; "annotate":
             /// Annotate im LaTeX-Modus; "suggest": Suggestion, Suggestion+ (Vorschlag im LaTeX); "typeset": Typeset
-            /// (Handschrift in die .tex setzen, seit 6.12.). "approve" (CLA) und "discard" (CLX) schickten nur Apps bis 245
+            /// (Handschrift in die .tex setzen, seit 6.12.); "fotos": Text von Fotos an der Stelle einfügen (Walter, 15.12.).
+            /// "approve" (CLA) und "discard" (CLX) schickten nur Apps bis 245
             var mode: String?
             /// Typeset an einer Lücke: deren Kennung
             var luecke: String?
@@ -1198,9 +1222,9 @@ final class SyncEngine: ObservableObject {
              question)
         part("page", filename: "page.jpg", type: "image/jpeg", page)
         if let pdf = context?.pdf { part("pages", filename: AskContext.pdfName, type: "application/pdf", pdf) }
-        body.append(Data("--\(boundary)--\r\n".utf8))
-        let data = try await request("PUT", Self.askPath(doc) + "/" + ask.id, body: body,
-                                     contentType: "multipart/form-data; boundary=\(boundary)", background: true)
+        form.photos(fotos)
+        let data = try await request("PUT", Self.askPath(doc) + "/" + ask.id, body: form.finished(),
+                                     contentType: form.contentType, background: true)
         return try JSONDecoder().decode(AskList.self, from: data)
     }
 
@@ -1248,6 +1272,21 @@ final class SyncEngine: ObservableObject {
     func requestTex(in folder: String, name: String) async throws {
         let body = try JSONEncoder().encode(["name": name])
         _ = try await request("POST", "/api/projekte/\(Self.pathComponent(folder))/tex", body: body)
+    }
+
+    /// Ein neues LaTeX-Dokument `name` im Projekt `folder` aus Fotos von Papierzetteln (Walters Wunsch 15.12.): Der Mac
+    /// legt die .tex an (erst mit einem Hinweis, sie erscheint gleich im Ordner), dann schreibt der Claude des Projekts
+    /// sie aus den Fotos
+    func requestTexFromPhotos(in folder: String, name: String, photos: [Data], from device: String) async throws {
+        struct Meta: Encodable {
+            var name: String
+            var from: String
+        }
+        var form = Multipart()
+        form.part("meta", try JSONEncoder().encode(Meta(name: name, from: device)))
+        form.photos(photos)
+        _ = try await request("POST", "/api/projekte/\(Self.pathComponent(folder))/fotos", body: form.finished(),
+                              contentType: form.contentType, background: true)
     }
 
     /// Einen Projekt-Ordner löschen (Wunsch 10.12., „Dateien beiseitelegen“): Der Mac sichert seine Dokumente (Striche,
