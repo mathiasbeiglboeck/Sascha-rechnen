@@ -5460,17 +5460,17 @@ extension CanvasController {
                               ink: PKDrawing(strokes: strokes.filter { $0.renderBounds.intersects(spanArea) })
                                   .transformed(using: toPage))
         let pageNotes = settledNotes(pages: page...page), spanNotes = settledNotes(pages: span)
-        var ask = Ask(id: UUID().uuidString, status: "local",
+        #if DEBUG
+        let stale = debugStalePhotoPV ? 1 : 0
+        debugStalePhotoPV = false
+        #else
+        let stale = 0
+        #endif
+        let ask = Ask(id: UUID().uuidString, status: "local",
                       anchor: AskAnchor(page: page, x: Double(spot.minX), y: Double(spot.minY),
                                         w: Double(spot.width), h: Double(spot.height)),
-                      pv: currentPagesVersion, effort: "quick", created: Date().timeIntervalSince1970,
+                      pv: currentPagesVersion - stale, effort: "quick", created: Date().timeIntervalSince1970,
                       from: isPad ? "iPad" : "iPhone", mode: "fotos", vortrag: vortrag)
-        #if DEBUG
-        if debugStalePhotoPV {
-            debugStalePhotoPV = false
-            ask.pv -= 1
-        }
-        #endif
         let caption = vortrag == "ende" ? PaperPhotos.talkEndCaption
             : vortrag != nil ? PaperPhotos.talkCaption : PaperPhotos.caption
         let named = PaperPhotos.named(photos.count)
