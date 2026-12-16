@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Notizbuch – Anleitung für Walter</title>
-<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 9.12.2026, rev 17).
+<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 16.12.2026, rev 21).
      PDF: node native/Notizbuch/walter-anleitung/pdf.mjs -->
 <style>
   @page { size: A4; margin: 18mm 18mm 20mm 18mm; }
@@ -27,21 +27,25 @@
   td:first-child { width: 38%; }
   section { break-inside: auto; }
   .keep { break-inside: avoid; }
+  /* Lange Tabelle darf über eine Seite hinausgehen, Zeilen bleiben ganz, der Kopf kommt auf der neuen Seite wieder */
+  table.lang { break-inside: auto; }
+  table.lang tr { break-inside: avoid; }
 </style>
 </head>
 <body>
 
 <h1>Notizbuch – Anleitung für Walter</h1>
-<p class="byline">9. Dezember 2026 · Mathias Beiglböck</p>
+<p class="byline">16. Dezember 2026 · Mathias Beiglböck</p>
 
 <h2>Was das Notizbuch für dich tut</h2>
 <p>Du schreibst mit dem Apple Pencil direkt in dein Paper, und Claude setzt deine Handschrift als LaTeX-Text an genau diese Stelle. Jedes Dokument ist eine LaTeX-Datei, die das Notizbuch als A4-Seiten untereinander zeigt. Die Arbeit im Hintergrund macht ein Mac von Mathias: Er setzt die Dateien, und dort arbeitet auch Claude.</p>
 <ul>
-  <li><strong>Platz schaffen:</strong> zwischen zwei Zeilen eine Lücke öffnen und hineinschreiben.</li>
+  <li><strong>Platz schaffen:</strong> zwischen zwei Zeilen eine Lücke öffnen und hineinschreiben, auch während Claude gerade arbeitet.</li>
   <li><strong>Typeset:</strong> deine Handschrift wird an dieser Stelle zu LaTeX-Text.</li>
   <li><strong>Edit:</strong> Claude ändert den Text nach deiner handschriftlichen Anweisung.</li>
   <li><strong>Annotate:</strong> Claude schreibt Anmerkungen in Handschrift auf die Seite, im Paper an den Rand.</li>
   <li><strong>Ask:</strong> Claude beantwortet eine Frage, die du an den Rand schreibst.</li>
+  <li><strong>Fotos von Zetteln:</strong> Claude tippt handgeschriebene Zettel ab, die du mit dem iPad fotografierst.</li>
   <li><strong>Teilen:</strong> einen Ordner mit Mathias teilen, dann schreibt ihr beide darin.</li>
   <li><strong>Live zeigen:</strong> ein Dokument per Link teilen. Wer den Link hat, sieht im Browser live mit und kann mitschreiben.</li>
 </ul>
@@ -64,11 +68,11 @@
 <p>Das Einrichten dauert etwa fünf Minuten und braucht zwei Dinge von Mathias: eine TestFlight-Einladung und einen persönlichen Einrichtungslink.</p>
 <ol>
   <li>Lade aus dem App Store die App <span class="ui">TestFlight</span> (von Apple).</li>
-  <li>Öffne auf dem iPad Mathias' Einladung (E-Mail von Apple oder Link) und tippe <span class="ui">Accept</span> bzw. <span class="ui">Install</span>. Die App heißt <strong>Notizbuch</strong>.</li>
+  <li>Öffne auf dem iPad Mathias' Einladung (E-Mail von Apple oder Link) und tippe <span class="ui">Accept</span> bzw. <span class="ui">Install</span>. Die App heißt <strong>Notizbuch</strong> und hat ein grünes Symbol, wie eine Tafel.</li>
   <li>Tippe auf dem iPad den Einrichtungslink an, den Mathias dir schickt, etwa in seiner E-Mail in der Mail-App. Das Notizbuch fragt <span class="ui">Sync with This Server?</span>, tippe <span class="ui">Apply</span>. Lässt sich der Link nicht antippen: ihn kopieren, im Notizbuch links oben auf das Zahnrad tippen, unter <span class="ui">Setup Link</span> auf <span class="ui">Paste</span> und dann auf <span class="ui">Apply</span>.</li>
   <li>Die Einstellungen gehen auf. Unter <span class="ui">Account</span> steht dein Name; dann kannst du sie schließen.</li>
 </ol>
-<p>Der Einrichtungslink enthält deinen persönlichen Schlüssel: Gib ihn nicht weiter. Neue Versionen kommen über TestFlight. Eine TestFlight-Version läuft nach 90 Tagen ab, Mathias schickt vorher eine neue.</p>
+<p>Der Einrichtungslink enthält deinen persönlichen Schlüssel: Gib ihn nicht weiter. Neue Versionen kommen über TestFlight: Meldet sich TestFlight, dort bei Notizbuch auf <span class="ui">Update</span> tippen. Eine TestFlight-Version läuft nach 90 Tagen ab, Mathias schickt vorher eine neue.</p>
 </div>
 
 <h2>Ordner und Dokumente</h2>
@@ -78,18 +82,28 @@
   <li><span class="ui">New LaTeX Document</span> (oben rechts in einem Ordner) legt eine neue .tex-Datei an, mit dir als Autor (Walter Schachermayer), auch in einem Ordner, den Mathias mit dir teilt. Nach ein paar Sekunden hat der Mac sie gesetzt, und sie erscheint als Dokument.</li>
   <li>Du kannst .tex-Dateien auch direkt in den Ordner in iCloud legen (Dateien-App, iCloud Drive, Walter, dein Ordner). Sie erscheinen von selbst im Notizbuch.</li>
   <li>Ändert sich eine .tex-Datei, setzt der Mac sie neu. Deine Handschrift wandert mit ihrer Zeile mit.</li>
-  <li>Lange auf ein Dokument oder einen Ordner drücken: umbenennen, verschieben, teilen.</li>
+  <li>Lange auf ein Dokument oder einen Ordner drücken: umbenennen, verschieben, teilen oder löschen (<span class="ui">Delete</span> bzw. <span class="ui">Delete Folder</span>). Gleich danach holt <span class="ui">Undo</span> es zurück. Die Dateien eines gelöschten Ordners legt Mathias' Mac zur Sicherheit beiseite.</li>
   <li><span class="ui">All</span> (oben links) führt zurück zur Übersicht, das Zahnrad dort öffnet die Einstellungen.</li>
 </ul>
+
+<div class="keep">
+<h2>Apple Pencil Pro</h2>
+<p>Mit dem Apple Pencil Pro wechselst du das Werkzeug direkt am Stift.</p>
+<ul>
+  <li><strong>Doppeltippen</strong> (zweimal kurz unten auf den Pencil tippen): Radierer. Noch einmal: wieder der Stift.</li>
+  <li><strong>Drücken</strong> (den Pencil unten kurz zusammendrücken): Lasso. Noch einmal: wieder der Stift.</li>
+</ul>
+<p>Die Werkzeugleiste oben bleibt immer sichtbar, dort kannst du die Werkzeuge auch antippen.</p>
+</div>
 
 <div class="keep">
 <h2>Platz schaffen und setzen lassen</h2>
 <p>Eine Lücke öffnest du mit einer geraden Linie, und <span class="ui">Typeset</span> macht aus deiner Handschrift darin LaTeX-Text.</p>
 <ol>
-  <li>Tippe in der Werkzeugleiste auf das <span class="ui">Lasso</span>.</li>
+  <li>Tippe in der Werkzeugleiste auf das <span class="ui">Lasso</span> oder drück den Pencil kurz zusammen.</li>
   <li>Zieh zwischen zwei Zeilen eine gerade Linie nach unten. So lang die Linie ist, so hoch wird die Lücke.</li>
   <li>Ein grauer Streifen <span class="ui">Making space …</span> zeigt, dass der Mac arbeitet. Nach einigen Sekunden ist die Lücke da, gestrichelt umrandet, und der Text darunter ist nach unten gerückt.</li>
-  <li>Wähle den Stift und schreib in die Lücke.</li>
+  <li>Wähle den Stift (oder drück den Pencil noch einmal) und schreib in die Lücke.</li>
   <li>Tippe auf <span class="ui">Typeset</span> (blauer Knopf oben rechts in der Lücke). Claude setzt deine Handschrift an genau dieser Stelle in die .tex-Datei. Danach verschwindet die Handschrift, die Lücke schließt sich, und dein Text steht gesetzt im Dokument.</li>
 </ol>
 </div>
@@ -97,12 +111,13 @@
   <li><strong>Größer:</strong> noch eine Linie nach unten in der Lücke. <strong>Kleiner:</strong> eine Linie nach oben in der Lücke; kleiner als deine Schrift darin wird sie nie.</li>
   <li><strong>Leere Lücke schließen:</strong> auf <span class="ui">×</span> tippen.</li>
   <li><strong>Ohne Linie:</strong> Handschrift mit dem Lasso einkreisen, dann im Menü <span class="ui">+ Space</span> (Platz darunter) oder <span class="ui">Typeset</span>.</li>
+  <li><strong>Während Claude arbeitet:</strong> Auch wenn gerade ein Edit, ein Ask oder Text von Fotos läuft, kannst du mit einer Linie Platz schaffen und weiterschreiben. Die Lücke ist nach ein paar Sekunden da.</li>
   <li>Am Ende jedes Dokuments ist immer etwas Platz frei. Dort kannst du gleich weiterschreiben.</li>
 </ul>
 
 <div class="keep">
 <h2>Claude bearbeiten lassen und fragen</h2>
-<p>Kreis mit dem Lasso Handschrift ein, dann erscheint daneben ein Menü. Die Einträge mit Plus arbeiten gründlicher und brauchen länger.</p>
+<p>Kreis mit dem Lasso Handschrift ein, dann geht darunter von selbst ein Menü auf (ist unten kein Platz, darüber). Die Einträge mit Plus arbeiten gründlicher und brauchen länger.</p>
 <table>
   <thead><tr><th>Im Menü</th><th>Was passiert</th></tr></thead>
   <tbody>
@@ -115,6 +130,32 @@
   </tbody>
 </table>
 <p>Für <span class="ui">Edit</span> schreibst du die Anweisung neben die Stelle, etwa „diesen Absatz kürzen“, und kreist beides ein. Anweisungen und Fragen darfst du auf Deutsch schreiben. In die .tex-Datei schreibt Claude in der Sprache deines Dokuments.</p>
+</div>
+
+<div class="keep">
+<h2>Text von Papierzetteln</h2>
+<p>Claude tippt handgeschriebene Zettel ab, die du mit dem iPad fotografierst. Der Text kommt in das offene LaTeX-Dokument oder in ein neues.</p>
+<p><strong>In ein offenes Dokument:</strong></p>
+<ol>
+  <li>Tippe in der Werkzeugleiste auf die <span class="ui">Kamera</span> (rechts neben dem Teilen-Symbol).</li>
+  <li>Halte das iPad über den Zettel. Die Kamera nimmt ihn von selbst auf, weitere Zettel gleich danach. Zum Schluss <span class="ui">Save</span> tippen.</li>
+  <li>Tippe auf die Stelle im Dokument, an die der Text soll.</li>
+  <li>Claude schreibt den Text dort in die .tex-Datei. Nach ein paar Minuten steht er gesetzt im Dokument.</li>
+</ol>
+</div>
+<div class="keep">
+<p><strong>Als neues Dokument:</strong></p>
+<ol>
+  <li>Öffne einen Ordner und tippe oben rechts auf die <span class="ui">Kamera</span> (New LaTeX Document from Photos).</li>
+  <li>Gib dem Dokument einen Namen und tippe <span class="ui">Take Photos</span>.</li>
+  <li>Fotografiere die Zettel nacheinander, dann <span class="ui">Save</span>.</li>
+  <li>Das Dokument erscheint gleich im Ordner. Den Text schreibt Claude in ein paar Minuten hinein.</li>
+</ol>
+<ul>
+  <li><strong>Fotos, die schon auf dem iPad sind:</strong> lange auf die Kamera drücken, dann <span class="ui">Choose Photos</span>.</li>
+  <li><strong>Beim ersten Mal</strong> fragt das iPad, ob das Notizbuch die Kamera verwenden darf: <span class="ui">Allow</span> tippen.</li>
+  <li>Am besten lesbar wird es bei hellem Licht und flach liegendem Zettel.</li>
+</ul>
 </div>
 
 <h2>Ordner teilen und deine Dateien in iCloud</h2>
@@ -148,10 +189,10 @@
 <p>Das lässt sich später nachrüsten. Deine Dokumente und deine Handschrift ziehen dann mit um, du fängst nicht neu an.</p>
 </div>
 
-<div class="keep">
+<div>
 <h2>Wenn etwas nicht klappt</h2>
 <p>Die meisten Meldungen sagen schon, was zu tun ist; hier stehen sie mit dem nächsten Schritt.</p>
-<table>
+<table class="lang">
   <thead><tr><th>Was du siehst</th><th>Was du tust</th></tr></thead>
   <tbody>
     <tr><td><span class="ui">Making space …</span> oder <span class="ui">Typesetting …</span> bleibt lange stehen</td><td>Mathias' Mac ist wohl aus oder schläft. Der Auftrag wartet und läuft, sobald der Mac wieder an ist.</td></tr>
@@ -161,6 +202,9 @@
     <tr><td>LaTeX error: the space appears once the document typesets again.</td><td>Die .tex-Datei hat einen Fehler. <span class="ui">Edit</span> kann ihn beheben, sonst Mathias fragen.</td></tr>
     <tr><td>Der Einrichtungslink lässt sich nicht antippen</td><td>Den Link kopieren, im Notizbuch links oben auf das Zahnrad tippen, unter <span class="ui">Setup Link</span> auf <span class="ui">Paste</span> und dann auf <span class="ui">Apply</span>. Oder den Link in Safari in die Adresszeile einfügen und bei der Rückfrage auf <span class="ui">Öffnen</span> tippen.</td></tr>
     <tr><td>Typeset only works in LaTeX documents that are typeset on the Mac.</td><td>Dieses Dokument kommt nicht (mehr) aus einer .tex-Datei: etwa ein PDF wie diese Anleitung, oder seine .tex wurde in einen anderen Ordner verschoben. Dann das Dokument im neuen Ordner nehmen und dieses löschen. Neue .tex-Dateien am besten gleich in den richtigen Ordner legen.</td></tr>
+    <tr><td>Die Kamera fehlt in der Werkzeugleiste</td><td>Sie gibt es nur in LaTeX-Dokumenten, nicht in PDFs wie dieser Anleitung. Ein neues Dokument aus Fotos legst du im Ordner an: <span class="ui">Kamera</span> oben rechts.</td></tr>
+    <tr><td>Die Kamera geht nicht auf oder bleibt schwarz</td><td>Die Kamera ist für das Notizbuch wohl nicht erlaubt. In den iPad-Einstellungen unter Apps › Notizbuch die Kamera einschalten.</td></tr>
+    <tr><td>Photos Not Sent</td><td>Die Verbindung war kurz weg. <span class="ui">Try Again</span> tippen.</td></tr>
     <tr><td>Etwas anderes</td><td>Mathias schreiben, am besten mit einem Bildschirmfoto.</td></tr>
   </tbody>
 </table>
