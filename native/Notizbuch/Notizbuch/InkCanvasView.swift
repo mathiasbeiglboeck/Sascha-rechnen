@@ -145,14 +145,18 @@ final class InkCanvasView: PKCanvasView {
     /// Pencil; ein Finger oder der aufliegende Handballen schließt sie erst mit einem kurzen Tippen oder wenn die Seite
     /// zu scrollen beginnt (siehe touchDownWhilePanelOpen). Tippen auf die Auswahl schließt sie, wie PencilKits Menü.
     /// true: PencilKits Bearbeiten-Menü bleibt leer, die Liste geht gleich auf (oder bleibt zu, siehe
-    /// panelClosedByTouch). false: das Bearbeiten-Menü wie früher, etwa mit Befehlen (UICommand) darin, die die Liste
-    /// nicht ausführen kann, oder wenn sie nicht ganz auf den Bildschirm passt. `menu`: PencilKits Bearbeiten-Menü;
-    /// `target`: wohin es nach PencilKit zeigen soll (in `space`), siehe selectionEstimate
+    /// panelClosedByTouch). false: das Bearbeiten-Menü wie früher, nur noch, wenn die Liste nicht ganz auf den
+    /// Bildschirm passt (Einträge, die sie nicht ausführen kann, lässt sie seit 16.12. weg, siehe panelSections).
+    /// `menu`: PencilKits Bearbeiten-Menü; `target`: wohin es nach PencilKit zeigen soll (in `space`), siehe
+    /// selectionEstimate; `commandTarget`: PencilKits innere Fläche, an die Befehle (UICommand) gehen
     fileprivate func presentSelectionPanel(claude: [UIMenuElement], pencilKit: [UIMenuElement], space: UIView,
-                                           source: CGPoint, menu: UIEditMenuInteraction?, target: CGRect?) -> Bool {
-        let elements: [UIMenuElement] = [UIMenu(title: "", options: .displayInline, children: claude)] + pencilKit
-        guard window != nil, let host = superview, let sections = Self.panelSections(elements), !sections.isEmpty
-        else { return false }
+                                           source: CGPoint, menu: UIEditMenuInteraction?, target: CGRect?,
+                                           commandTarget: AnyObject?) -> Bool {
+        // Walters App: von PencilKit nur Schere, Kopieren, Papierkorb (Mathias 16.12.), auch wenn iPadOS mehr dazulegt
+        let shown = Edition.isWalter ? Self.withKnownSymbols(pencilKit) : pencilKit
+        let elements: [UIMenuElement] = [UIMenu(title: "", options: .displayInline, children: claude)] + shown
+        let sections = Self.panelSections(elements, commandTarget: commandTarget)
+        guard window != nil, let host = superview, !sections.isEmpty else { return false }
         // UIKit bekommt ein leeres Bearbeiten-Menü. Hält es das für offen, schließt das nächste Tippen auf die Auswahl
         // nur dieses, statt nach einem neuen zu fragen (Simulator, 26.11.: nach „bleibt zu“ öffnete erst das zweite
         // Tippen die Liste wieder). Gleich danach zu: Dann fragt PencilKit bei jedem Tippen auf die Auswahl
@@ -441,29 +445,84 @@ final class InkCanvasView: PKCanvasView {
     }
 
     /// Die Einträge als Abschnitte der Liste: Jedes Untermenü (auch inline) wird ein Abschnitt, ausgeblendete Einträge
-    /// fallen weg. nil bei Einträgen, die die Liste nicht selbst ausführen kann (Befehle, nachgeladene Einträge): Dann
-    /// kommt das Bearbeiten-Menü wie früher. Befehle (UICommand) gingen über die Responder-Kette, nicht sicher an
-    /// PencilKits Fläche; PencilKits eigene Einträge sind UIActions, Befehle kommen, wenn PencilKit kein Menü baut und
-    /// UIKit seine Vorschläge zeigt
-    private static func panelSections(_ elements: [UIMenuElement]) -> [[UIAction]]? {
-        var sections: [[UIAction]] = []
-        var current: [UIAction] = []
-        for element in elements {
-            if let menu = element as? UIMenu {
-                guard let inner = panelSections(menu.children) else { return nil }
-                if !current.isEmpty {
-                    sections.append(current)
-                    current = []
+    /// fallen weg. Die Liste kommt immer (Mathias 16.12.: „es soll immer die Liste Typeset, + Space, Edit, Edit+,
+    /// Annotate, Ask … dazu Schere, Kopieren, Papierkorb kommen“). Bis dahin kam bei Einträgen, die sie nicht selbst
+    /// ausführen kann, UIKits Bearbeiten-Menü: wenige Einträge je Seite, ein Pfeil zum Weiterblättern, die langen
+    /// Titel. Auf seinem iPad (iPadOS 27.2) geschah das offenbar immer, im Simulator nie: Dort fehlen die Einträge, die
+    /// iPadOS dem Menü dazulegt. Jetzt:
+    /// - Befehle (UICommand) mit bekanntem Titel (Ausschneiden, Kopieren, Löschen, Duplizieren, Einsetzen, siehe
+    ///   symbolNames) werden Einträge, die den Befehl an den schicken, der ihn ab PencilKits Fläche `commandTarget`
+    ///   ausführt; führt ihn keiner aus, oder gibt es schon einen Eintrag mit diesem Symbol, fällt er weg (PencilKits
+    ///   eigene Einträge sind UIActions)
+    /// - andere Befehle und nachgeladene Einträge (UIDeferredMenuElement, etwa Nachschlagen, Übersetzen, Teilen) fallen
+    ///   weg: Befehle gingen über die Responder-Kette, nicht sicher an PencilKits Fläche, und was ein nachgeladener
+    ///   Eintrag enthält, weiß nur UIKit
+    private static func panelSections(_ elements: [UIMenuElement], commandTarget: AnyObject?) -> [[UIAction]] {
+        var symbols = Set(actions(in: elements).compactMap { symbolName(for: $0.title) })
+        var dropped: [String] = []
+        func sections(of elements: [UIMenuElement]) -> [[UIAction]] {
+            var result: [[UIAction]] = []
+            var current: [UIAction] = []
+            for element in elements {
+                if let menu = element as? UIMenu {
+                    if !current.isEmpty {
+                        result.append(current)
+                        current = []
+                    }
+                    result += sections(of: menu.children)
+                } else if let action = element as? UIAction {
+                    if !action.attributes.contains(.hidden) { current.append(action) }
+                } else if let command = element as? UICommand, !command.attributes.contains(.hidden),
+                          let symbol = symbolName(for: command.title), !symbols.contains(symbol),
+                          let responder = commandTarget as? UIResponder,
+                          let handler = responder.target(forAction: command.action,
+                                                         withSender: command) as? NSObject {
+                    // Wer den Befehl ab PencilKits Fläche ausführt (Responder-Kette samt canPerformAction, wie UIKit
+                    // es für sein Menü prüft)
+                    symbols.insert(symbol)
+                    let selector = command.action
+                    current.append(UIAction(title: command.title, image: command.image,
+                                            attributes: command.attributes) { [weak handler] _ in
+                        guard let handler else { return }
+                        _ = UIApplication.shared.sendAction(selector, to: handler, from: nil, for: nil)
+                    })
+                } else if let command = element as? UICommand {
+                    if !command.attributes.contains(.hidden) { dropped.append(command.title) }
+                } else {
+                    dropped.append("\(type(of: element))")
                 }
-                sections += inner
-            } else if let action = element as? UIAction {
-                if !action.attributes.contains(.hidden) { current.append(action) }
-            } else {
-                return nil
             }
+            if !current.isEmpty { result.append(current) }
+            return result
         }
-        if !current.isEmpty { sections.append(current) }
-        return sections
+        let result = sections(of: elements)
+        if !dropped.isEmpty { debugLog("Liste ohne: " + dropped.joined(separator: ", ")) }
+        return result
+    }
+
+    /// Nur Einträge und Befehle mit bekanntem Symbol (Ausschneiden, Kopieren, Löschen, Duplizieren, Einsetzen, siehe
+    /// symbolNames), auch in Untermenüs; leer gewordene Untermenüs fallen weg. Für Walters Liste: Was iPadOS am iPad dazu
+    /// legt (Als Text kopieren, Nachschlagen, Übersetzen …), kommt dort nicht vor. Die Erkennung einer Auswahl
+    /// (isSelectionMenu) zählt weiter alle Einträge
+    private static func withKnownSymbols(_ elements: [UIMenuElement]) -> [UIMenuElement] {
+        elements.compactMap { element -> UIMenuElement? in
+            if let menu = element as? UIMenu {
+                let children = withKnownSymbols(menu.children)
+                return children.isEmpty ? nil : menu.replacingChildren(children)
+            }
+            if let action = element as? UIAction { return symbolName(for: action.title) != nil ? action : nil }
+            if let command = element as? UICommand { return symbolName(for: command.title) != nil ? command : nil }
+            return nil
+        }
+    }
+
+    /// Alle sichtbaren UIActions in `elements`, auch in Untermenüs
+    private static func actions(in elements: [UIMenuElement]) -> [UIAction] {
+        elements.flatMap { element -> [UIAction] in
+            if let menu = element as? UIMenu { return actions(in: menu.children) }
+            if let action = element as? UIAction, !action.attributes.contains(.hidden) { return [action] }
+            return []
+        }
     }
 
     /// Berührungen im Fenster neben der Liste schließen sie, ohne dass die Berührung verloren geht (PanelTouchWatcher)
@@ -665,7 +724,13 @@ final class InkCanvasView: PKCanvasView {
                 return UIMenu(children: [])
             }
             // Ohne Menü von PencilKit zeigt UIKit die vorgeschlagenen Einträge: dieselben Regeln für diese
+            #if DEBUG
+            // debug/menuextras: wie auf dem iPad, wo iPadOS dem Menü Befehle und nachgeladene Einträge dazulegt
+            let base = (result?.children ?? ((suggested as? [UIMenuElement]) ?? []))
+                + (debugMenuExtras ? debugDeviceExtras() : [])
+            #else
             let base = result?.children ?? ((suggested as? [UIMenuElement]) ?? [])
+            #endif
             let removed = filtered(base)
             var kept = removed ?? base
             // Menü einer Auswahl (nicht nur „Einsetzen“ auf einer leeren Stelle): vorn „Claude fragen“. Das gilt auch,
@@ -684,7 +749,7 @@ final class InkCanvasView: PKCanvasView {
                 let menu = interaction as? UIEditMenuInteraction
                 if !extra.isEmpty, let space,
                    ink.presentSelectionPanel(claude: extra, pencilKit: kept, space: space, source: point, menu: menu,
-                                             target: targetRect(of: menu, for: configuration)) {
+                                             target: targetRect(of: menu, for: configuration), commandTarget: me) {
                     auto?.finish(true, "Liste")
                     return UIMenu(children: [])
                 }
@@ -779,6 +844,9 @@ final class InkCanvasView: PKCanvasView {
     private static func shownCount(_ elements: [UIMenuElement], from view: UIView?) -> Int {
         elements.reduce(0) { n, element in
             if let menu = element as? UIMenu { return n + shownCount(menu.children, from: view) }
+            // Nachgeladene Einträge (Nachschlagen, Übersetzen …) legt iPadOS auch an eine leere Stelle: Sie machen aus
+            // „Einsetzen“ kein Menü einer Auswahl
+            if element is UIDeferredMenuElement { return n }
             guard let command = element as? UICommand else { return n + 1 }
             return n + (view?.target(forAction: command.action, withSender: command) != nil ? 1 : 0)
         }
@@ -815,7 +883,8 @@ final class InkCanvasView: PKCanvasView {
         return false
     }
 
-    /// Walters App (Wunsch 6.12.: im Lasso-Menü nur Cut, Copy, Delete von PencilKit): ohne „Duplizieren“
+    /// Walters App (Wunsch 6.12.: im Lasso-Menü nur Cut, Copy, Delete von PencilKit): ohne „Duplizieren“. Was iPadOS
+    /// sonst dazulegt, lässt seine Liste weg (withKnownSymbols)
     private static let walterHiddenTitles: Set<String> = Set(["Duplicate"].flatMap { key in
         [key, "Duplizieren"] + [Bundle(for: PKCanvasView.self), Bundle(for: UIView.self)].map {
             $0.localizedString(forKey: key, value: key, table: "Localizable")
@@ -829,7 +898,8 @@ final class InkCanvasView: PKCanvasView {
     })
 
     /// Kennung für einen Eintrag (`selectionMenuItems`), den die Liste einer Auswahl als Kürzel `short` zeigt, etwa
-    /// „Ask“ für „Ask Claude“. Der volle Titel bleibt für Bedienungshilfen und UIKits Bearbeiten-Menü
+    /// „Ask“ für „Ask Claude“. Seit 16.12. ist das Kürzel auch der Titel (UIKits Bearbeiten-Menü), der volle Name steht
+    /// für Bedienungshilfen in discoverabilityTitle
     static func shortTitleIdentifier(_ short: String) -> UIAction.Identifier {
         UIAction.Identifier(shortTitlePrefix + short)
     }
@@ -870,6 +940,25 @@ final class InkCanvasView: PKCanvasView {
         NSLog("InkCanvasView: %@", text)
         #endif
     }
+
+    #if DEBUG
+    /// debug/menuextras?on=1|0: dem Menü einer Auswahl Einträge dazulegen, wie iPadOS es auf dem iPad tut (16.12.):
+    /// Befehle (Nachschlagen; Kopieren, das PencilKit schon als Eintrag hat), einen nachgeladenen Eintrag (Übersetzen)
+    /// und einen Eintrag ohne bekanntes Symbol (Als Text kopieren). Bis 16.12. kam damit statt der Liste UIKits
+    /// Bearbeiten-Menü. Gilt bis zum Ende der App
+    static var debugMenuExtras = false
+
+    private static func debugDeviceExtras() -> [UIMenuElement] {
+        [UIMenu(title: "", options: .displayInline, children: [
+            UICommand(title: "Look Up", action: NSSelectorFromString("_define:")),
+            UICommand(title: "Copy", action: #selector(UIResponderStandardEditActions.copy(_:))),
+            UIDeferredMenuElement { completion in
+                completion([UIAction(title: "Translate") { _ in NSLog("InkCanvasView: Übersetzen (Debug)") }])
+            },
+            UIAction(title: "Copy as Text") { _ in NSLog("InkCanvasView: Als Text kopieren (Debug)") },
+        ])]
+    }
+    #endif
 }
 
 /// Ein Menü, das gleich nach einem Lasso von selbst aufgehen soll (InkCanvasView.openSelectionMenu): wohin UIKit dafür
@@ -1156,7 +1245,8 @@ private final class SelectionMenuButton: UIButton {
         // Liegt der Handballen (nicht angenommen) schon auf dem Eintrag, käme der Pencil sonst gar nicht an
         isMultipleTouchEnabled = true
         isAccessibilityElement = true
-        accessibilityLabel = action.title
+        // Claudes Einträge tragen seit 16.12. das Kürzel als Titel, den vollen Namen als discoverabilityTitle
+        accessibilityLabel = action.discoverabilityTitle ?? action.title
         // .button allein löschte UIKits „abgeblendet“ für nicht wählbare Einträge
         accessibilityTraits = enabled ? .button : [.button, .notEnabled]
     }

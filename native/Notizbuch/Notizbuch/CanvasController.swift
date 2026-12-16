@@ -2743,8 +2743,10 @@ extension CanvasController: UIGestureRecognizerDelegate {
     private var currentPagesVersion: Int { store.documents.first { $0.id == doc.id }?.pagesVersion ?? 0 }
 
     /// Claudes Einträge vorn im Menü einer Lasso-Auswahl. Die Liste einer Auswahl zeigt sie alle auf einmal als Kürzel
-    /// (Wunsch 27.11., Namen seit 6.12.), Bedienungshilfen und UIKits Menü den Titel. Nur, was im Dokument geht (Wunsch
-    /// 6.12.: einfacher; vorher standen die übrigen ausgegraut da):
+    /// (Wunsch 27.11., Namen seit 6.12.). Seit 16.12. ist das Kürzel auch der Titel, so auch in UIKits Bearbeiten-Menü,
+    /// falls die Liste einmal nicht passt (Mathias: „dass die Einträge im Menü … kürzer formuliert“); den vollen Namen
+    /// lesen nur noch Bedienungshilfen (discoverabilityTitle). Nur, was im Dokument geht (Wunsch 6.12.: einfacher;
+    /// vorher standen die übrigen ausgegraut da):
     /// - nur in einem Dokument, das der Helfer aus LaTeX setzt: Edit, Edit+ ändern die Quelle und räumen den Kommentar
     ///   weg („write“, schnell und gründlich), Suggestion, Suggestion+ lassen Text und Kommentar stehen und schreiben einen
     ///   grünen Ersetzungsvorschlag unter die Stelle („suggest“). Einen grünen Vorschlag übernimmt er mit einem Hakerl
@@ -2760,8 +2762,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
     private func askMenuItems(_ context: SelectionMenuContext) -> [UIMenuElement] {
         askGroups().map { group in
             UIMenu(title: "", options: .displayInline, children: group.map { entry in
-                UIAction(title: entry.title, image: UIImage(systemName: entry.symbol),
-                         identifier: InkCanvasView.shortTitleIdentifier(entry.short)) { [weak self] _ in
+                UIAction(title: entry.short, image: UIImage(systemName: entry.symbol),
+                         identifier: InkCanvasView.shortTitleIdentifier(entry.short),
+                         discoverabilityTitle: entry.title) { [weak self] _ in
                     if entry.mode == "space" {
                         self?.spaceBelowSelection(from: context)
                     } else {
@@ -4238,6 +4241,8 @@ extension CanvasController {
     ///   alles aus (selectAll:, wenn es das kann), dann dasselbe wie nach einem echten Lasso (Menü geht von selbst auf).
     ///   Protokoll „Asks-Debug: lassoall: …“, danach „Asks-Debug: Menü nach dem Lasso: …“
     /// - `debug/menu`: die Claude-Einträge des Auswahl-Menüs mit an/aus („Asks-Debug: menu: …“)
+    /// - `debug/menuextras?on=1|0`: dem Menü einer Auswahl Einträge dazulegen wie iPadOS am iPad (Befehle, nachgeladene
+    ///   Einträge, siehe InkCanvasView.debugMenuExtras); die Liste muss trotzdem kommen
     /// - `debug/gaps`: Stand der Lücken („Lücken-Debug: …“: Server, eigene Aufträge, was zu sehen ist, Knöpfe)
     /// - `debug/gapline?y0=&y1=[&x=]`: wie eine gerade Linie des Lassos von y0 nach y1 (Seitenpunkte, alle Seiten
     ///   untereinander), nachdem PencilKit fertig ist
@@ -4559,6 +4564,10 @@ extension CanvasController {
             return log("menu: " + (isLaTeXDocument ? "LaTeX-Dokument" : "kein LaTeX-Dokument") + ": "
                        + askGroups().map { group in group.map { entry in entry.short }.joined(separator: " ") }
                            .joined(separator: " | "))
+        case "/menuextras":
+            // Wie am iPad (16.12.): iPadOS legt dem Menü Befehle und nachgeladene Einträge dazu
+            InkCanvasView.debugMenuExtras = value("on") != "0"
+            return log("menuextras: " + (InkCanvasView.debugMenuExtras ? "an" : "aus"))
         case "/pen":
             // Wie dick die fünf Stufen hier eingestellt werden: PencilKit begrenzt die Breite je Tinte
             let pen = PKInkingTool.InkType.pen.validWidthRange
