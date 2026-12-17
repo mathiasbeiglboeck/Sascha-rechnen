@@ -28,12 +28,16 @@ const fs = require("fs"), path = require("path");
 const DIR = process.env.FAKE_STATE || path.join(require("os").tmpdir(), "betternotes-fake");
 fs.mkdirSync(DIR, { recursive: true });
 const args = process.argv.slice(2);
+// Langlebiger Zugang wie bei Claude Code: CLAUDE_CODE_OAUTH_TOKEN geht vor die Anmeldung im Terminal, auth status sagt
+// damit angemeldet (ohne den Schlüssel zu prüfen). In calls.jsonl steht er als token (in Tests nur Platzhalter)
+const TOKEN = process.env.CLAUDE_CODE_OAUTH_TOKEN || null;
 if (args[0] === "auth" && args[1] === "status") {
   let a = { loggedIn: false };
   try { a = JSON.parse(fs.readFileSync(path.join(DIR, "auth.json"), "utf8")); } catch {}
-  fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ authStatus: a.loggedIn }) + "\n");
-  process.stdout.write(JSON.stringify({ loggedIn: !!a.loggedIn }) + "\n");
-  process.exit(a.loggedIn ? 0 : 1);
+  const loggedIn = !!a.loggedIn || !!TOKEN;
+  fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ authStatus: loggedIn, token: TOKEN }) + "\n");
+  process.stdout.write(JSON.stringify({ loggedIn }) + "\n");
+  process.exit(loggedIn ? 0 : 1);
 }
 if (args[0] === "--help") {
   // help.json: { "version": "new" | "old", "stream": false } – new lists --restricted and dontAsk, old neither; both
@@ -61,6 +65,10 @@ if (args[0] === "--help") {
 const get = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
 let mode = { mode: "ok" };
 try { mode = JSON.parse(fs.readFileSync(path.join(DIR, "mode.json"), "utf8")); } catch {}
+// mode.badToken: diesen Schlüssel lehnt Claude ab (401). Mit einem anderen Schlüssel ist eine abgelaufene Anmeldung im
+// Terminal (auth, authexpired) egal
+if (TOKEN && TOKEN === mode.badToken) mode = { ...mode, mode: "badtoken" };
+else if (TOKEN && (mode.mode === "auth" || mode.mode === "authexpired")) mode = { ...mode, mode: "ok" };
 const sessions = path.join(DIR, "sessions");
 fs.mkdirSync(sessions, { recursive: true });
 // stream-json: die Nachricht kommt über stdin (Bild + Text), wie beim Lesen der Lernwörter
@@ -88,7 +96,7 @@ try {
 // Fotos von Zetteln, die die Nachricht mit absolutem Pfad nennt (…/foto-1.jpg): ihre Größe (-1: fehlt), in calls.jsonl
 const fotoSizes = Object.fromEntries([...prompt.matchAll(/(\/[^\s:]*\/foto-\d+\.(?:jpg|png))/g)].map((m) => [m[1],
   fs.existsSync(m[1]) ? fs.statSync(m[1]).size : -1]));
-const rec = { t: Date.now(), args, fotoSizes, stream: !!stdinMsg, imageBytes: streamImage ? Buffer.from(streamImage.source.data, "base64").length : 0, streamPrompt: streamText || null, cwd: process.cwd(), envKeys: Object.keys(process.env).filter((k) => /NOTIZBUCH|BETTERNOTES/i.test(k)), stdinTTY: process.stdin.isTTY || false, mode: mode.mode, sizes, weitere, pid: process.pid };
+const rec = { t: Date.now(), args, fotoSizes, stream: !!stdinMsg, imageBytes: streamImage ? Buffer.from(streamImage.source.data, "base64").length : 0, streamPrompt: streamText || null, cwd: process.cwd(), envKeys: Object.keys(process.env).filter((k) => /NOTIZBUCH|BETTERNOTES/i.test(k)), stdinTTY: process.stdin.isTTY || false, mode: mode.mode, sizes, weitere, pid: process.pid, token: TOKEN };
 fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify(rec) + "\n");
 if (mode.noStream && stdinMsg) { process.stderr.write("Error: stream-json input not supported\n"); process.exit(1); }
 const resume = get("--resume"), sid = get("--session-id");
@@ -211,6 +219,11 @@ const finish = () => {
   }
   if (mode.mode === "limit-old") {
     out({ type: "result", subtype: "success", is_error: true, result: `Claude AI usage limit reached|${Math.floor(Date.now() / 1000) - 120}`, session_id: session });
+    process.exit(1);
+  }
+  if (mode.mode === "badtoken") {
+    out({ type: "result", subtype: "success", is_error: true, api_error_status: 401, session_id: session,
+      result: 'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}' });
     process.exit(1);
   }
   if (mode.mode === "authexpired") {

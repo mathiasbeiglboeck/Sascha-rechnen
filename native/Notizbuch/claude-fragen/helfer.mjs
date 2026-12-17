@@ -36,6 +36,9 @@ const CONFIG_FILE = path.join(HOME, "config.json");
 const STATE_FILE = path.join(HOME, "state.json");
 const LOG_FILE = path.join(HOME, "helfer.log");
 const CHATS = path.join(HOME, "chats");
+// Langlebiger Zugang für Claude Code (claude setup-token), abgelegt von claude-zugang.sh: siehe claudeToken
+const CLAUDE_TOKEN_FILE = path.join(HOME, "claude-token");
+let tokenRejected = null; // { stamp, until }: diesen Stand von claude-token hat Claude abgelehnt, bis dahin ruht er
 const OSASCRIPT = process.env.BETTERNOTES_HELFER_OSASCRIPT || "/usr/bin/osascript";
 
 const DEFAULTS = {
@@ -653,7 +656,7 @@ function pauseUntilReady(kind) {
 
 function loggedIn(bin) {
   return new Promise((resolve) =>
-    execFile(bin, ["auth", "status"], { timeout: 30000, env: cleanEnv() }, (err) => resolve(!err)));
+    execFile(bin, ["auth", "status"], { timeout: 30000, env: claudeEnv() }, (err) => resolve(!err)));
 }
 
 function cancel(id) {
@@ -3479,6 +3482,47 @@ function cleanEnv() {
   return env;
 }
 
+/// Die Umgebung für Claude Code selbst: wie cleanEnv, dazu der langlebige Zugang, wenn es ihn gibt (nur für Claude, nicht
+/// für andere Programme)
+function claudeEnv() {
+  const env = cleanEnv();
+  const token = claudeToken();
+  if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token;
+  return env;
+}
+
+/// Langlebiger Zugang (`claude setup-token`, ein Jahr gültig): Legt claude-zugang.sh den Schlüssel in claude-token ab,
+/// bekommt jeder Claude des Helfers ihn als CLAUDE_CODE_OAUTH_TOKEN, statt der Anmeldung im Terminal, die nach einiger
+/// Zeit abläuft. Die Datei wird vor jedem Aufruf gelesen: Ein neuer Schlüssel gilt ohne Neustart. Lehnt Claude ihn ab
+/// (abgelaufen, widerrufen), gilt wieder die Anmeldung im Terminal, bis ein neuer in der Datei steht; den alten versucht
+/// der Helfer nach sechs Stunden noch einmal (falls die Ablehnung nur ein Ausrutscher war) und nach einem Neustart
+function claudeToken() {
+  const stamp = tokenStamp();
+  if (!stamp || (tokenRejected?.stamp === stamp && Date.now() < tokenRejected.until)) return "";
+  try {
+    return fs.readFileSync(CLAUDE_TOKEN_FILE, "utf8").replace(/\s+/g, "");
+  } catch {
+    return "";
+  }
+}
+
+/// Stand von claude-token (Änderungszeit und Größe), leer ohne Datei
+function tokenStamp() {
+  try {
+    const s = fs.statSync(CLAUDE_TOKEN_FILE);
+    return s.size > 0 ? `${s.mtimeMs}:${s.size}` : "";
+  } catch {
+    return "";
+  }
+}
+
+/// Claude hat die Anmeldung abgelehnt: Kam sie aus claude-token, ruht dieser Schlüssel (siehe claudeToken)
+function tokenAbgelehnt() {
+  if (!claudeToken()) return;
+  tokenRejected = { stamp: tokenStamp(), until: Date.now() + 6 * 3600000 };
+  log("Claude hat den Schlüssel aus claude-token abgelehnt: Bis ein neuer da ist, gilt wieder die Anmeldung im Terminal");
+}
+
 /// Mitteilung am Mac (Mitteilungszentrale), höchstens einmal je Stunde
 function notifyMac(text) {
   if (Date.now() - (notifyMac.last || 0) < 3600000) return;
@@ -3498,7 +3542,7 @@ function notifyMac(text) {
 function runClaude(bin, args, cwd, minutes, input = null, early = null, onLine = null, track = true) {
   return new Promise((resolve) => {
     fs.mkdirSync(cwd, { recursive: true });
-    const child = spawn(bin, args, { cwd, env: cleanEnv(), stdio: [input == null ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn(bin, args, { cwd, env: claudeEnv(), stdio: [input == null ? "ignore" : "pipe", "pipe", "pipe"] });
     if (input != null) {
       child.stdin.on("error", () => {});
       child.stdin.end(input);
@@ -3746,6 +3790,7 @@ function parseResult({ code, out, err, timedOut }) {
   // Die Anmeldung wird gerade woanders erneuert (oder die Platte ist voll): kein Abmelden, bald noch einmal
   if (TRANSIENT_AUTH.test(message)) return { ok: false, transient: true, error: `Claude am Mac: ${message}` };
   if (r?.api_error_status === 401 || AUTH.test(message)) {
+    tokenAbgelehnt();
     return { ok: false, auth: true, detail: message, error: "Claude am Mac ist abgemeldet: im Terminal claude starten und anmelden." };
   }
   if (LIMIT.test(message)) {
@@ -4140,6 +4185,7 @@ function runOsascript(args, { timeout, signal }) {
 
 fs.mkdirSync(CHATS, { recursive: true });
 log(`gestartet (Node ${process.versions.node}${typeof WebSocket === "undefined" ? ", ohne WebSocket: Abfrage alle 30 s" : ""})`);
+log(claudeToken() ? "Claude-Zugang: langlebiger Schlüssel aus claude-token" : "Claude-Zugang: Anmeldung von Claude Code im Terminal");
 // Weitere Seiten zum Nachlesen: Fehlt das Modul neben diesem Skript oder geht es nicht, alles wie ohne sie
 try {
   W = await import(new URL("./weitere-seiten.mjs", import.meta.url));

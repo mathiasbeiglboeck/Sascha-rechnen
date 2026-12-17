@@ -984,6 +984,47 @@ async function main() {
   const back = await waitFor(async () => (await askOf(doc, a.id)).status === "answered" && (await askOf(doc, b2.id)).status === "answered", 20000, 300);
   ok(back && /wieder angemeldet/.test(logText()) && Date.now() - tLogin < 8000, `after logging in both are answered within seconds (${((Date.now() - tLogin) / 1000).toFixed(1)} s, retrySeconds 60)`);
 
+  console.log("== long-lived token (claude-token): picked up while logged out, rejected → login again, a new one counts at once");
+  const TOKEN_FILE = path.join(HOME, "claude-token"), T1 = "sk-ant-oat01-test-erster", T2 = "sk-ant-oat01-test-zweiter";
+  const logLines = () => logText().split("\n").length;
+  let l0 = logLines();
+  await restartWith(() => writeConfig({ retrySeconds: 60 }));
+  ok(logText().split("\n").slice(l0 - 1).some((l) => l.includes("Claude-Zugang: Anmeldung von Claude Code im Terminal")), "start-up log: login in the terminal");
+  // Abgemeldet, dann legt claude-zugang.sh einen Schlüssel ab: Der Helfer nimmt ihn ohne Neustart
+  fs.writeFileSync(path.join(FAKE, "auth.json"), JSON.stringify({ loggedIn: false }));
+  setMode({ mode: "authexpired" });
+  a = await createAsk(doc, "quick", 1);
+  ok(await waitFor(async () => { const x = await askOf(doc, a.id); return x.status === "open" && x.note ? x : null; }, 15000, 200), "logged out: question handed back");
+  let c0 = calls().length;
+  fs.writeFileSync(TOKEN_FILE, ` ${T1}\n`, { mode: 0o600 });
+  const tTok = Date.now();
+  ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 20000, 300) && Date.now() - tTok < 8000, `answered within seconds once the token is there (${((Date.now() - tTok) / 1000).toFixed(1)} s, retrySeconds 60)`);
+  let asked = calls().slice(c0).filter((x) => x.args);
+  ok(asked.length > 0 && asked.every((x) => x.token === T1), "Claude gets the token from the file, without whitespace", asked.map((x) => x.token));
+  ok(calls().slice(c0).some((x) => x.authStatus === true && x.token === T1), "login check with the token (claude auth status)");
+  // Claude lehnt ihn ab (abgelaufen): wieder die Anmeldung im Terminal, die hier gilt, also gleich weiter
+  fs.writeFileSync(path.join(FAKE, "auth.json"), JSON.stringify({ loggedIn: true }));
+  setMode({ mode: "ok", badToken: T1 });
+  c0 = calls().length;
+  a = await createAsk(doc, "quick", 1);
+  ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 20000, 300), "rejected token: answered with the login in the terminal");
+  ok(/Schlüssel aus claude-token abgelehnt/.test(logText()), "log says the token was rejected");
+  asked = calls().slice(c0).filter((x) => x.args);
+  ok(asked.length >= 2 && asked[0].token === T1 && asked.at(-1).token === null, "first with the token, then without", asked.map((x) => x.token));
+  // Ein neuer Schlüssel in der Datei gilt sofort, und nach einem Neustart nennt das Protokoll ihn
+  fs.writeFileSync(TOKEN_FILE, `${T2}\n`, { mode: 0o600 });
+  c0 = calls().length;
+  a = await createAsk(doc, "quick", 1);
+  ok(await waitFor(async () => (await askOf(doc, a.id)).status === "answered", 15000, 200), "answered with the new token");
+  asked = calls().slice(c0).filter((x) => x.args);
+  ok(asked.length > 0 && asked.every((x) => x.token === T2), "the new token is used", asked.map((x) => x.token));
+  l0 = logLines();
+  await restartWith(() => writeConfig());
+  ok(logText().split("\n").slice(l0 - 1).some((l) => l.includes("Claude-Zugang: langlebiger Schlüssel aus claude-token")), "start-up log: the token");
+  ok(!logText().includes(T1) && !logText().includes(T2), "the token never appears in the log");
+  await restartWith(() => { fs.rmSync(TOKEN_FILE); writeConfig(); });
+  setMode({ mode: "ok" });
+
   console.log("== error on the Mac itself (folder not writable): pause, no cycling through the questions");
   await restartWith(() => writeConfig());
   setMode({ mode: "ok" });

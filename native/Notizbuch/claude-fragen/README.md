@@ -22,6 +22,14 @@ Das Skript braucht `node` (am besten 22 oder neuer; es findet auch die Kopie in 
 
 Claude Code muss am Mac angemeldet sein, und zwar für den Helfer selbst: Die Claude-App gibt ihre Anmeldung nur an ihre eigenen Sitzungen weiter. Am einfachsten ist Claude Code fürs Terminal (`~/.local/bin/claude`): einmal `claude` starten und anmelden. Ohne diese Installation nimmt der Helfer die Kopie aus der Claude-App (die neueste Version; er sucht sie vor jeder Frage selbst, weil sich ihr Pfad mit jedem Update der App ändert), die dann ebenso einmal selbst angemeldet sein muss. Ist Claude Code nicht da oder abgemeldet, zeigt die App das bei der Frage an, am Mac erscheint ein Hinweis, und der Helfer schaut alle zwei Minuten nach (`claude auth status`, kostet keine Nutzung): Kurz nach dem Anmelden geht es weiter. Erscheint am Mac kein Hinweis, die Mitteilungen einmal erlauben: im Skript-Editor `display notification "Test"` ausführen und zulassen.
 
+**Langlebiger Zugang** (seit 17.12.2026): Die Anmeldung im Terminal läuft nach einiger Zeit ab („this login reached its time limit and cannot be renewed“, zum ersten Mal am 16.12. um 20:26). Damit der Helfer davon nicht abhängt, bekommt er einen eigenen Schlüssel von `claude setup-token`, der ein Jahr gilt:
+
+```sh
+zsh native/Notizbuch/claude-fragen/claude-zugang.sh
+```
+
+Das Skript startet `claude setup-token` (im Browser anmelden und erlauben), nimmt den Schlüssel aus der Zwischenablage (markieren, ⌘C, Enter), prüft ihn mit einer kurzen Frage an Claude und legt ihn nur in `claude-token` im Ordner des Helfers ab (Rechte 600); danach leert es Zwischenablage und Fenster. Der Helfer liest die Datei vor jedem Aufruf und gibt den Schlüssel nur Claude Code (als `CLAUDE_CODE_OAUTH_TOKEN`), nie ins Protokoll; ein neuer Schlüssel gilt ohne Neustart. Lehnt Claude ihn ab (abgelaufen, widerrufen), steht das im Protokoll, und es gilt wieder die Anmeldung im Terminal, bis ein neuer in der Datei steht; den alten versucht der Helfer nach sechs Stunden oder einem Neustart noch einmal. Nach einem Jahr dasselbe Skript noch einmal ausführen; `claude-zugang.sh entfernen` nimmt den Schlüssel wieder weg. Welcher Zugang gilt, steht beim Start im Protokoll („Claude-Zugang: …“).
+
 Der Server muss die Fragen schon kennen (Server-Update). Sonst steht im Protokoll „Server-Update nötig“, und der Helfer wartet. Für die weiteren Seiten zum Nachlesen braucht er außerdem die Abfrage der Striche (`GET /api/doc/<id>/strokes`); ohne sie läuft alles wie ohne die weiteren Seiten, im Protokoll steht einmal „Server-Update nötig“, und der Helfer fragt alle 10 Minuten wieder (nach einem Neustart gleich).
 
 ## Was Claude dabei darf
@@ -60,6 +68,7 @@ Keine weiteren Seiten gibt es (die Nachricht ist dann genau wie ohne sie), wenn 
 - Protokoll: `~/Library/Application Support/BetterNotes-Helfer/helfer.log`
 - Chats ansehen und am Mac weiterfragen: `zsh native/Notizbuch/claude-fragen/chat.sh` (oder `chat.sh Analysis` für das Dokument mit „Analysis“ im Titel)
 - Anhalten: `zsh native/Notizbuch/claude-fragen/entfernen.sh`
+- Claude-Zugang des Helfers einrichten oder nach einem Jahr erneuern: `zsh native/Notizbuch/claude-fragen/claude-zugang.sh`
 
 ## Einstellungen
 
