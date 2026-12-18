@@ -67,7 +67,8 @@ cd $N && xcodebuild -project Notizbuch.xcodeproj -scheme Notizbuch -configuratio
 cd $N && BN_NUMBER=$NUM ./build-walter.sh simulator $SIM > $W/build-walter-sim.log 2>&1; echo "exit $?"
 # Release compiles without the debug code: only compiled, for the simulator, nothing signed or installed
 cd $N && xcodebuild -project Notizbuch.xcodeproj -scheme Notizbuch -configuration Release \
-  -destination "generic/platform=iOS Simulator" -derivedDataPath $W/dd-release build > $W/build-release.log 2>&1; echo "exit $?"
+  -destination "generic/platform=iOS Simulator" -derivedDataPath $W/dd-release ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+  build > $W/build-release.log 2>&1; echo "exit $?"
 grep -hE "error:|warning:" $W/build-main.log $W/build-walter-sim.log $W/build-release.log \
   | grep -E "AnswerCard|Ask\.swift|AskOverlay|CanvasController|SyncEngine" | sort -u
 ```
