@@ -27,6 +27,14 @@ if (!fs.existsSync(path.join(texbin, "latexmk"))) {
   console.log(`latexmk fehlt in ${texbin}: Test übersprungen`);
   process.exit(0);
 }
+// pdftotext (poppler) findet die Wörter auf der Seite und spielt in fake-osascript PDFKit; fehlt es (etwa am Mac ohne
+// poppler): übersprungen (den echten Lauf von stelle.js prüft stelle-probe-mac.mjs)
+try {
+  execFileSync("pdftotext", ["-v"], { stdio: "ignore" });
+} catch {
+  console.log("pdftotext fehlt: Test übersprungen");
+  process.exit(0);
+}
 const TMP = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "bn-undo-"));
 const HOME = path.join(TMP, "home"), FAKE = path.join(TMP, "fake"), ROOT = path.join(TMP, "ClaudeCode");
 const PROJ = path.join(ROOT, "Undo Probe");

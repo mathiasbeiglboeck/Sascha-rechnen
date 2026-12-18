@@ -3821,6 +3821,47 @@ extension CanvasController {
         }
     }
 
+    /// debug/strike?text=…: ein Strich wie von Hand durch gedruckten Text (siehe debugCommand). Die Fundstelle wie die
+    /// Suche (PDFTextSearch, Seitenpunkte der Seite von ihrer oberen linken Ecke); der Strich leicht gewellt mitten
+    /// durch die erste Zeile des Treffers
+    private func debugStrike(_ items: [URLQueryItem]) {
+        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+        let log: (String) -> Void = { NSLog("Asks-Debug: %@", $0) }
+        guard doc.kind == .pdf, let pdf, k > 0, let text = value("text"), let pattern = FindText.pattern(text) else {
+            return log("strike: kein PDF-Dokument oder kein text=")
+        }
+        let which = max(0, value("n").flatMap { Int($0) } ?? 0)
+        let pages = Array(0..<pdf.numberOfPages)
+        let search = PDFTextSearch(url: store.pdfURL(doc.id))
+        Task { @MainActor [weak self] in
+            let hits = await search.search(pattern, pages: pages, limit: which + 1).flatMap(\.hits)
+            guard let self else { return }
+            guard which < hits.count, let r = hits[which].rects.first, self.layout.frames.indices.contains(hits[which].page)
+            else { return log("strike: „\(text)“ nicht gefunden (\(hits.count) Treffer)") }
+            let page = hits[which].page, frame = self.layout.frames[page]
+            let x0 = r.minX + 1, x1 = r.maxX - 1, y = r.midY
+            let toCanvas = CGAffineTransform(scaleX: self.k, y: self.k)
+            let points = (0...24).map { i -> PKStrokePoint in
+                let t = CGFloat(i) / 24
+                let p = CGPoint(x: frame.minX + x0 + (x1 - x0) * t, y: frame.minY + y + 0.6 * sin(t * 9)).applying(toCanvas)
+                return PKStrokePoint(location: p, timeOffset: Double(i) * 0.012, size: CGSize(width: 2 * self.k, height: 2 * self.k),
+                                     opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            self.canvas.drawing.strokes.append(
+                PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date())))
+            log(String(format: "strike: Seite %ld, x %.0f–%.0f, y %.1f: %@", page, Double(x0), Double(x1), Double(y), text))
+            guard let mode = value("ask") else { return }
+            // Ein Lasso nur um diesen Strich (Seitenpunkte, alle Seiten untereinander), wie debug/ask
+            let box = CGRect(x: frame.minX + x0, y: frame.minY + y - 4, width: x1 - x0, height: 8).insetBy(dx: -16, dy: -16)
+            let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+                           CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)]
+            self.lassoPath = LassoPath(points: corners, bounds: box, inkPrint: self.inkPrint(near: box))
+            self.askClaude(effort: value("effort") ?? "quick", mode: mode,
+                           from: SelectionMenuContext(space: nil, sourcePoint: .zero))
+            log("strike: gefragt (\(mode))")
+        }
+    }
+
     /// debug/erasertest: misst den Radierer (Wunsch 9.12.: Größe nach der Dicke). Legt auf Seite 1 vierzig feine
     /// senkrechte Striche im Abstand 1, 2, … 40 Bildschirmpunkte rechts neben einen Punkt, radiert dort einmal wie ein
     /// Antippen und meldet, wie viele weg sind („Radierer-Debug: …“): so viele Punkte reicht er. Danach ist alles wie
@@ -4286,6 +4327,12 @@ extension CanvasController {
     /// - `debug/infinity?page=N&x=X&y=Y&w=W&rot=R`: ∞ mit dem Lasso auf Seite N (ab 0 wie bei ask), Mitte X, Y und
     ///   Breite W in Seitenpunkten (Vorgabe 200, 200, 80), um R Grad geneigt; Protokoll „Lasso-∞: …“
     /// - `debug/card?ask=<id>|first|last`: Karte der Frage zeigen
+    /// - `debug/strike?text=…[&n=N][&ask=write|suggest|…][&effort=…]`: ein Strich wie von Hand durch gedruckten Text
+    ///   (Wunsch 18.12.: Durchgestrichenes klar treffen). Findet `text` wie die Suche (PDFKit; der N-te Treffer, ab 0)
+    ///   und streicht die erste Zeile des Treffers durch; mit ask gleich ein Lasso nur um diesen Strich und so gefragt.
+    ///   Protokoll „Asks-Debug: strike: Seite …“
+    /// - `debug/undo?ask=<id>|first|last`: „Undo This Edit“ wie in der Karte; `debug/undo?lasso`: wie „Undo Edit“ im
+    ///   Lasso-Menü (die Stelle des letzten Lassos, sonst der letzte Auftrag)
     /// - `debug/delete?ask=<id>|first|last`: Markierung löschen
     /// - `debug/carddelete?ask=…`: wie „Löschen“ in der Bestätigung „Markierung löschen?“ der Karte (dieselbe Closure,
     ///   sie schließt also auch die Karte); `debug/notedelete?ask=…&note=N`: wie „Diese Notiz entfernen“ (Notiz N der
@@ -4722,6 +4769,8 @@ extension CanvasController {
             guard let id = pick() else { return log("card: keine Frage") }
             showAnswer(id)
             log("card: \(id)")
+        case "/strike":
+            return debugStrike(items)
         case "/undo":
             // „Undo Edit“ wie in der Karte (&ask=<id>|first|last), ohne zu tippen; `&lasso`: wie der Eintrag im
             // Lasso-Menü (die Stelle des letzten Lassos, sonst der letzte Auftrag)

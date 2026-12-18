@@ -1,0 +1,30 @@
+#!/usr/bin/env node
+// Für die Simulator-Runde „Undo Edit“ (test/undo/rc-runde.md): stelle.js (was durchgestrichen ist, markierung.mjs) läuft
+// mit dem echten osascript und PDFKit, alles andere (Seitenfenster, Hintergründe, Mitteilungen) wie in den Tests mit
+// fake-osascript. STELLE_OSASCRIPT ersetzt /usr/bin/osascript (nur für einen Probelauf ohne Mac). Jeder Aufruf von
+// stelle.js steht in $FAKE_STATE/stelle-echt.jsonl (Dauer, Zahl der Zeichen, Bild ja/nein, Fehler).
+const fs = require("fs"), path = require("path"), { spawnSync } = require("child_process");
+const args = process.argv.slice(2);
+let script = "";
+if (args[0] === "-l" && args[2]) { try { script = fs.readFileSync(args[2], "utf8"); } catch {} }
+const echt = script.includes("// BetterNotes stelle v1");
+const fake = path.join(__dirname, "..", "..", "claude-fragen", "test", "fake-osascript");
+const t0 = Date.now();
+const r = echt
+  ? spawnSync(process.env.STELLE_OSASCRIPT || "/usr/bin/osascript", args, { maxBuffer: 64 << 20 })
+  : spawnSync(process.execPath, [fake, ...args], { maxBuffer: 64 << 20 });
+if (r.stdout) process.stdout.write(r.stdout);
+if (r.stderr) process.stderr.write(r.stderr);
+if (echt && process.env.FAKE_STATE) {
+  let kurz = { status: r.status, error: r.error ? String(r.error.message || r.error) : null };
+  try {
+    const j = JSON.parse(String(r.stdout));
+    kurz = { ...kurz, zeichen: Array.isArray(j.zeichen) ? j.zeichen.length : null, bild: j.bild === true,
+      fehler: j.error || j.zeichenFehler || j.bildFehler || null };
+  } catch {
+    kurz.ausgabe = String(r.stdout || "").slice(0, 300);
+    kurz.stderr = String(r.stderr || "").slice(0, 300);
+  }
+  fs.appendFileSync(path.join(process.env.FAKE_STATE, "stelle-echt.jsonl"), JSON.stringify({ t: Date.now(), ms: Date.now() - t0, ...kurz }) + "\n");
+}
+process.exit(r.status ?? 1);
