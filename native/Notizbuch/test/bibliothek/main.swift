@@ -112,9 +112,9 @@ do {
 
     l = try lib(#"{"docs":[{"id":"\#(B)","title":"T","kind":"notebook","created":1,"modified":1,"pageCount":"3","deleted":"nein","folder":5,"pdfVersion":12.5,"titleSet":"gestern","copiedFrom":7,"source":1,"neu":{"v":"x","type":"pdf"},"strokeSeq":"x","hasPDF":"ja"}]}"#)
     if let d = doc(l, B) {
-        check(d.pageCount == 0 && d.deleted == nil && d.folder == nil && d.pdfVersion == nil && d.titleSet == nil
+        check(d.pageCount == 0 && d.deleted == nil && d.folder == nil && d.pdfVersion == 12 && d.titleSet == nil
               && d.copiedFrom == nil && d.source == nil && d.neu == nil && d.strokeSeq == nil && d.hasPDF == nil && d.title == "T",
-              "falsche Typen: weg, Pflichtfeld mit Ersatz", "\(d)")
+              "falsche Typen: weg, Pflichtfeld mit Ersatz, 12.5 abgerundet", "\(d)")
     } else {
         check(false, "falsche Typen: Eintrag fehlt", "\(l.problems)")
     }
@@ -123,22 +123,38 @@ do {
     check(l.docs.count == 1 && l.skipped.isEmpty && l.problems.first?.contains("ID keine UUID") == true,
           "ID ohne UUID: übergangen, der gute bleibt", "\(l.problems)")
 
-    l = try lib(#"{"docs":[{"id":"\#(B)","title":"V","kind":"video","created":1,"modified":1,"pageCount":1},\#(good)]}"#)
-    check(l.docs.count == 1 && l.skipped == [UUID(uuidString: B)!] && l.problems.first?.contains("Art video") == true,
-          "unbekannte Art: übergangen, ihre ID vermerkt (der Abgleich lässt das Dokument hier in Ruhe)", "\(l.problems)")
+    l = try lib(#"{"docs":[{"id":"\#(B)","title":"V","kind":"video","created":1,"modified":1,"pageCount":1},{"id":"\#(C)","title":"P","kind":"Video","created":1,"modified":1,"pageCount":1,"hasPDF":true},\#(good)]}"#)
+    check(l.docs.count == 3 && doc(l, B)?.kind == .notebook && doc(l, C)?.kind == .pdf && l.skipped.isEmpty,
+          "unbekannte Art: nach dem PDF wie der Server (ohne PDF Notizbuch, mit PDF pdf)", "\(l.problems)")
     l = try lib(#"{"docs":[{"id":"\#(B)","title":"V","created":1,"modified":1,"pageCount":1}]}"#)
-    check(l.docs.isEmpty && l.skipped == [UUID(uuidString: B)!] && l.problems.first?.contains("Art fehlt") == true,
-          "Art fehlt: übergangen", "\(l.problems)")
+    check(doc(l, B)?.kind == .notebook && l.skipped.isEmpty && l.problems.first?.contains("kind") == true,
+          "Art fehlt: Notizbuch", "\(l.problems)")
     l = try lib(#"{"docs":[{"id":"\#(B)","title":"","kind":"video","created":1,"modified":5,"pageCount":0,"deleted":true}]}"#)
     check(doc(l, B)?.deleted == true && doc(l, B)?.kind == .notebook && l.skipped.isEmpty,
           "Grabstein unbekannter Art: gilt (löscht)")
+
+    // Kommazahlen und zu große Zahlen in Feldern, die die App als ganze Zahl liest: Foundation scheitert daran mit einem
+    // Fehler ohne Feldnamen (RC-Runde 18.12.), also vorher abgerundet bzw. weggelassen
+    l = try lib(#"{"docs":[{"id":"\#(B)","title":"K","kind":"pdf","created":1,"modified":1,"pageCount":2.5,"pagesVersion":1734000000000.25,"pdfVersion":12.5,"strokeSeq":3.5,"neu":{"v":1.5,"type":"pdf"}},{"id":"\#(C)","title":"R","kind":"notebook","created":1,"modified":1,"pageCount":1e19,"pagesVersion":9,"pdfVersion":1e300,"neu":{"v":1e300,"type":"pdf"}}]}"#)
+    if let k = doc(l, B), let r = doc(l, C) {
+        check(k.pageCount == 2 && k.pagesVersion == 1734000000000 && k.pdfVersion == 12 && k.strokeSeq == 3 && k.neu?.v == 1,
+              "Kommazahlen: abgerundet", "\(k)")
+        check(r.pageCount == 0 && r.pagesVersion == nil && r.pdfVersion == nil && r.neu == nil,
+              "zu große Zahlen: weg (Seitenzahl 0, dann ohne Seitenstand)", "\(r)")
+    } else {
+        check(false, "Kommazahlen: Eintrag fehlt", "\(l.problems)")
+    }
+    l = try lib(#"{"docs":[{"id":"\#(B)","title":"","kind":"pdf","created":1,"modified":5,"pageCount":0,"deleted":true,"pdfVersion":12.5}]}"#)
+    check(doc(l, B)?.deleted == true && doc(l, B)?.pdfVersion == 12, "Grabstein mit Kommazahl: gilt (löscht)")
+    l = try lib(#"{"docs":[{"id":"\#(B)","title":"","kind":"pdf","created":1,"modified":5,"pageCount":3,"pdfVersion":12.0}]}"#)
+    check(doc(l, B)?.pdfVersion == 12 && l.problems.isEmpty, "12.0 ist eine ganze Zahl: so gelesen", "\(l.problems)")
 
     l = try lib(#"{"docs":[5,null,"x",[1],\#(good)]}"#)
     check(l.docs.count == 1 && l.problems.count == 4 && l.problems.allSatisfy { $0.contains("kein Objekt") },
           "Einträge, die keine Objekte sind: übergangen", "\(l.problems)")
 
-    l = try lib(#"{"docs":[{"id":"\#(A)","title":"V","kind":"video","created":1,"modified":1,"pageCount":1},\#(good)]}"#)
-    check(l.docs.count == 1 && l.skipped.isEmpty, "dieselbe ID noch einmal lesbar: die gilt")
+    l = try lib(#"{"docs":[{"id":"\#(A)","title":"V","kind":"notebook","created":1,"modified":1,"pageCount":1,"neu":5},\#(good)]}"#)
+    check(l.docs.count == 2 && l.skipped.isEmpty, "dieselbe ID zweimal: beide gelesen")
 
     l = try lib(#"{"docs":[\#(good)],"projekte":[{"name":"ohne Ordner"}],"freigaben":{"X":{"mit":"Walter"}},"konto":"x"}"#)
     check(l.docs.count == 1 && l.projekte == nil && l.freigaben == nil && l.konto == nil && l.problems.count == 3,
@@ -170,11 +186,19 @@ if let alt = load("alter-server.json") {
     }
     do {
         let l = try RemoteLibrary.decode(alt, using: decoder)
-        check(l.docs.count == 8, "alter Server: neue App liest 8 von 11 (ohne: keine UUID, ohne Art, Art video)",
+        check(l.docs.count == 11 && l.problems.count == 11, "alter Server: neue App liest 11 von 12 (ohne: keine UUID), 11 vermerkt",
               "\(l.docs.count): \(l.problems)")
         check(l.docs.contains { $0.title == "Nach den kaputten" }, "alter Server: das gültige Notizbuch danach ist da")
-        let skippedIDs = Set(["0B1B0000-0000-4000-8000-000000000005", "0B1B0000-0000-4000-8000-000000000008"].compactMap(UUID.init(uuidString:)))
-        check(l.skipped == skippedIDs, "alter Server: übergangen mit UUID: ohne Art, Art video", "\(l.skipped)")
+        check(l.skipped.isEmpty, "alter Server: nichts mit UUID übergangen", "\(l.skipped)")
+        check(doc(l, "0B1B0000-0000-4000-8000-000000000005")?.kind == .notebook
+              && doc(l, "0B1B0000-0000-4000-8000-000000000008")?.kind == .notebook,
+              "alter Server: ohne Art und Art video als Notizbuch (wie der neue Server)")
+        let typen = doc(l, "0B1B0000-0000-4000-8000-000000000006")
+        check(typen?.pdfVersion == 12 && typen?.pageCount == 0 && typen?.deleted == nil && typen?.folder == nil,
+              "alter Server: falsche Typen ausgebessert (pdfVersion 12.5 → 12)", "\(String(describing: typen))")
+        let riesig = doc(l, "0B1B0000-0000-4000-8000-000000000011")
+        check(riesig?.pdfVersion == nil && riesig?.pagesVersion == 7 && riesig?.pageCount == 1,
+              "alter Server: zu große Zahl weg, 7.5 → 7", "\(String(describing: riesig))")
         let tomb = doc(l, "0B1B0000-0000-4000-8000-000000000001")
         check(tomb?.deleted == true && tomb?.pageCount == 0, "alter Server: Grabstein ohne Seitenzahl gilt")
         check(doc(l, "0B1B0000-0000-4000-8000-000000000002")?.pagesVersion == nil, "alter Server: ohne Seitenzahl, ohne Seitenstand")
@@ -189,13 +213,13 @@ if let alt = load("alter-server.json") {
 if let neu = load("neuer-server.json") {
     do {
         let old = try decoder.decode(AltBibliothek.self, from: neu)
-        check(old.docs.count == 10, "neuer Server: App 372 liest alle 10 (ohne den ohne UUID)", "\(old.docs.count)")
+        check(old.docs.count == 11, "neuer Server: App 372 liest alle 11 (ohne den ohne UUID)", "\(old.docs.count)")
     } catch {
         check(false, "neuer Server: App 372 scheitert", "\(error)")
     }
     do {
         let l = try RemoteLibrary.decode(neu, using: decoder)
-        check(l.docs.count == 10 && l.problems.isEmpty && l.skipped.isEmpty, "neuer Server: neue App liest alles auf Anhieb",
+        check(l.docs.count == 11 && l.problems.isEmpty && l.skipped.isEmpty, "neuer Server: neue App liest alles auf Anhieb",
               "\(l.problems)")
     } catch {
         check(false, "neuer Server: neue App wirft", "\(error)")

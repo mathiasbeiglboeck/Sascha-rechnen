@@ -6,9 +6,16 @@ one) made the whole library sync fail, on every device, every 20 s. Two fixes:
 
 - Server (`server/src/eintrag.js`): every entry the apps get from `GET /api/library` is complete and typed; entries
   whose ID is no UUID are left out. Stored data and the helper's view (`?alle=1`) stay unchanged. Cloud: 55 tests green.
-- App (`Notizbuch/RemoteLibrary.swift`): reads the library as before; if that fails, every entry on its own, repairs
-  what it can (missing title/times/pageCount, wrong types) and skips the rest (no UUID, unknown kind); a skipped
-  document is left alone on the device. Logged once: "Bibliothek nachsichtig gelesen, N Stellen: …".
+- App (`Notizbuch/RemoteLibrary.swift`): reads the library as before; if that fails, every entry on its own, and
+  repairs it like the server (missing title/times/pageCount, kind by the PDF, fractional or too large whole numbers
+  rounded down or dropped, other wrong types dropped); only entries without a UUID (or that can't be repaired) are
+  skipped, and a skipped document is left alone on the device. Logged once: "Bibliothek nachsichtig gelesen, N Stellen: …".
+
+Round 1 (report `Sascha/notizbuch-patches/bibliothek-375/bericht.md`): all green except that a fractional number in a
+whole-number field (`pdfVersion: 12.5`) made the app skip the entry: Foundation's error for it names no field. Since
+c624581+1 the app rounds such numbers first, and an entry with a missing or unknown kind is read like the server does
+(notebook, or pdf with a PDF) instead of being skipped. `kaputt.mjs` has an 11th broken entry (`pdfVersion: 1e300`,
+`pagesVersion: 7.5`).
 
 This round: the builds, a decode test with real server answers (`test/bibliothek/main.swift`), and the Debug app in the
 simulator against the OLD server (376ab6b, live now) with broken entries, then against the NEW one.
@@ -56,7 +63,7 @@ cd $N && $W/bibliothek-test test/bibliothek > $W/bib-test.log 2>&1; echo "exit $
 ```
 
 Expected: both exit 0, last line `alle richtig`. Among the lines: "alter Server mit kaputten Einträgen: App 372 scheitert
-(so hing ihr Abgleich)", "neuer Server: App 372 liest alle 10", and the two timings ("2000 gute Einträge auf einmal (…
+(so hing ihr Abgleich)", "neuer Server: App 372 liest alle 11", and the two timings ("2000 gute Einträge auf einmal (…
 ms)", "… einer kaputt: einzeln gelesen (… ms)"). Report the whole output verbatim (every FEHLER line matters).
 
 ## 3. Old server (376ab6b) with broken entries: the old app hangs, the new app syncs
@@ -98,19 +105,22 @@ launch, setup link to `$B` as in 3a (Apply, close the settings). Wait 45 s. Scre
 - the bottom line says "Synced HH:MM" (no "Sync: …" error), and "Nach den kaputten" is in the library (scroll or open
   the "All" view if needed; screenshot `a03-nach-den-kaputten` showing it);
 - `HAS $G1` → `da`;
-- `$W/sync.log` has exactly one line "Bibliothek nachsichtig gelesen, 10 Stellen: …" (report it verbatim; expected:
-  …0001 pageCount, …0002 pageCount, …0003 title, …0004 created, modified, …0005 "Art fehlt → übergangen", …0006
-  "pageCount, deleted, folder, pdfVersion, titleSet, source, copiedFrom", "Eintrag 7: ID keine UUID → übergangen",
-  …0008 "Art video → übergangen", …0009 kind, …0010 title) and no line "Abgleich der Bibliothek gescheitert";
-- the skipped ones are left alone: `HAS 0B1B0000-0000-4000-8000-000000000005` and `…008` → `fehlt`; on the server they
-  are unchanged:
+- `$W/sync.log` has exactly one line "Bibliothek nachsichtig gelesen, 11 Stellen: …" (report it verbatim; expected:
+  …0001 pageCount, …0002 pageCount, …0003 title, …0004 created, modified, …0005 kind, …0006 "pdfVersion, pageCount,
+  deleted, folder, titleSet, source, copiedFrom", "Eintrag 7: ID keine UUID → übergangen", …0008 kind, …0009 kind,
+  …0010 title, …0011 "pdfVersion, pagesVersion"; nothing else "übergangen") and no line "Abgleich der Bibliothek
+  gescheitert";
+- the repaired ones are on the device: `HAS` for `0B1B0000-0000-4000-8000-0000000000NN` with NN = 02 03 04 05 06 08 10 11
+  → `da` each (05 and 08 as notebooks), 01 and 09 (tombstones) → `fehlt`; on the server everything is unchanged (the
+  app uploads nothing it only repaired):
 
 ```sh
 curl -s -H "$H" "$B/api/library?alle=1" | $NODEBIN/node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const e of JSON.parse(s).docs.filter(e=>/^0B1B|kaputt/.test(e.id)))console.log(e.id,JSON.stringify({title:e.title,kind:e.kind,pageCount:e.pageCount,deleted:e.deleted,modified:e.modified}))})'
 ```
 
-  (expected: …0005 still without kind, …0008 still "video", …0002 still without pageCount: the app keeps its repaired
-  copies of …0002/3/4/6/10 locally and uploads nothing, because nothing changed on the device). Report the output.
+  (expected: …0005 still without kind, …0008 still "video", …0002 still without pageCount, …0011 still with pdfVersion
+  1e+300: the app keeps its repaired copies locally and uploads nothing, because nothing changed on the device). Report
+  the output.
 
 Wait another 45 s and check `$W/sync.log` again: still only the one "nachsichtig" line (it logs only when something
 changes), no "gescheitert".
@@ -132,13 +142,13 @@ cd $N/server && BASE=$B2 KEY=testkey $NODEBIN/node test/eintrag.mjs > $W/server-
 Then the old app's strict reading of this server's real answer (the decode test reads `neuer-server.json` from a
 folder): `mkdir -p $W/neu && cp $W/neu-library.json $W/neu/neuer-server.json && cp $N/test/bibliothek/alter-server.json
 $W/neu/ && $W/bibliothek-test $W/neu | grep -E "neuer Server|alter Server: App 372|alle richtig|Fehler"` → expected
-"neuer Server: App 372 liest alle 10 …" ✓ (or the count this answer has), "neuer Server: neue App liest alles auf
-Anhieb" ✓. Report the lines (a different count is fine if it says so; a FEHLER at "App 372 scheitert" is not).
+"neuer Server: App 372 liest alle 11 …" ✓, "neuer Server: neue App liest alles auf Anhieb" ✓, `alle richtig`. Report
+the lines.
 
 Point the app to `$B2` (setup link, Apply, close the settings), wait 45 s, screenshot `a04-neuer-server`. Expected:
 "Synced HH:MM", `HAS $G2` → `da`, no new "nachsichtig" or "gescheitert" line in `$W/sync.log` since the switch. Report.
 
-The server test above: expected `55 passed, 0 failed`; report FAIL lines verbatim.
+The server test above: expected `59 passed, 0 failed`; report FAIL lines verbatim.
 
 ## 5. Report and cleanup
 

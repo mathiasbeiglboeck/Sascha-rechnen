@@ -22,7 +22,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /// Liest ein Eintrag so streng wie RemoteMeta in der App bis 372 (Swift Codable)? null = ja, sonst warum nicht
 function streng(e) {
-  const isInt = (x) => typeof x === "number" && Number.isInteger(x);
+  const isInt = (x) => typeof x === "number" && Number.isInteger(x) && Math.abs(x) < 9e18;
   const isNum = (x) => typeof x === "number" && Number.isFinite(x);
   const opt = (k, test) => e[k] === undefined || e[k] === null || test(e[k]);
   if (!e || typeof e !== "object") return "kein Objekt";
@@ -76,6 +76,12 @@ r = fuerApps({ id: U, title: "T", kind: "notebook", created: 1, modified: 1, pag
 ok(r.pageCount === 2 && !("deleted" in r) && !("folder" in r) && r.pdfVersion === 12 && !("titleSet" in r)
   && !("copiedFrom" in r) && !("source" in r) && !("hasPDF" in r) && !("strokeSeq" in r) && !("neu" in r) && streng(r) === null,
   "falsche Typen: weg (ganze Zahlen abgerundet)", r);
+r = fuerApps({ id: U, title: "T", kind: "notebook", created: 1, modified: 1, pageCount: 1e19, pdfVersion: 1e300,
+  pagesVersion: 7.5, strokeSeq: -1e20, neu: { v: 1e300, type: "pdf" } });
+ok(r.pageCount === 0 && !("pagesVersion" in r) && !("pdfVersion" in r) && !("strokeSeq" in r) && !("neu" in r)
+  && streng(r) === null, "zu große Zahlen (passen nicht in Int): weg bzw. Seitenzahl 0 ohne Seitenstand", r);
+r = fuerApps({ id: U, title: "T", kind: "notebook", created: 1, modified: 1, pageCount: 2, pagesVersion: 7.5 });
+ok(r.pageCount === 2 && r.pagesVersion === 7 && streng(r) === null, "Kommazahl: abgerundet", r);
 r = fuerApps({ id: U, title: "T", kind: "pdf", created: 1, modified: 1, pageCount: 1, folder: null, neu: { v: 5.5, type: "md" } });
 ok(r.folder === null && same(r.neu, { v: 5, type: "md" }) && streng(r) === null, "folder null bleibt, neu.v abgerundet", r);
 ok(fuerApps({ id: "kaputt", title: "", kind: "notebook", created: 1, modified: 1, pageCount: 1 }) === null, "ID ohne UUID: ausgelassen");

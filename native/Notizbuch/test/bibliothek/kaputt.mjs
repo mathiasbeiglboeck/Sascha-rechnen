@@ -28,6 +28,9 @@ export function KAPUTT(now) {
     ["unbekannte-art", id(8), { title: "Unbekannte Art", kind: "video", created: t, modified: t, pageCount: 1 }],
     ["grabstein-unbekannte-art", id(9), { title: "", kind: "video", created: t, modified: t + 5, pageCount: 0, deleted: true }],
     ["null-titel", id(10), { title: null, kind: "notebook", created: t, modified: t, pageCount: 1 }],
+    // Passen nicht in Swifts Int: daran scheitert Foundation mit einem Fehler, der kein Feld nennt (RC-Runde 18.12.)
+    ["riesige-zahlen", id(11), { title: "Riesige Zahlen", kind: "notebook", created: t, modified: t, pageCount: 1,
+      pdfVersion: 1e300, pagesVersion: 7.5 }],
   ];
 }
 

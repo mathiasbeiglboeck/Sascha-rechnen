@@ -67,19 +67,20 @@ struct AccountInfo: Codable, Equatable {
 /// auf jedem Gerät und bei jedem Versuch: keine neuen Dokumente mehr, keine Namen, Ordner oder Löschungen von anderswo,
 /// nichts mehr hinauf. So kam es nach einem Test, der einen Grabstein ohne Seitenzahl geschrieben hatte. Jetzt liest die
 /// App erst wie bisher alles auf einmal (der Normalfall, gleich schnell). Scheitert das, liest sie jeden Teil und jeden
-/// Eintrag für sich: Fehlt ein Pflichtfeld oder hat es den falschen Typ, bekommt es einen Ersatz (Name "", Seitenzahl 0
-/// ohne Seitenstand, die jeweils andere Zeit oder 0); ein optionales Feld mit falschem Typ fällt weg. Nur ohne lesbare
-/// UUID oder mit unbekannter Art (außer bei Grabsteinen) ist ein Eintrag nicht zu gebrauchen: Er wird übergangen, alle
-/// anderen gelten. Der Server macht seit 18.12. ohnehin jeden Eintrag für die Apps lesbar (server/src/eintrag.js); das
-/// hier schützt vor allem, was er nicht abfängt. Geprüft am Mac mit test/bibliothek/main.swift
+/// Eintrag für sich, und bessert ihn aus wie der Server (server/src/eintrag.js, seit 18.12.): Fehlt ein Pflichtfeld oder
+/// hat es den falschen Typ, bekommt es einen Ersatz (Name "", Art nach dem PDF, Seitenzahl 0 ohne Seitenstand, die
+/// jeweils andere Zeit oder 0); ganze Zahlen mit Komma werden abgerundet, ein optionales Feld mit falschem Typ fällt weg.
+/// Nur ohne lesbare UUID (oder was sich so nicht retten lässt) ist ein Eintrag nicht zu gebrauchen: Er wird übergangen,
+/// alle anderen gelten. Der Server liefert den Apps ohnehin nur lesbare Einträge; das hier schützt vor allem, was er
+/// nicht abfängt (oder einem älteren Server). Geprüft am Mac mit test/bibliothek/main.swift
 struct RemoteLibrary {
     var docs: [RemoteMeta]
     /// Fehlen bei älteren Servern (oder waren nicht zu lesen): Dann bleibt, was zuletzt bekannt war
     var projekte: [ProjectFolder]?
     var freigaben: [String: FolderShare]?
     var konto: AccountInfo?
-    /// Übergangene Einträge mit lesbarer UUID (etwa einer unbekannten Art): Ein Dokument mit dieser ID lässt der Abgleich
-    /// hier, wie es ist (er lädt es nicht hoch und löscht es nicht), bis der Eintrag wieder zu lesen ist
+    /// Übergangene Einträge mit lesbarer UUID (selten: was sich nicht ausbessern ließ): Ein Dokument mit dieser ID lässt
+    /// der Abgleich hier, wie es ist (er lädt es nicht hoch und löscht es nicht), bis der Eintrag wieder zu lesen ist
     var skipped: Set<UUID> = []
     /// Was beim Lesen ersetzt, weggelassen oder übergangen wurde, eine Zeile je Eintrag bzw. Teil (leer im Normalfall)
     var problems: [String] = []
@@ -180,6 +181,38 @@ struct RemoteLibrary {
         guard var fields = raw as? [String: Any] else { return (nil, nil, ["kein Objekt"]) }
         let id = (fields["id"] as? String).flatMap(UUID.init(uuidString:))
         var notes: [String] = []
+        // Ganze Zahlen mit Komma oder zu große: Daran scheitert Foundation mit einem Fehler, der kein Feld nennt (iOS 27:
+        // dataCorrupted „The given data was not valid JSON.“), also vorher abrunden wie der Server bzw. weglassen
+        for key in ["pageCount", "strokeSeq", "pdfVersion", "pagesVersion"] {
+            guard let number = fields[key] as? NSNumber else { continue }
+            switch whole(number) {
+            case .fits:
+                continue
+            case .rounded(let value):
+                fields[key] = value
+            case .tooLarge:
+                if key == "pageCount" {
+                    fields[key] = 0
+                    fields.removeValue(forKey: "pagesVersion")
+                } else {
+                    fields.removeValue(forKey: key)
+                }
+            }
+            notes.append(key)
+        }
+        if var neu = fields["neu"] as? [String: Any], let number = neu["v"] as? NSNumber {
+            switch whole(number) {
+            case .fits:
+                break
+            case .rounded(let value):
+                neu["v"] = value
+                fields["neu"] = neu
+                notes.append("neu")
+            case .tooLarge:
+                fields.removeValue(forKey: "neu")
+                notes.append("neu")
+            }
+        }
         // Jeder Durchgang behebt ein Feld oder gibt auf; mehr Durchgänge als Felder braucht es nie
         for _ in 0..<(fields.count + 8) {
             guard JSONSerialization.isValidJSONObject(fields),
@@ -200,12 +233,9 @@ struct RemoteLibrary {
             case "id":
                 return (nil, id, notes + ["ID keine UUID"])
             case "kind":
-                // Eine unbekannte Art (etwa aus einer neueren App) wird nicht zu einer anderen. Ein Grabstein löscht
-                // trotzdem, seine Art zählt nicht
-                guard (fields["deleted"] as? Bool) == true else {
-                    return (nil, id, notes + ["Art " + (fields["kind"].map { "\($0)" } ?? "fehlt")])
-                }
-                fields["kind"] = DocKind.notebook.rawValue
+                // Fehlt die Art oder ist sie unbekannt: nach dem PDF, wie der Server (sonst stünde das Dokument hier anders
+                // da als auf Geräten mit älterer App). Ein Grabstein löscht so oder so
+                fields["kind"] = ((fields["hasPDF"] as? Bool) == true ? DocKind.pdf : DocKind.notebook).rawValue
             case "title":
                 fields["title"] = ""
             case "pageCount":
@@ -225,5 +255,19 @@ struct RemoteLibrary {
             notes.append(key)
         }
         return (nil, id, notes + ["nicht zu lesen"])
+    }
+
+    /// Wie eine Zahl in ein Feld passt, das die App als ganze Zahl liest
+    private enum Whole {
+        case fits
+        case rounded(Int)
+        /// Zu groß für Int: Das Feld fällt weg bzw. bekommt seinen Ersatz
+        case tooLarge
+    }
+
+    private static func whole(_ number: NSNumber) -> Whole {
+        let x = number.doubleValue
+        guard x.isFinite, abs(x) < 9.0e18 else { return .tooLarge }
+        return x.rounded(.down) == x ? .fits : .rounded(Int(x.rounded(.down)))
     }
 }
