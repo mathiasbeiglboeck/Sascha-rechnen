@@ -73,6 +73,13 @@ struct Ask: Codable, Identifiable, Equatable {
     /// oder ans Ende in den Abschnitt „Talk notes“ ("ende"). Ein Server ohne das Feld übergeht es (dann wie Walters
     /// Fotos an der Stelle, bei "ende" am Ende der letzten Seite)
     var vortrag: String?
+    /// „Undo Edit“ (Wunsch 18.12.): "pending", solange der Mac die Änderung zurücknimmt (die Frage ist dann wieder open
+    /// bzw. claimed, ihre alte Antwort steht noch); `undone`: wann sie zurückgenommen wurde (Sekunden seit 1970; die
+    /// Antwort beginnt dann mit „↶ Undone“, die alte steht darunter); `undoError`: warum es nicht ging (die alte Antwort
+    /// gilt weiter). Ein Server ohne „Undo Edit“ schickt keins davon
+    var undo: String?
+    var undone: Double?
+    var undoError: String?
 
     // Nur auf diesem Gerät
     /// Die Antwort wurde hier schon angesehen
@@ -107,6 +114,13 @@ struct Ask: Codable, Identifiable, Equatable {
     /// Eilig (Ask−, Edit−, Suggestion−, Annotate−)
     var isFast: Bool { effort == "fast" }
     var isWrite: Bool { mode == "write" || mode == "annotate" }
+    /// Der Mac nimmt die Änderung gerade zurück (`undo`)
+    var isUndoing: Bool { undo == "pending" && isWaiting }
+    /// Aufträge, die in einem LaTeX-Dokument die Quelle ändern (wie der Server, UNDOABLE): Edit, Suggestion, Typeset,
+    /// Text aus Fotos. Annotate und Ask ändern sie nicht
+    static let undoableModes: Set<String> = ["write", "suggest", "approve", "discard", "typeset", "fotos"]
+    /// Lässt sich zurücknehmen: fertig, ändert die Quelle, noch nicht zurückgenommen (nur in LaTeX-Dokumenten anbieten)
+    var canUndo: Bool { isAnswered && undone == nil && undo == nil && Ask.undoableModes.contains(mode ?? "") && v != nil }
     /// Die Notizen, die auf den Seiten stehen (nicht mit ihrer Seite gelöscht)
     var shownNotes: [(index: Int, note: AskNote)] {
         guard isVisible, isAnswered else { return [] }
@@ -297,6 +311,31 @@ final class AskStore: ObservableObject {
             list[i].deleting = true
         }
         refresh(doc)
+    }
+
+    /// „Undo Edit“ (Wunsch 18.12.): Der Mac nimmt die Änderung dieses Auftrags an der Quelle zurück, setzt neu und holt
+    /// die weggeräumten Striche wieder. Geht gleich zum Server, ohne Warteschlange (ohne Netz geht es ohnehin nicht).
+    /// nil: angenommen (die Frage zeigt dann „Undoing …“); sonst, was nicht ging, für einen Hinweis
+    func undo(_ doc: UUID, _ id: String) async -> String? {
+        guard sync.isConfigured else { return "Set up the server first (gear icon in the library)." }
+        do {
+            let list = try await sync.undoAsk(doc, id)
+            apply(doc, list)
+            return nil
+        } catch {
+            guard let failure = error as? SyncError, case .http(let status, let body) = failure else {
+                return "Undo didn't go through (no connection?). Please try again."
+            }
+            struct Body: Decodable { var code: String? }
+            let code = (try? JSONDecoder().decode(Body.self, from: Data(body.utf8)))?.code
+            switch (status, code) {
+            case (404, .none): return "The server can't undo edits yet (server update needed)."
+            case (404, .some): return "This mark no longer exists."
+            case (400, .some("not-undoable")): return "Only edits that change the source can be undone."
+            case (409, .some("not-answered")): return "This edit isn't finished yet."
+            default: return "Undo didn't go through (error \(status)). Please try again."
+            }
+        }
     }
 
     /// Eine Notiz von „Claude schreiben lassen“ entfernen, auf allen Geräten (die Antwort bleibt)

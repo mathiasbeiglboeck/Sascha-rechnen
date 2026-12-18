@@ -231,6 +231,17 @@ final class AskMarkView: UIView {
     func show(_ ask: Ask) {
         let name: String, color: UIColor, clock: Bool, label: String
         switch ask.status {
+        // „Undo Edit“ (Wunsch 18.12.): zurückgenommen, bzw. der Mac nimmt gerade zurück
+        case "answered" where ask.undone != nil:
+            name = ask.seen == true ? "arrow.uturn.backward.circle" : "arrow.uturn.backward.circle.fill"
+            color = Palette.gray
+            clock = false
+            label = "Edit undone"
+        case "claimed" where ask.isUndoing, "open" where ask.isUndoing:
+            name = "arrow.uturn.backward.circle"
+            color = Palette.gray
+            clock = ask.status == "open"
+            label = "Undoing the edit"
         case "answered":
             name = ask.seen == true ? "text.bubble" : "text.bubble.fill"
             color = Palette.blue

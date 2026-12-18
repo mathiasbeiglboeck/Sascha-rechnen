@@ -11,6 +11,8 @@ final class AnswerCardModel: ObservableObject {
     @Published var askID: String
     /// Angetippt an einer Notiz von „Claude schreiben lassen“: diese Notiz (sie lässt sich dann einzeln entfernen)
     @Published var note: AskNote?
+    /// Ein Dokument, das der Mac aus LaTeX setzt: Nur dort lassen sich Aufträge zurücknehmen („Undo Edit“, Wunsch 18.12.)
+    var latex = false
     var onDelete: (String) -> Void = { _ in }
     var onDeleteNote: (String, AskNote) -> Void = { _, _ in }
 
@@ -46,6 +48,10 @@ struct AnswerCard: View {
     @ObservedObject var model: AnswerCardModel
     @ObservedObject var asks: AskStore
     @State private var copied = false
+    /// „Undo Edit“: Die Bitte ist unterwegs zum Server (bis er sie hat, statt des Knopfs ein Kreisel)
+    @State private var undoSending = false
+    /// „Undo Edit“ ging nicht zum Server (kein Netz, alter Server …): der Hinweis über der Antwort
+    @State private var undoProblem: String?
 
     var body: some View {
         let ask = asks.ask(model.doc, model.askID)
@@ -60,6 +66,7 @@ struct AnswerCard: View {
         .onChange(of: ask?.status) { _, _ in markSeen(asks.ask(model.doc, model.askID)) }
         .onChange(of: model.askID) { _, _ in
             copied = false
+            undoProblem = nil
             markSeen(asks.ask(model.doc, model.askID))
         }
     }
@@ -77,6 +84,27 @@ struct AnswerCard: View {
             }
             Spacer()
             if let ask {
+                // „Undo Edit“ (Wunsch 18.12.: „im Menü auch eine Edit rückgängig machen, Taste einfügen“): Der Mac nimmt
+                // die Änderung an der Quelle zurück und holt die weggeräumten Striche wieder. Ein kleines Menü mit einem
+                // Eintrag, damit ein versehentliches Antippen nichts zurücknimmt
+                if undoSending {
+                    ProgressView()
+                        .frame(width: 44, height: 44)
+                } else if model.latex && ask.canUndo {
+                    Menu {
+                        Button {
+                            startUndo(ask)
+                        } label: {
+                            Label("Undo This Edit", systemImage: "arrow.uturn.backward")
+                        }
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                            .font(.title3)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Undo Edit")
+                }
                 let canCopy = ask.isAnswered && ask.answer != nil
                 let ownNote = model.note.flatMap { note in ask.notes?.contains(where: { $0.wire == note.wire }) == true ? note : nil }
                 if canCopy || ownNote != nil {
@@ -128,10 +156,26 @@ struct AnswerCard: View {
         if let ask {
             switch ask.status {
             case "answered":
-                AnswerWebView(markdown: ask.answer ?? "")
+                VStack(alignment: .leading, spacing: 0) {
+                    // „Undo Edit“ ging nicht: hier (nicht zum Server) oder am Mac (undoError); die Antwort gilt weiter
+                    if let problem = undoProblem ?? ask.undoError {
+                        Text("Undo didn't work: \(problem)")
+                            .font(.callout)
+                            .foregroundStyle(Color.paletteOrange)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                        Divider()
+                    }
+                    AnswerWebView(markdown: ask.answer ?? "")
+                }
             case "failed":
                 message(ask.note ?? "That didn't work.",
                         hint: "To try again, delete the mark and ask once more.", color: .paletteOrange)
+            case "claimed" where ask.isUndoing:
+                waiting("Undoing the edit …", note: nil, spinning: true)
+            case "open" where ask.isUndoing:
+                waiting("Waiting for the Mac to undo the edit …", note: ask.note, spinning: false)
             case "claimed":
                 waiting("Claude is thinking …", note: nil, spinning: true)
             case "local":
@@ -173,10 +217,29 @@ struct AnswerCard: View {
         let how = ask.isThorough ? " thoroughly" : ask.isFast ? " quickly" : ""
         let effort = (ask.isWrite ? "written" : ask.mode == "suggest" ? "suggested"
             : ask.mode == "fotos" ? (ask.vortrag != nil ? "talk photos sent" : "photos sent") : "asked") + how
-        return "\(effort) \(when)" + (ask.from.map { $0.isEmpty ? "" : " on \($0)" } ?? "")
+        // Zurückgenommen („Undo Edit“): wann
+        let undone = ask.undone.map { t -> String in
+            let time = Date(timeIntervalSince1970: t)
+            return " · undone " + (Calendar.current.isDateInToday(time)
+                ? time.formatted(date: .omitted, time: .shortened) : time.formatted(date: .abbreviated, time: .shortened))
+        } ?? ""
+        return "\(effort) \(when)" + (ask.from.map { $0.isEmpty ? "" : " on \($0)" } ?? "") + undone
+    }
+
+    /// „Undo Edit“ zum Server schicken; die Karte zeigt danach „Undoing …“ (die Frage ist dort wieder offen)
+    private func startUndo(_ ask: Ask) {
+        undoProblem = nil
+        undoSending = true
+        let doc = model.doc, id = ask.id, store = asks
+        Task { @MainActor in
+            let problem = await store.undo(doc, id)
+            undoSending = false
+            undoProblem = problem
+        }
     }
 
     private func symbol(_ ask: Ask?) -> String {
+        if ask?.undone != nil { return "arrow.uturn.backward.circle.fill" }
         switch ask?.status {
         case "answered": return "text.bubble.fill"
         case "failed": return "exclamationmark.bubble.fill"
@@ -186,6 +249,7 @@ struct AnswerCard: View {
     }
 
     private func color(_ ask: Ask?) -> Color {
+        if ask?.undone != nil { return .paletteGray }
         switch ask?.status {
         case "answered": return .paletteBlue
         case "failed": return .paletteOrange

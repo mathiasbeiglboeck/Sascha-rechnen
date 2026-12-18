@@ -1236,6 +1236,11 @@ final class SyncEngine: ObservableObject {
         try JSONDecoder().decode(AskList.self, from: try await request("DELETE", Self.askPath(doc) + "/" + id))
     }
 
+    /// „Undo Edit“ (Wunsch 18.12.): Der Auftrag geht noch einmal an den Mac, der seine Änderung zurücknimmt
+    func undoAsk(_ doc: UUID, _ id: String) async throws -> AskList {
+        try JSONDecoder().decode(AskList.self, from: try await request("POST", Self.askPath(doc) + "/" + id + "/undo"))
+    }
+
     /// Neue Stellen nach Seitenänderungen, für den Seitenstand `pv`. Der Server nimmt sie nur, wenn seine Stelle
     /// nicht schon zu einem neueren Seitenstand gehört
     /// Dazu die Notizen der Fragen von „Claude schreiben lassen“, die sich hier geändert haben (der Server behält nur

@@ -157,6 +157,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private weak var answerCard: AnswerCardController?
     /// Beantwortete Fragen beim letzten Zeichnen der Markierungen (nil: noch nie gezeichnet)
     private var knownAnswered: Set<String>?
+    /// Ebenso zurückgenommene Aufträge („Undo Edit“): Kommt eins dazu, sagt es die App
+    private var knownUndone: Set<String>?
     private var viewOnly = false
     private let eraserGesture = EraserGesture()
     private let eraserCursor = UIView()
@@ -2778,6 +2780,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
                          identifier: InkCanvasView.shortTitleIdentifier(entry.short)) { [weak self] _ in
                     if entry.mode == "space" {
                         self?.spaceBelowSelection(from: context)
+                    } else if entry.mode == "undo" {
+                        self?.undoLastEdit()
                     } else {
                         self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
                     }
@@ -2810,6 +2814,12 @@ extension CanvasController: UIGestureRecognizerDelegate {
                 ("quick", "space", "Make Space Below", "+ Space", "arrow.up.and.down.text.horizontal"),
             ])
             groups.append(levels("write", "Edit LaTeX", "Edit", "doc.text", "doc.text.magnifyingglass"))
+            // „Undo Edit“ (Wunsch 18.12.: „im Menü auch eine Edit rückgängig machen, Taste einfügen“): nimmt den Auftrag
+            // an dieser Stelle zurück (sonst den letzten im Dokument). Nur, wenn es einen gibt; vorerst nicht in Walters
+            // App (seine Anleitung beschreibt das Menü; in der Sprechblase hat auch er ↶)
+            if !walter, undoCandidate(near: nil) != nil {
+                groups.append([("quick", "undo", "Undo Last Edit", "Undo Edit", "arrow.uturn.backward")])
+            }
             if !walter {
                 groups.append(levels("suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus", "doc.richtext"))
             }
@@ -2818,6 +2828,37 @@ extension CanvasController: UIGestureRecognizerDelegate {
                              "square.and.pencil"))
         groups.append(levels(nil, "Ask Claude", "Ask", "questionmark.bubble", "text.bubble"))
         return groups
+    }
+
+    /// Der Auftrag, den „Undo Edit“ im Lasso-Menü zurücknimmt: unter den fertigen, die sich zurücknehmen lassen
+    /// (Ask.canUndo), der neueste, dessen Stelle das Lasso (`area`, Seitenpunkte) berührt, sonst der neueste im Dokument
+    private func undoCandidate(near area: CGRect?) -> Ask? {
+        let list = sync.asks.asks(doc.id).filter { $0.canUndo && $0.isVisible }.sorted { $0.created > $1.created }
+        guard let area, !layout.frames.isEmpty else { return list.first }
+        let touched = list.first { ask in
+            guard ask.anchor.page < layout.frames.count else { return false }
+            let frame = layout.frames[ask.anchor.page]
+            return ask.anchor.rect.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -20, dy: -20).intersects(area)
+        }
+        return touched ?? list.first
+    }
+
+    /// „Undo Edit“ im Lasso-Menü: den Auftrag an dieser Stelle (sonst den letzten) zurücknehmen lassen und seine
+    /// Sprechblase zeigen (dort steht „Undoing …“, danach was geschah)
+    private func undoLastEdit() {
+        guard sync.isConfigured else {
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
+            return
+        }
+        guard let ask = undoCandidate(near: lassoPath?.bounds) else {
+            onFlashTimed("There is no edit to undo in this document", 2.5)
+            return
+        }
+        let docID = doc.id, store = sync.asks
+        Task { @MainActor [weak self] in
+            if let problem = await store.undo(docID, ask.id) { self?.onFlashTimed(problem, 3) }
+        }
+        showAnswer(ask.id)
     }
 
     /// Rechteck des zuletzt gezogenen Lassos auf der Leinwand (nil: keins): Das Menü der Auswahl geht daneben auf. Dazu,
@@ -3409,9 +3450,13 @@ extension CanvasController: UIGestureRecognizerDelegate {
         let answered = Set(list.filter { $0.isAnswered && $0.isVisible }.map(\.id))
         if let known = knownAnswered, !answered.subtracting(known).isEmpty { onFlash("Claude answered") }
         knownAnswered = (knownAnswered ?? []).union(answered)
+        // „Undo Edit“ fertig, während das Dokument offen ist
+        let undone = Set(list.filter { $0.undone != nil && $0.isVisible }.map(\.id))
+        if let known = knownUndone, !undone.subtracting(known).isEmpty { onFlash("Edit undone") }
+        knownUndone = (knownUndone ?? []).union(undone)
         // Vortragsmodus (Mathias' App): wie viele Fotoaufträge noch warten oder in Arbeit sind (neben der Kamera)
         if !Edition.isWalter {
-            let queue = list.filter { $0.mode == "fotos" && $0.isWaiting && $0.deleting != true }.count
+            let queue = list.filter { $0.mode == "fotos" && $0.isWaiting && !$0.isUndoing && $0.deleting != true }.count
             if queue != photoQueueShown {
                 photoQueueShown = queue
                 let report = onPhotoQueue
@@ -3554,6 +3599,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
         guard presentedViewController == nil else { return }
         let model = AnswerCardModel(doc: doc.id, askID: id, asks: sync.asks)
         model.note = note?.note
+        model.latex = isLaTeXDocument
         model.onDeleteNote = { [weak self, weak model] askID, note in
             guard let self else { return }
             self.sync.asks.deleteNote(self.doc.id, askID, note: note)
@@ -4676,6 +4722,21 @@ extension CanvasController {
             guard let id = pick() else { return log("card: keine Frage") }
             showAnswer(id)
             log("card: \(id)")
+        case "/undo":
+            // „Undo Edit“ wie in der Karte (&ask=<id>|first|last), ohne zu tippen; `&lasso`: wie der Eintrag im
+            // Lasso-Menü (die Stelle des letzten Lassos, sonst der letzte Auftrag)
+            if has("lasso") {
+                undoLastEdit()
+                return log("undo: wie im Lasso-Menü, Kandidat \(undoCandidate(near: lassoPath?.bounds)?.id.prefix(8) ?? "keiner")")
+            }
+            guard let id = pick(), let ask = sync.asks.ask(doc.id, id) else { return log("undo: keine Frage") }
+            log("undo: \(id.prefix(8)) \(ask.canUndo ? "lässt sich zurücknehmen" : "lässt sich nicht zurücknehmen"), "
+                + "LaTeX \(isLaTeXDocument ? "ja" : "nein")")
+            let docID = doc.id, store = sync.asks
+            Task { @MainActor in
+                let problem = await store.undo(docID, id)
+                log("undo: \(id.prefix(8)) \(problem.map { "ging nicht: \($0)" } ?? "angenommen")")
+            }
         case "/delete":
             guard let id = pick() else { return log("delete: keine Frage") }
             sync.asks.delete(doc.id, id)
@@ -4777,6 +4838,8 @@ extension CanvasController {
                     + (a.hidden == true ? " versteckt" : "") + (a.deleting == true ? " löscht" : "")
                     + (a.moved == true ? " verschoben" : "") + (a.localNote.map { " (\($0))" } ?? "")
                     + (a.markAt.flatMap { $0.count == 2 ? " Blase \(Int($0[0])), \(Int($0[1]))" : nil } ?? "")
+                    + (a.undo.map { " undo \($0)" } ?? "") + (a.undone != nil ? " zurückgenommen" : "")
+                    + (a.undoError.map { " undoError (\($0))" } ?? "")
             }
             log("Stand: pv \(self.currentPagesVersion), \(self.layout.frames.count) Seiten, "
                 + "\(self.askOverlay.subviews.count) Markierungen: " + state.joined(separator: "; "))
