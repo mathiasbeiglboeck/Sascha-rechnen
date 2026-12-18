@@ -13,12 +13,16 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+import { forOtherAccount, isPrivateWire } from "./privat.mjs";
 
 // Seitenmaße der App in Seitenpunkten (Layout-Version 2, PageLayout.swift): 768 breit, untereinander mit 6 Abstand;
 // Karos 768/30 (PageView.gridStep); der Streifen „Seite N“ über jeder Seite 44 hoch (AskCapture.contextPDF)
 export const LAYOUT = { W: 768, GAP: 6, A4H: 768 * 297 / 210, GRID: 768 / 30, BAND: 44 };
 // Neue Nummer, wenn sich das Zeichnen ändert: Dann zeichnet der Helfer jede Seite neu
 export const RENDER_VERSION = 1;
+// Form der Spiegel auf der Platte. 2 (18.12.): jeder Strich mit v (privat, privat.mjs); ältere Spiegel wissen das nicht
+// und werden für die Frage eines anderen Kontos von vorn geholt (Fragen des Hauptkontos brauchen es nicht)
+export const MIRROR_FORMAT = 2;
 // Einstellungen in config.json (helfer.mjs mischt sie mit diesen)
 export const DEFAULTS_WEITERE = {
   // Höchstens so viele weitere Seiten liest Claude je Frage; 0: aus. fast: die Stufe „−“ (eilig, seit 9.12.)
@@ -55,8 +59,9 @@ const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 
 /// Ein Strich vom Server (JSON wie StrokeCodec.wire, ohne pk) kurz gefasst: {k: Tinte, c: [r, g, b, a] (0…1),
 /// p: [x, y, w, x, y, w, …] (Seitenpunkte, w die gezeichnete Breite wie in viewer.html), b: [x0, y0, x1, y1] (Punkte
-/// ± halbe Breite), s: Kennzahl aus Tinte, Farbe, Punktzahl und allen x (für Zwillinge)}. null, wenn er nicht taugt.
-/// dx/dy gelten nur für pk: Die Punkte sind schon die aktuelle Lage
+/// ± halbe Breite), s: Kennzahl aus Tinte, Farbe, Punktzahl und allen x (für Zwillinge), v: 1 bei Mathias' privatem
+/// Grau (privat.mjs; sonst fehlt v)}. null, wenn er nicht taugt. dx/dy gelten nur für pk: Die Punkte sind schon die
+/// aktuelle Lage
 export function compactStroke(data) {
   let w;
   try {
@@ -97,7 +102,7 @@ export function compactStroke(data) {
   const h = wmax / 2;
   const b = [r2(x0 - h), r2(y0 - h), r2(x1 + h), r2(y1 + h)];
   const s = sha1(`${k}|${c.join(",")}|${pts.length}|${xs.join(",")}`).slice(0, 16);
-  return { k, c, p, b, s };
+  return isPrivateWire(w) ? { k, c, p, b, s, v: 1 } : { k, c, p, b, s };
 }
 
 /// Notizbuch: n A4-Seiten untereinander (mindestens eine), je {y, h} in Seitenpunkten
@@ -719,6 +724,7 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
     return {
       doc, dir: path.join(SPIEGEL, doc), file: path.join(SPIEGEL, doc, "striche.ndjson"),
       byId: new Map(), lines: 0, bytes: 0, cursor: 0, top: 0, meta: null, complete: false, used: 0, sorted: null,
+      fmt: MIRROR_FORMAT,
     };
   }
 
@@ -784,6 +790,7 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
       m.meta = stand.meta && typeof stand.meta === "object" ? stand.meta : null;
       m.complete = Boolean(stand.complete);
       m.used = isNum(stand.used) ? stand.used : 0;
+      m.fmt = stand.fmt === MIRROR_FORMAT ? MIRROR_FORMAT : 1;
     }
     mirrors.set(doc, m);
     while (mirrors.size > 2) mirrors.delete(mirrors.keys().next().value);
@@ -794,13 +801,15 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
     fs.mkdirSync(m.dir, { recursive: true });
     writeAtomic(path.join(m.dir, "stand.json"), JSON.stringify({
       cursor: m.cursor, top: m.top, complete: m.complete, used: m.used, meta: m.meta, bytes: m.bytes, lines: m.lines,
+      fmt: m.fmt,
     }));
   }
 
   /// Von vorn (die Striche am Server wurden gelöscht und neu angelegt)
   function resetMirror(m) {
     fs.rmSync(m.dir, { recursive: true, force: true });
-    Object.assign(m, { byId: new Map(), lines: 0, bytes: 0, cursor: 0, top: 0, meta: null, complete: false, sorted: null });
+    Object.assign(m, { byId: new Map(), lines: 0, bytes: 0, cursor: 0, top: 0, meta: null, complete: false, sorted: null,
+      fmt: MIRROR_FORMAT });
   }
 
   /// Dokument gelöscht: Spiegel und gezeichnete Seiten weg
@@ -828,7 +837,9 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
     }
     if (m.lines - m.byId.size > m.byId.size) {
       const live = sorted(m);
-      const all = live.map((st) => JSON.stringify([st.seq, st.id, { k: st.k, c: st.c, p: st.p, b: st.b, s: st.s }]) + "\n").join("");
+      const all = live.map((st) => JSON.stringify([st.seq, st.id,
+        st.v ? { k: st.k, c: st.c, p: st.p, b: st.b, s: st.s, v: 1 } : { k: st.k, c: st.c, p: st.p, b: st.b, s: st.s }]) + "\n")
+        .join("");
       writeAtomic(m.file, all);
       m.lines = live.length;
       m.bytes = Buffer.byteLength(all);
@@ -1189,9 +1200,11 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
   }
 
   /// Seiten, Striche je Seite und was davon angeboten wird, aus dem Spiegel. info: {q, isPDF, pdfPath, pdfVersion,
-  /// spanEnd, span (ab 1), contextFile}; deadline für die Seitenhöhen des PDFs. Gibt {off} zurück, wenn es nicht geht
+  /// spanEnd, span (ab 1), contextFile, fremd}; fremd: die Frage eines anderen Kontos, ohne Mathias' privates Grau
+  /// (privat.mjs; die Seiten haben dann andere Striche, also eigene Bilder, siehe cacheKey). deadline für die
+  /// Seitenhöhen des PDFs. Gibt {off} zurück, wenn es nicht geht
   async function model(m, info, deadline) {
-    const strokes = sorted(m);
+    const strokes = info.fremd ? sorted(m).filter((st) => !st.v) : sorted(m);
     const meta = m.meta || {};
     let frames, byPage;
     if (info.isPDF) {
@@ -1265,7 +1278,7 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
     const info = {
       q, pv: Number(job.pv) || 0, isPDF, pdfVersion: Math.max(0, Math.floor(local)), pdfPath: null,
       span: Array.isArray(files.span) && files.span.length === 2 ? files.span.map(Number) : null,
-      contextFile: Boolean(files.contextFile),
+      contextFile: Boolean(files.contextFile), fremd: forOtherAccount(job.konto),
     };
     info.spanEnd = info.span ? info.span[1] : 0;
     if (isPDF) {
@@ -1276,6 +1289,11 @@ export function create({ HOME, api, log = () => {}, runOsascript, getConfig = ()
     }
     const m = mirror(doc);
     m.used = now();
+    // Ein Spiegel von vor dem 18.12. weiß nicht, welche Striche privat sind: für ein anderes Konto von vorn
+    if (info.fremd && m.fmt !== MIRROR_FORMAT) {
+      log(`Weitere Seiten: Spiegel ${doc.slice(0, 8)} ohne Kennzeichen für privates Grau, für ein anderes Konto von vorn`);
+      resetMirror(m);
+    }
     addPending(doc, info);
     // Passt der Stand am Server nicht zur Frage, gleich aufhören (warm() holt den Rest später)
     const check = (meta) => {

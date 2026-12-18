@@ -1965,7 +1965,8 @@ async function markSpot(job, dir, files, lx) {
   if (!MK || !LX?.markInputs || !job.anchor || !(job.anchor.page >= 0) || config.markierung === false) return null;
   const t0 = Date.now();
   try {
-    const inp = await LX.markInputs(lx.project, lx.file, job.anchor, job.doc.id);
+    // Für ein anderes Konto ohne Mathias' privates Grau (privat.mjs)
+    const inp = await LX.markInputs(lx.project, lx.file, job.anchor, job.doc.id, job.konto || null);
     if (!inp) return null;
     const strokes = [];
     for (const it of inp.items) {
@@ -2214,7 +2215,7 @@ async function latexClaudeHeld(job, dir, files, level, lx, route = {}) {
     for (let round = 0; ; round++) {
       const built = await LX.buildProject(project, typeset ? "Typeset" : suggest ? "Vorschlag" : fotos ? "Text aus Fotos"
         : neu ? "neu aus Fotos" : "Auftrag",
-        cleaned ? {} : { file, erase: eraseRect, dropChanged: !typeset, auftrag: job.id });
+        cleaned ? {} : { file, erase: eraseRect, dropChanged: !typeset, auftrag: job.id, konto: job.konto || null });
       const mine = built.find((b) => b.file === file);
       if (mine && mine.ok) { cleaned = true; erased += mine.erased || 0; }
       const bad = built.filter((b) => b.ok === false);
@@ -2543,8 +2544,9 @@ async function folderDocs(job, dir, topic, claimed) {
         continue;
       }
       // Wie eine Frage hinter der letzten Seite: alle beschriebenen Seiten, die letzten zuerst
+      // konto: Für ein anderes Konto ohne Mathias' privates Grau (weitere-seiten.mjs, privat.mjs)
       const fake = {
-        id: job.id, effort: job.effort, pv: Number(d.pagesVersion) || 0,
+        id: job.id, effort: job.effort, pv: Number(d.pagesVersion) || 0, konto: job.konto || null,
         anchor: { page: Math.max(1, Number(d.pageCount) || 0) },
         doc: { id: d.id, kind: d.kind, hasPDF: !!d.hasPDF, pageCount: d.pageCount, pdfVersion: d.pdfVersion },
       };

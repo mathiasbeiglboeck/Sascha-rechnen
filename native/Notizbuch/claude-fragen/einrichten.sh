@@ -38,6 +38,8 @@ fi
 
 mkdir -p "$DEST"
 chmod 700 "$DEST"
+# Graue Schrift sieht nur Mathias (privat.mjs, Wunsch 18.12.): die Regel für weitere-seiten.mjs und latex.mjs, zuerst
+cp "$HERE/privat.mjs" "$DEST/privat.mjs"
 # Die weiteren Seiten zum Nachlesen liegen in einem eigenen Teil neben dem Helfer (fehlt er, läuft der Helfer ohne sie)
 cp "$HERE/weitere-seiten.mjs" "$DEST/weitere-seiten.mjs"
 # LaTeX-Modus (latex.mjs): ebenso ein eigener Teil, mit stapel.mjs (A4-Seiten ohne Ränder gestapelt, iCloud-Projekte)

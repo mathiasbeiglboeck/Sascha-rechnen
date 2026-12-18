@@ -121,11 +121,11 @@ function harness({ cfg = {}, home, fake, srv, clock = { t: Date.now() }, warmBat
 
 let askNo = 0;
 /// Frage auf Seite q (ab 0) eines Dokuments; files wie fetchFiles (span ab 1)
-async function ask(h, doc, q, { files = {}, deadline, isCancelled, effort = "quick", pv, docExtra = {} } = {}) {
+async function ask(h, doc, q, { files = {}, deadline, isCancelled, effort = "quick", pv, docExtra = {}, konto } = {}) {
   const id = `ASK-${++askNo}`;
   const dir = path.join(h.HOME, "chats", doc), qdir = path.join(dir, "fragen", id);
   fs.mkdirSync(qdir, { recursive: true });
-  const job = { id, doc: { id: doc, kind: "notebook", title: "Test", pageCount: 2, ...docExtra }, anchor: { page: q }, pv: pv ?? (h.srv.doc(doc).meta.pagesVersion || 0), effort };
+  const job = { id, doc: { id: doc, kind: "notebook", title: "Test", pageCount: 2, ...docExtra }, anchor: { page: q }, pv: pv ?? (h.srv.doc(doc).meta.pagesVersion || 0), effort, ...(konto ? { konto } : {}) };
   const r = await h.w.prepare(job, files, { qdir, dir, deadline: deadline ?? h.clock.t + 15000, isCancelled });
   return { r, qdir, dir, id };
 }
@@ -1337,10 +1337,73 @@ async function measure() {
   }
 }
 
+/// Graue Schrift sieht nur Mathias (privat.mjs, Wunsch 18.12.): Fragt ein anderes Konto, kommen seine privaten grauen
+/// Striche weder auf die weiteren Seiten noch machen sie eine Seite zur beschriebenen; Claudes Grau und offenes Grau
+/// (von Gästen, anderen Konten) bleiben. Ein Spiegel von vorher wird dafür neu geholt
+async function privatTests() {
+  console.log("== Privates Grau: kurz gefasst mit v");
+  const GRAU = [0.66, 0.66, 0.68, 1];
+  const cs = (c, extra = {}) => W.compactStroke(wire({ y: 300, c, extra }));
+  ok(cs(GRAU).v === 1 && cs([0.52, 0.52, 0.54, 1]).v === 1, "Grau der Leiste (jetzt und vor dem 19.11.): v 1");
+  ok(cs(GRAU, { by: "claude" }).v === undefined && cs(GRAU, { offen: true }).v === undefined, "Claudes Grau und offenes Grau: ohne v");
+  ok(cs([0, 0, 0, 1]).v === undefined && cs([0.1, 0.1, 0.1, 1]).v === undefined && cs([0.6, 0.66, 0.72, 1]).v === undefined, "Schwarz, fast Schwarz, Grau mit Farbstich: ohne v");
+
+  console.log("== Privates Grau: Frage eines anderen Kontos");
+  const h = harness();
+  const doc = "PRIV01-AAAA-BBBB";
+  h.srv.meta(doc, { pageCount: 3 });
+  h.srv.add(doc, "frage", wire({ x: 50, y: top(0) + 100 }));
+  h.srv.add(doc, "schwarz", wire({ x: 60, y: top(1) + 200 }));
+  h.srv.add(doc, "privat", wire({ x: 60, y: top(1) + 400, c: GRAU }));
+  h.srv.add(doc, "claude", wire({ x: 60, y: top(1) + 500, c: [0.5, 0.5, 0.5, 1], extra: { by: "claude" } }));
+  h.srv.add(doc, "offen", wire({ x: 60, y: top(1) + 600, c: [0.7, 0.7, 0.7, 1], extra: { offen: true } }));
+  h.srv.add(doc, "nur-privat", wire({ x: 60, y: top(2) + 300, c: GRAU }));
+  const page = (qdir, n) => contentOf(fs.readFileSync(path.join(qdir, "weitere", `seite-${n}.pdf`)));
+  let { r, qdir } = await ask(h, doc, 0);
+  ok(r.more && same(r.more.pages, [2, 3]), "Hauptkonto: Seiten 2 und 3", r.more);
+  let c2 = r.more ? page(qdir, 2) : "";
+  ok(c2.includes("0.66 0.66 0.68 RG") && c2.includes("0.5 0.5 0.5 RG") && c2.includes("0.7 0.7 0.7 RG"), "Hauptkonto: Seite 2 mit seinem Grau, Claudes und offenem");
+  const keyMain = r.more?.files?.[2]?.key;
+  const lines = fs.readFileSync(path.join(h.HOME, "spiegel", doc, "striche.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const flag = Object.fromEntries(lines.map((l) => [l[1], l[2]?.v]));
+  ok(flag.privat === 1 && flag["nur-privat"] === 1 && flag.claude === undefined && flag.offen === undefined && flag.schwarz === undefined, "Spiegel: v nur bei den privaten", flag);
+  ok(stand(h, doc).fmt === W.MIRROR_FORMAT, "stand.json: fmt", stand(h, doc));
+  ({ r, qdir } = await ask(h, doc, 0, { konto: "walter" }));
+  ok(r.more && same(r.more.pages, [2]) && same(r.more.written, [2]) && r.more.highest === 2, "Walter: nur Seite 2 (Seite 3 hat nur Privates)", r.more);
+  c2 = r.more ? page(qdir, 2) : "";
+  ok(!c2.includes("0.66 0.66 0.68") && c2.includes("0.5 0.5 0.5 RG") && c2.includes("0.7 0.7 0.7 RG") && c2.includes("0 0 0 RG"), "Walter: Seite 2 ohne sein Grau, mit Claudes, offenem und Schwarz");
+  ok(r.more?.files?.[2]?.key && r.more.files[2].key !== keyMain, "eigenes Bild (anderer Schlüssel)", [keyMain, r.more?.files]);
+  ok(!fs.existsSync(path.join(qdir, "weitere", "seite-3.pdf")), "seite-3.pdf nicht übergeben");
+  ({ r, qdir } = await ask(h, doc, 0, { konto: "haupt" }));
+  ok(r.more && same(r.more.pages, [2, 3]) && r.more.files[2].key === keyMain && r.more.drawn === 0, "konto haupt wie ohne: beide Seiten, schon gezeichnet", r.more);
+
+  console.log("== Privates Grau: Spiegel von vor dem 18.12.");
+  // Alter Spiegel: ohne fmt, Zeilen ohne v (so schrieb ihn der Helfer bis 376ab6b)
+  const sp = path.join(h.HOME, "spiegel", doc);
+  const old = stand(h, doc);
+  delete old.fmt;
+  const oldLines = fs.readFileSync(path.join(sp, "striche.ndjson"), "utf8").replace(/,"v":1/g, "");
+  old.bytes = Buffer.byteLength(oldLines);
+  fs.writeFileSync(path.join(sp, "striche.ndjson"), oldLines);
+  fs.writeFileSync(path.join(sp, "stand.json"), JSON.stringify(old));
+  let h2 = harness({ home: h.HOME, srv: h.srv });
+  const start = h.srv.calls.length;
+  ({ r } = await ask(h2, doc, 0));
+  ok(r.more && same(r.more.pages, [2, 3]) && !h2.logs.some((l) => l.includes("von vorn")) && stand(h2, doc).fmt === 1 &&
+    h.srv.calls.slice(start).every((c) => !c.p.includes("since=0&")), "Hauptkonto: alter Spiegel bleibt (fmt 1, kein Abruf von vorn)", [h2.logs, stand(h2, doc)]);
+  const before = h2.srv.calls.length;
+  h2 = harness({ home: h.HOME, srv: h.srv });
+  ({ r, qdir } = await ask(h2, doc, 0, { konto: "walter" }));
+  ok(h2.logs.some((l) => l.includes("ohne Kennzeichen für privates Grau")) && h2.srv.calls.slice(before).some((c) => c.p.includes("since=0&")), "Walter: alter Spiegel von vorn geholt", h2.logs);
+  ok(r.more && same(r.more.pages, [2]) && !page(qdir, 2).includes("0.66 0.66 0.68"), "Walter: danach ohne sein Grau", r.more);
+  ok(stand(h2, doc).fmt === W.MIRROR_FORMAT, "stand.json danach mit fmt", stand(h2, doc));
+}
+
 async function main() {
   pureTests();
   pageTests();
   await stateTests();
+  await privatTests();
   await pdfTests();
   await warmPdfTests();
   await warmSlowPdfTests();

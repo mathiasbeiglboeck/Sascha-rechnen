@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import * as Stapel from "./stapel.mjs";
+import { forOtherAccount, isPrivateWire } from "./privat.mjs";
 
 // Python-Dateien als Dokumente (python.mjs, Mathias' Wunsch 10.12.). Fehlt das Modul, setzt der Helfer nur .tex wie bisher
 let Py = null;
@@ -2062,9 +2063,12 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   }
 
   /// Setzt ein Dokument neu und tauscht es im Notizbuch aus. Grund: für das Protokoll. opts (nach einem umgesetzten
-  /// Auftrag): erase = Stelle des Auftrags (anchor), dessen Striche weg; dropChanged = Striche an umgeschriebenen Stellen weg
+  /// Auftrag): erase = Stelle des Auftrags (anchor), dessen Striche weg; dropChanged = Striche an umgeschriebenen Stellen weg;
+  /// konto = für wen der Auftrag war (job.konto): Für ein anderes Konto bleibt Mathias' privates Grau (privat.mjs) beim
+  /// Wegräumen stehen und rückt mit seiner Zeile (das Konto sieht es nicht, sein Auftrag galt ihm also nicht)
   async function build(project, file, why, opts = {}) {
     const key = path.join(project.dir, file);
+    const keepPrivate = forOtherAccount(opts.konto);
     if (busy.has(key) || gone(project)) return { skipped: true };
     // opts.restack (lueckenTick): Hält ein Auftrag das Projekt, nur ohne LaTeX neu stapeln (restackA4), und nie, wenn er
     // es fest hält. Hält es niemand mehr, ganz setzen (die Quellen sind dann fertig)
@@ -2144,7 +2148,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         const rect = opts.erase && anchorRect(opts.erase, zustand.pages);
         if (rect) {
           const all = await strokes(zustand.doc);
-          const list = wiresOf(all).filter((it) => inside(it.box, rect));
+          const list = wiresOf(all).filter((it) => inside(it.box, rect) && !(keepPrivate && isPrivateWire(it.wire)));
           // Für „Undo Edit“ aufheben, samt dem Stand, auf dem sie liegen (keepJob)
           if (opts.auftrag) keepJob(dir, opts.auftrag, list, zustand);
           erased = await eraseStrokes(dir, zustand.doc, list, all.top);
@@ -2231,8 +2235,9 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           // Der umgesetzte Auftrag selbst: weg statt verschieben
           const rect = opts.erase && anchorRect(opts.erase, zustand.pages);
           if (rect) {
-            gone.push(...items.filter((it) => inside(it.box, rect)));
-            items = items.filter((it) => !inside(it.box, rect));
+            const erasable = (it) => inside(it.box, rect) && !(keepPrivate && isPrivateWire(it.wire));
+            gone.push(...items.filter(erasable));
+            items = items.filter((it) => !erasable(it));
           }
           const old = { sync: oldSync, frames: pageFrames(zustand.pages), files: oldFiles };
           plan = planMoves(groupStrokes(items), old, neu, maps);
@@ -2252,10 +2257,16 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           const taken = new Set(all.strokes.keys());
           for (const mv of plan) {
             if (mv.changed) changed += mv.items.length;
-            // Korrekturen an Stellen, die der Auftrag umgeschrieben hat (etwa Durchgestrichenes): weg
-            if (mv.changed && opts.dropChanged) { gone.push(...mv.items); continue; }
+            let keep = mv.items;
+            // Korrekturen an Stellen, die der Auftrag umgeschrieben hat (etwa Durchgestrichenes): weg (Mathias' privates
+            // Grau nach dem Auftrag eines anderen Kontos nicht, siehe opts.konto)
+            if (mv.changed && opts.dropChanged) {
+              keep = keepPrivate ? mv.items.filter((it) => isPrivateWire(it.wire)) : [];
+              gone.push(...mv.items.filter((it) => !keep.includes(it)));
+              if (!keep.length) continue;
+            }
             if (Math.abs(mv.dy) < 0.5) continue;
-            for (const it of mv.items) {
+            for (const it of keep) {
               const wire = shifted(it.wire, 0, mv.dy);
               let id = strokeID(wire);
               while (taken.has(id)) id += "#2";
@@ -2472,8 +2483,9 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   /// in der App (pageFrames), ihre SyncTeX-Zeilen mit file (relativ zum Projekt, sonst null), die Stelle in bp der Seite
   /// (anchor), die Striche auf der Seite (vom Server: {id, data (wire), inLasso}; inLasso: ganz in der Stelle, wie beim
   /// Wegräumen nach dem Auftrag) und source(Datei): ihr Text, wie er gesetzt wurde. null: kein Stand, keine solche Seite,
-  /// oder der Stand gehört zu einem anderen Dokument
-  async function markInputs(project, file, anchor, docId = null) {
+  /// oder der Stand gehört zu einem anderen Dokument. konto: für wen die Frage ist (job.konto); für ein anderes Konto ohne
+  /// Mathias' privates Grau (privat.mjs): Das Konto sieht es nicht, gemeint hat es also nur seine Striche
+  async function markInputs(project, file, anchor, docId = null, konto = null) {
     const dir = docDir(project, file);
     const z = readJSON(path.join(dir, "zustand.json"), null);
     if (!z || !z.doc || !Array.isArray(z.pages) || !anchor || !(anchor.page >= 0) || !z.pages[anchor.page]) return null;
@@ -2491,8 +2503,10 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     const rect = anchorRect(anchor, z.pages);
     const all = await strokes(z.doc);
     const items = [];
+    const hidePrivate = forOtherAccount(konto);
     for (const it of wiresOf(all)) {
       if (it.box.y1 < frame.top || it.box.y0 > frame.top + frame.height) continue;
+      if (hidePrivate && isPrivateWire(it.wire)) continue;
       items.push({ id: it.id, data: it.wire, inLasso: inside(it.box, rect) });
     }
     const quellen = path.join(dir, "stand", "quellen");
