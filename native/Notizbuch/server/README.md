@@ -18,7 +18,7 @@ Adresse und Schlüssel trägst du dann in der App ein (Zahnrad in der Übersicht
 
 | Methode | Pfad | Zweck |
 |---|---|---|
-| GET | `/api/library` | alle Dokumente (mit `strokeSeq`, `hasPDF`, Grabsteinen `deleted`) |
+| GET | `/api/library` | alle Dokumente (mit `strokeSeq`, `hasPDF`, Grabsteinen `deleted`); für die Apps jeder Eintrag vollständig und mit den richtigen Typen, ohne UUID weggelassen (`src/eintrag.js`, seit 18.12.: ein unlesbarer Eintrag hielt bis App 372 den ganzen Abgleich an), `?alle=1` (Helfer) so, wie gespeichert |
 | PUT | `/api/library/:id` | Metadaten, letzte Änderung (`modified`, Sekunden seit 1970) gewinnt |
 | POST | `/api/doc/:id/sync` | `{since, add:[{id,data}], remove:[id]}` → `{seq, changes:[{id,data\|null}]}` |
 | GET | `/api/doc/:id/strokes?since=&limit=&lite=1` | nur lesen (Helfer am Mac, weitere Seiten zum Nachlesen): Striche nach `since` → `{top, low, last, more, meta, changes:[{id,seq,data\|null}]}`; höchstens `limit` (1–1000, ohne Angabe 500) und 1.000.000 Zeichen, mindestens einer; weiter ab `last`, solange `more`; `lite=1` ohne `pk`; `since > 0` und `low > since` (oder `top < since`): Striche seit `since` gelöscht (Dokument gelöscht und wieder angelegt), ab 0 neu holen; `meta`: `{kind, pageCount, pagesVersion, pdfVersion, layoutVersion, deleted}` oder `null` |

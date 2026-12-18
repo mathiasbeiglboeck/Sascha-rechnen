@@ -11,64 +11,6 @@ enum Log {
     static let ink = Logger(subsystem: "de.beiglboeck.notizbuch", category: "ink")
 }
 
-/// Metadaten, wie der Server sie liefert (Datum in Sekunden seit 1970)
-struct RemoteMeta: Codable {
-    var id: UUID
-    var title: String
-    var kind: DocKind
-    var created: Date
-    var modified: Date
-    var pageCount: Int
-    var deleted: Bool?
-    var strokeSeq: Int?
-    var hasPDF: Bool?
-    var folder: String?
-    var pdfVersion: Int?
-    var pagesVersion: Int?
-    /// Wann Name bzw. Ordner zuletzt geändert wurden (siehe NoteDocument); fehlen bei Einträgen älterer Apps
-    var titleSet: Date?
-    var folderSet: Date?
-    /// "md": Markdown aus dem Eingang. Solange es kein PDF hat, setzt es das erste Gerät, das es sieht (`typeset`)
-    var source: String?
-    /// Eine neue Fassung, die ein Projekt über den Connector geliefert hat und die noch kein Gerät übernommen hat
-    /// (`adoptVersion`); fehlt meistens
-    var neu: PendingVersion?
-    /// Eine Kopie: die ID des Originals (siehe NoteDocument.copiedFrom). Als Text gelesen: Ein Eintrag, der keine UUID
-    /// ist, soll nie den ganzen Abgleich der Bibliothek scheitern lassen
-    var copiedFrom: String?
-}
-
-/// Eine wartende neue Fassung: v = ihr Zeitstempel am Server (ms), type = "md" oder "pdf"
-struct PendingVersion: Codable {
-    var v: Int
-    var type: String
-}
-
-/// Ein Projekt-Ordner, wie ihn der Helfer am Mac meldet: Ordner im Notizbuch und Name des Ordners am Mac.
-/// icloud: ein iCloud-Projekt (Ordner in „Claude icloud/Notizbuch“), dort lassen sich neue LaTeX-Dokumente anlegen.
-/// loeschen: in einer App gelöscht, der Mac hat es noch nicht erledigt (Wunsch 10.12.): Die Bibliothek zeigt ihn nicht mehr.
-/// loeschenFehler: Warum der Mac ihn zuletzt nicht löschen konnte (dann ist er wieder da)
-struct ProjectFolder: Codable {
-    var ordner: String
-    var name: String?
-    var icloud: Bool?
-    var loeschen: Bool?
-    var loeschenFehler: String?
-}
-
-/// Ein geteilter Ordner (Wunsch 6.12.: Ordner zwischen Konten teilen, etwa Walter ↔ Mathias), wie die Bibliothek ihn
-/// meldet: `von` = Name des Kontos, das ihn mit diesem teilt; `mit` = Namen der Konten, mit denen dieses ihn teilt
-struct FolderShare: Codable, Equatable {
-    var von: String?
-    var mit: [String]?
-}
-
-/// Das Konto dieses Geräts (Schlüssel), wie der Server es kennt
-struct AccountInfo: Codable, Equatable {
-    var id: String
-    var name: String
-}
-
 /// Was dieses Gerät über den Sync-Stand eines Dokuments weiß (liegt als sync.json im Dokumentordner)
 struct DocSyncState: Codable {
     /// Höchste Änderungsnummer des Servers, die dieses Gerät kennt
@@ -134,6 +76,11 @@ final class SyncEngine: ObservableObject {
     }
     /// Eine Meldung für die Bibliothek aus dem Abgleich (etwa ein abgelehntes Löschen); die Bibliothek zeigt und leert sie
     @Published var libraryNotice: String?
+    /// Was zuletzt beim nachsichtigen Lesen der Bibliothek auffiel (RemoteLibrary.problems): ins Protokoll nur, wenn es
+    /// sich ändert, nicht bei jedem Abgleich
+    private var libraryProblems: [String] = []
+    /// Warum der letzte Abgleich der Bibliothek scheiterte (ins Protokoll nur, wenn es sich ändert)
+    private var libraryFailure = ""
     /// Das gerade geöffnete Dokument bekommt entfernte Änderungen direkt auf die Leinwand
     weak var openController: CanvasController? {
         didSet { if let id = openController?.doc.id { openings[id, default: 0] += 1 } }
@@ -740,13 +687,14 @@ final class SyncEngine: ObservableObject {
             for doc in store.documents { seqBefore[doc.id] = state(doc.id).seq }
             let lostBefore = lostAtServer
             let arrivalsBefore = foreignArrivals
-            struct Library: Decodable {
-                var docs: [RemoteMeta]
-                var projekte: [ProjectFolder]?
-                var freigaben: [String: FolderShare]?
-                var konto: AccountInfo?
+            // Nachsichtig (Wunsch 18.12.): Ein Eintrag, den die App nicht lesen kann, hält den Abgleich nicht mehr an
+            let library = try RemoteLibrary.decode(try await request("GET", "/api/library"), using: Self.decoder)
+            if library.problems != libraryProblems {
+                libraryProblems = library.problems
+                if !library.problems.isEmpty {
+                    Log.sync.error("Bibliothek nachsichtig gelesen, \(library.problems.count) Stellen: \(library.problems.joined(separator: "; "), privacy: .public)")
+                }
             }
-            let library = try Self.decoder.decode(Library.self, from: try await request("GET", "/api/library"))
             let remote = library.docs
             // Ältere Server kennen keine Projekt-Ordner: dann bleibt, was zuletzt bekannt war
             if let projects = library.projekte {
@@ -970,6 +918,9 @@ final class SyncEngine: ObservableObject {
             // 3. Eigene Dokumente hochladen, wenn neu oder neuer, oder wenn hier eine neuere Seitenänderung liegt
             //    (der Server übernimmt die dann auch in einen sonst neueren Stand)
             for id in store.documents.map(\.id) {
+                // Am Server, aber nicht zu lesen (RemoteLibrary.skipped): hier lassen, wie es ist. Sonst hielte dieser
+                // Abgleich es für fehlend und lüde es bei jedem Durchgang hoch
+                if library.skipped.contains(id) { continue }
                 // Der aktuelle Stand: Während der Uploads davor kann sich das Dokument geändert haben (oder ist gelöscht)
                 guard let local = store.documents.first(where: { $0.id == id }) else { continue }
                 let r = remoteByID[local.id]
@@ -1017,8 +968,15 @@ final class SyncEngine: ObservableObject {
             }
             lastSync = Date()
             status = ""
+            libraryFailure = ""
         } catch {
             status = error.localizedDescription
+            // Ins Protokoll mit allen Einzelheiten (etwa welches Feld welches Eintrags), einmal je neuem Fehler
+            let detail = String(describing: error)
+            if detail != libraryFailure {
+                libraryFailure = detail
+                Log.sync.error("Abgleich der Bibliothek gescheitert: \(detail, privacy: .public)")
+            }
         }
     }
 
@@ -1533,8 +1491,7 @@ final class SyncEngine: ObservableObject {
 
     /// Prüft Adresse und Schlüssel; liefert die Zahl der Dokumente am Server
     func test() async throws -> Int {
-        struct Library: Decodable { var docs: [RemoteMeta] }
-        let lib = try Self.decoder.decode(Library.self, from: try await request("GET", "/api/library"))
+        let lib = try RemoteLibrary.decode(try await request("GET", "/api/library"), using: Self.decoder)
         return lib.docs.filter { $0.deleted != true }.count
     }
 }

@@ -21,6 +21,8 @@
 // Aufträge brauchte (aus der Antwort von claude -p), dazu, was er über das Wochenlimit weiß (nur so gut, wie Claude Code
 // es meldet). Die App zeigt die Summe der laufenden Woche.
 
+import { fuerApps } from "./eintrag.js";
+
 export const HAUPT = "haupt";
 const ID_RE = /^[a-z][a-z0-9-]{0,23}$/;
 const TOKEN_RE = /^([a-z][a-z0-9-]{0,23})\.([A-Za-z0-9_-]{32})$/;
@@ -215,8 +217,11 @@ export const kontenMethods = {
     this.sql.exec("DELETE FROM entzogen WHERE t < ?", now - ENTZOGEN_TAGE * 86400);
     const gone = new Map(this.sql.exec("SELECT doc, t FROM entzogen WHERE konto = ?", who.id).toArray().map((r) => [r.doc, r.t]));
     const out = [];
-    for (const d of all) {
-      if (gone.has(d.id) || !this.sichtbar(who, d.folder ?? null)) continue;
+    for (const raw of all) {
+      // Jeder Eintrag so, dass die App ihn lesen kann (eintrag.js): Ein einziger unlesbarer hielt sonst ihren ganzen
+      // Abgleich der Bibliothek an
+      const d = fuerApps(raw);
+      if (!d || gone.has(d.id) || !this.sichtbar(who, d.folder ?? null)) continue;
       out.push(this.zeigeMeta(who, d));
     }
     for (const [doc, t] of gone) out.push(grabstein(doc, t));
@@ -298,7 +303,9 @@ export const kontenMethods = {
     }
     if (!before) next.ersteller = who.id;
     if (before) this.sql.exec("DELETE FROM entzogen WHERE konto = ? AND doc = ?", who.id, id);
-    return this.zeigeMeta(who, this.putMeta(id, next));
+    // Die Antwort liest die App wie einen Eintrag der Bibliothek (etwa der ältere, der hier gilt)
+    const saved = this.putMeta(id, next);
+    return this.zeigeMeta(who, fuerApps(saved) ?? saved);
   },
 
   /// Nach putMeta: Ein Dokument kam in einen anderen Ordner. Konten, die es vorher sahen und jetzt nicht mehr, bekommen
