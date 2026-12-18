@@ -141,18 +141,26 @@ struct Ask: Codable, Identifiable, Equatable {
 /// Hängt am Schritt im Rückgängig-Stapel der Leinwand (CanvasController.removeClaudeMarks): Verschwindet er von dort,
 /// ohne ausgeführt zu werden (Dokument zu, Tab-Wechsel, fremde Striche oder eine Seitenänderung räumen den Stapel ab),
 /// löscht `deinit` sie endgültig, auf allen Geräten. Wird er ausgeführt (Rückgängig), sind sie wieder da: `settled`.
+/// Geht die App in den Hintergrund, löscht `finish` sie gleich (ein späteres Rückgängig holt dann nichts mehr zurück).
 /// Endet die App vorher, löscht sie der nächste Start (AskStore.asks)
 final class MarkClearing {
     let doc: UUID
     let ids: [String]
     private weak var store: AskStore?
-    /// Rückgängig hat sie zurückgeholt: nichts mehr zu tun
+    /// Rückgängig hat sie zurückgeholt, oder sie sind schon gelöscht: nichts mehr zu tun
     var settled = false
 
     init(doc: UUID, ids: [String], store: AskStore) {
         self.doc = doc
         self.ids = ids
         self.store = store
+    }
+
+    /// Jetzt endgültig löschen, auf allen Geräten
+    @MainActor func finish() {
+        guard !settled else { return }
+        settled = true
+        store?.finishClearing(doc, ids)
     }
 
     deinit {

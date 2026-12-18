@@ -159,6 +159,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private var knownAnswered: Set<String>?
     /// Ebenso zurückgenommene Aufträge („Undo Edit“): Kommt eins dazu, sagt es die App
     private var knownUndone: Set<String>?
+    /// Mit „Remove Claude's Marks“ Weggeräumtes, solange Rückgängig es zurückholen kann (gehalten vom Rückgängig-Stapel,
+    /// hier nur schwach: zum endgültigen Löschen, wenn die App in den Hintergrund geht)
+    private let markClearings = NSHashTable<MarkClearing>.weakObjects()
     private var viewOnly = false
     private let eraserGesture = EraserGesture()
     private let eraserCursor = UIView()
@@ -358,6 +361,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
 
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResignActive),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
 
         // Ab jetzt landen entfernte Änderungen an diesem Dokument hier statt in der Datei
         sync.openController = self
@@ -1428,14 +1433,17 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
 
     /// Rückgängig für „Remove Claude's Marks“: holt die Markierungen zurück, Wiederholen räumt sie wieder weg. Der Schritt
     /// hält `clearing`: Fällt er ungenutzt aus dem Stapel, löscht dessen deinit die Markierungen endgültig. Ohne Stapel
-    /// (keine Leinwand im Fenster) geschieht das gleich
+    /// (keine Leinwand im Fenster) geschieht das gleich. Ziel des Schritts ist `clearing` selbst (nicht die Leinwand):
+    /// So nimmt appDidEnterBackground genau ihn aus dem Stapel, und die übrigen Schritte bleiben
     private func registerMarkClearing(_ clearing: MarkClearing) {
         guard let undo = canvas.undoManager else { return }
-        undo.registerUndo(withTarget: self) { controller in
+        markClearings.add(clearing)
+        undo.registerUndo(withTarget: clearing) { [weak self, clearing] _ in
             clearing.settled = true
-            controller.sync.asks.restoreCleared(controller.doc.id, clearing.ids)
+            guard let self else { return }
+            self.sync.asks.restoreCleared(self.doc.id, clearing.ids)
             let ids = Set(clearing.ids)
-            controller.canvas.undoManager?.registerUndo(withTarget: controller) { c in
+            self.canvas.undoManager?.registerUndo(withTarget: self) { c in
                 let again = c.sync.asks.clearMarks(c.doc.id, only: ids)
                 guard !again.isEmpty else { return }
                 c.registerMarkClearing(MarkClearing(doc: c.doc.id, ids: again, store: c.sync.asks))
@@ -1824,6 +1832,18 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // Vortragsmodus: Fotos ohne gewählte Stelle (etwa das iPad gesperrt, während die Bitte stand) gehen ans Ende,
         // statt im Speicher zu warten
         if !Edition.isWalter { photoPlacementInterrupted() }
+    }
+
+    /// Im Hintergrund holt Rückgängig nichts mehr zurück (wie beim Löschen in der Bibliothek): Mit „Remove Claude's
+    /// Marks“ Weggeräumtes jetzt löschen, damit die anderen Geräte es nicht noch stundenlang zeigen. Nicht schon beim
+    /// Inaktivwerden (Kontrollzentrum, Mitteilungen): Dort kommt er gleich zurück
+    @objc private func appDidEnterBackground() {
+        for clearing in markClearings.allObjects {
+            clearing.finish()
+            // Der Schritt holte nichts mehr zurück: aus dem Stapel, damit ↶ gleich das Nächste zurücknimmt
+            canvas.undoManager?.removeAllActions(withTarget: clearing)
+        }
+        markClearings.removeAllObjects()
     }
 }
 
@@ -4373,7 +4393,7 @@ extension CanvasController {
     /// - `debug/undo?ask=<id>|first|last`: „Undo This Edit“ wie in der Karte; `debug/undo?lasso`: wie „Undo Edit“ im
     ///   Lasso-Menü (die Stelle des letzten Lassos, sonst der letzte Auftrag)
     /// - `debug/delete?ask=<id>|first|last`: Markierung löschen
-    /// - `debug/clearmarks[&undo[&redo]]`: wie „Remove Claude's Marks“ (alle fertigen Markierungen weg); mit undo eine
+    /// - `debug/clearmarks[?undo[&redo]]`: wie „Remove Claude's Marks“ (alle fertigen Markierungen weg); mit undo eine
     ///   Sekunde danach Rückgängig, mit redo noch eine Sekunde danach Wiederholen
     /// - `debug/carddelete?ask=…`: wie „Löschen“ in der Bestätigung „Markierung löschen?“ der Karte (dieselbe Closure,
     ///   sie schließt also auch die Karte); `debug/notedelete?ask=…&note=N`: wie „Diese Notiz entfernen“ (Notiz N der
