@@ -4,9 +4,9 @@
 // alles andere wie in den Tests. Claude ist der Ersatz aus den Tests (fake-claude), jeder Lauf dauert DELAY Sekunden
 // (Vorgabe 8). Jeder Absatz der main.tex ist eine eigene Quellzeile („Paragraph K recalls …“, Zeile 3 + 2K). Der Ersatz
 // ändert nur, wenn der Helfer ihm die richtige Zeile genannt hat („durchgestrichen (main.tex, Zeile N)“):
-// - Absatz 3, 7, 27: „Paragraph K recalls“ → „Revised K recalls“
-// - Absatz 9: beim ersten Mal „Paragraph 9 recalls“ → „Revised 9 recalls“, beim zweiten Mal (Strich durch „Revised 9
-//   recalls“) → „Twice revised 9 recalls“. Dann lässt sich das erste nicht mehr zurücknehmen (Konflikt)
+// - jeder Absatz K: „Paragraph K recalls“ → „Revised K recalls“
+// - Absatz 9 auch ein zweites Mal (Strich durch „Revised 9 recalls“) → „Twice revised 9 recalls“. Dann lässt sich das
+//   erste nicht mehr zurücknehmen (Konflikt)
 // Seine Antwort sagt, welche Zeile er genannt bekam. Was Claude jeweils bekam (Nachricht samt Bildern), steht in
 // fake/calls.jsonl, jeder Lauf von stelle.js in fake/stelle-echt.jsonl.
 //
@@ -59,15 +59,15 @@ fs.writeFileSync(path.join(PROJ, "AUFTRAEGE.md"), "# Aufträge\n\n");
 fs.writeFileSync(path.join(FAKE, "help.json"), JSON.stringify({ version: "new" }));
 fs.writeFileSync(path.join(FAKE, "auth.json"), JSON.stringify({ loggedIn: true }));
 // Reihenfolge zählt: „Twice revised 9“ vor „Revised 9“, sonst täte ein Lauf beides
-const revise = (k) => ({ datei: "main.tex", alt: `Paragraph ${k} recalls`, neu: `Revised ${k} recalls`, if: struck(k) });
+const revise = (k) => ({ datei: "main.tex", alt: `Paragraph ${k} recalls`, neu: `Revised ${k} recalls`, if: `${struck(k)}:` });
 fs.writeFileSync(path.join(FAKE, "mode.json"), JSON.stringify({
   mode: "text", delayMs: DELAY,
   text: "Done (test): no struck line was named to me, so I changed nothing.",
-  textIf: [3, 7, 9, 27].map((k) => ({ if: struck(k),
+  textIf: Array.from({ length: N }, (_, i) => i + 1).map((k) => ({ if: `${struck(k)}:`,
     text: `Done (test): the struck words are in paragraph ${k} (main.tex, line ${line(k)}); I revised them.` })),
   edit: [
-    { datei: "main.tex", alt: "Revised 9 recalls", neu: "Twice revised 9 recalls", if: struck(9) },
-    revise(9), revise(3), revise(7), revise(27),
+    { datei: "main.tex", alt: "Revised 9 recalls", neu: "Twice revised 9 recalls", if: `${struck(9)}:` },
+    ...Array.from({ length: N }, (_, i) => revise(i + 1)),
   ],
 }));
 fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({
@@ -104,7 +104,7 @@ for (let i = 0; i < 480 && !ready; i++) {
     }
     console.log(JSON.stringify({ doc: z.doc, ordner: ORDNER, seiten: z.pages?.length, ansicht: z.ansicht, tmp: TMP, log: LOG,
       fake: path.join(FAKE, "calls.jsonl"), stelle: path.join(FAKE, "stelle-echt.jsonl"), proj: PROJ,
-      zeilen: Object.fromEntries([3, 7, 9, 27].map((k) => [k, line(k)])) }));
+      zeilen: Object.fromEntries([3, 7, 9, 16, 22, 27].map((k) => [k, line(k)])) }));
     ready = true;
     break;
   }

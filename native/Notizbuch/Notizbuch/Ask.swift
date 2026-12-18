@@ -75,7 +75,7 @@ struct Ask: Codable, Identifiable, Equatable {
     var vortrag: String?
     /// „Undo Edit“ (Wunsch 18.12.): "pending", solange der Mac die Änderung zurücknimmt (die Frage ist dann wieder open
     /// bzw. claimed, ihre alte Antwort steht noch); `undone`: wann sie zurückgenommen wurde (Sekunden seit 1970; die
-    /// Antwort beginnt dann mit „↶ Undone“, die alte steht darunter); `undoError`: warum es nicht ging (die alte Antwort
+    /// Antwort beginnt dann mit „Undone.“, die alte steht darunter); `undoError`: warum es nicht ging (die alte Antwort
     /// gilt weiter). Ein Server ohne „Undo Edit“ schickt keins davon
     var undo: String?
     var undone: Double?

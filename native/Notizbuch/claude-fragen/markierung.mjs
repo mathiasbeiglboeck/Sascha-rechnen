@@ -510,8 +510,10 @@ export function imageJob(rect, k, strokes, anchor) {
     const alpha = (s.marker ? 0.4 : 1) * (faint ? 0.3 : 1) * s.c[3];
     out.push({ c: [s.c[0], s.c[1], s.c[2], Math.round(alpha * 1000) / 1000], w: Math.max(1.2, Math.round(s.w * k * 10) / 10), pts });
   }
-  const frame = anchor ? { x: X(anchor.x), y: Y(anchor.y + anchor.h), w: Math.round(anchor.w * k * 10) / 10,
-    h: Math.round(anchor.h * k * 10) / 10 } : null;
+  // Der Rahmen 4 bp außerhalb der Markierung: Liegt sie eng um einen einzigen Strich, säße er sonst auf dem Strich
+  const P = 4;
+  const frame = anchor ? { x: X(anchor.x - P), y: Y(anchor.y + anchor.h + P), w: Math.round((anchor.w + 2 * P) * k * 10) / 10,
+    h: Math.round((anchor.h + 2 * P) * k * 10) / 10 } : null;
   return { rect, k, w: Math.round(rect.w * k), h: Math.round(rect.h * k), strokes: out, frame };
 }
 
@@ -555,8 +557,14 @@ function run(argv) {
         for (let j = loc; j < loc + len && j < text.length && out.zeichen.length < 4000; j++) {
           if (seen[j]) continue;
           seen[j] = true;
-          const cb = page.characterBoundsAtIndex(j);
+          // Die Lage aus einer Auswahl genau dieses Zeichens, nicht characterBoundsAtIndex: Das zählt (macOS 27.2, PDFs
+          // aus TeX) die Zeilenenden von page.string nicht mit und gab so das Kästchen eines späteren Zeichens, umso
+          // weiter daneben, je tiefer die Zeile auf der Seite (RC-Runde 18.12.). Zeichen ohne Lage (Zeilenende) fallen weg
+          const one = page.selectionForRange($.NSMakeRange(j, 1));
+          if (!one || one.isNil()) continue;
+          const cb = one.boundsForPage(page);
           const x = Number(cb.origin.x), y = Number(cb.origin.y), w = Number(cb.size.width), h = Number(cb.size.height);
+          if (!(w > 0 || h > 0) || ![x, y, w, h].every(isFinite)) continue;
           out.zeichen.push({ i: j, c: text[j], x: x - bx, y: by + bh - y - h, w: w, h: h });
         }
       }

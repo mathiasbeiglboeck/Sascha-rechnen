@@ -132,7 +132,7 @@ async function main() {
   ok(r.data.asks.find((x) => x.id === edit)?.undo === true, "nach dem Zurückgeben weiter ein Rückgängig", r.data);
   r = await api("POST", `/api/asks/${edit}/claim`, { json: { lease: 900 } });
   claim = r.data.claim;
-  const undoneText = "↶ **Undone.** The source is back to how it was before this edit.\n\n---\n\nDeleted „the limit exists“ in line 6.";
+  const undoneText = "**Undone.** The source is back to how it was before this edit.\n\n---\n\nDeleted „the limit exists“ in line 6.";
   r = await api("PUT", `/api/asks/${edit}/answer`, { json: { claim, undone: true, markdown: undoneText } });
   ok(r.status === 200 && r.data.ok, "Antwort undone: 200", r);
   r = await api("GET", `/api/doc/${doc}/asks`);

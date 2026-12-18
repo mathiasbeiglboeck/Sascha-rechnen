@@ -211,7 +211,7 @@ async function main() {
 
   console.log("== Rückgängig 1: Quelle genau wie vorher, Striche wieder da");
   let a = await undo(doc, e1.id);
-  ok(a && typeof a.undone === "number" && /^↶ \*\*Undone\.\*\*/.test(a.answer) && a.answer.includes(answer1) &&
+  ok(a && typeof a.undone === "number" && /^\*\*Undone\.\*\*/.test(a.answer) && a.answer.includes(answer1) &&
     /Your 2 strokes are back/.test(a.answer), "Sprechblase: Undone, 2 Striche zurück, alte Antwort darunter", a);
   ok(tex() === TEX, "main.tex wieder genau wie vor dem Auftrag", tex());
   st = await strokesOf(doc);

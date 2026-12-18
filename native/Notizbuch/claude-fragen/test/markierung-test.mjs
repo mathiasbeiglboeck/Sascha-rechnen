@@ -158,7 +158,9 @@ console.log("Bild der Stelle");
   ok(job.strokes[0].c[3] === 1 && job.strokes[1].c[3] < 0.5, "Striche der Markierung kräftig, andere blass", job.strokes.map((s) => s.c));
   const [x0, y0] = job.strokes[0].pts;
   ok(near(x0, k * (150 - rect.x), 0.2) && near(y0, k * (rect.y + rect.h - (row(3).v - 3)), 0.2), "Bildpixel, y nach oben", { x0, y0 });
-  ok(job.frame && near(job.frame.x, k * (anchor.x - rect.x), 0.2) && near(job.frame.y, k * (rect.y + rect.h - anchor.y - anchor.h), 0.2), "pinker Rahmen um die Markierung", job.frame);
+  // Der Rahmen 4 bp außerhalb der Markierung (sonst säße er bei einem einzelnen Strich auf dem Strich)
+  ok(job.frame && near(job.frame.x, k * (anchor.x - 4 - rect.x), 0.2) && near(job.frame.y, k * (rect.y + rect.h - anchor.y - anchor.h - 4), 0.2) &&
+    near(job.frame.w, k * (anchor.w + 8), 0.2) && near(job.frame.h, k * (anchor.h + 8), 0.2), "pinker Rahmen um die Markierung", job.frame);
   ok(job.w === Math.round(rect.w * k) && job.h === Math.round(rect.h * k), "Bildgröße", job);
 }
 

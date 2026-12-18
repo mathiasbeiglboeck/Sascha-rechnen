@@ -12,6 +12,20 @@
 // { "noCrop": true } (übersieht die CropBox): wie ein PDFKit, das anders zeichnet als die App
 const fs = require("fs"), path = require("path");
 const DIR = process.env.FAKE_STATE || path.join(require("os").tmpdir(), "betternotes-fake");
+/// JSON ausgeben und beenden, erst wenn alles in der Pipe ist: process.stdout.write und gleich exit schnitt große
+/// Ausgaben (über 64 KB, etwa alle Zeichen einer Seite) ab
+function printExit(x) {
+  const buf = Buffer.from(JSON.stringify(x) + "\n");
+  for (let off = 0; off < buf.length;) {
+    try {
+      off += fs.writeSync(1, buf, off);
+    } catch (e) {
+      if (e.code !== "EAGAIN") throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+  process.exit(0);
+}
 fs.mkdirSync(DIR, { recursive: true });
 let cfg = { n: 30 };
 try { cfg = JSON.parse(fs.readFileSync(path.join(DIR, "pages.json"), "utf8")); } catch {}
@@ -36,7 +50,7 @@ process.stdout.write(`ok ${first + 1} ${last + 1} ${n}\n`);
 
 function background([mode, pdf, ...rest]) {
   const { execFileSync } = require("child_process");
-  const print = (x) => { process.stdout.write(JSON.stringify(x) + "\n"); process.exit(0); };
+  const print = (x) => printExit(x);
   let bg = {};
   try { bg = JSON.parse(fs.readFileSync(path.join(DIR, "bg.json"), "utf8")); } catch {}
   fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ bg: { mode, pdf: path.basename(String(pdf)), specs: mode === "bilder" ? rest.slice(1) : mode === "farben" ? rest : [] }, envKeys: Object.keys(process.env).filter((k) => /NOTIZBUCH|BETTERNOTES/i.test(k)) }) + "\n");
@@ -142,7 +156,7 @@ function pixel(dir, spec) {
 // $FAKE_STATE/pdf.json: { "fail": true } (osascript scheitert)
 function pdfTool([mode, file, ...rest]) {
   const { execFileSync } = require("child_process");
-  const print = (x) => { process.stdout.write(JSON.stringify(x) + "\n"); process.exit(0); };
+  const print = (x) => printExit(x);
   let cfg = {};
   try { cfg = JSON.parse(fs.readFileSync(path.join(DIR, "pdf.json"), "utf8")); } catch {}
   fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ pdf: { mode, file: path.basename(String(file)), rest: rest.map((r) => path.basename(String(r))) } }) + "\n");
@@ -188,7 +202,7 @@ function pdfTool([mode, file, ...rest]) {
 // $FAKE_STATE/stelle.json: { "fail": true } (osascript scheitert), { "noText": true } (keine Zeichen), { "noImage": true }
 function stelle([pdf, jobFile, out]) {
   const { execFileSync } = require("child_process");
-  const print = (x) => { process.stdout.write(JSON.stringify(x) + "\n"); process.exit(0); };
+  const print = (x) => printExit(x);
   let cfg = {};
   try { cfg = JSON.parse(fs.readFileSync(path.join(DIR, "stelle.json"), "utf8")); } catch {}
   let job = null;

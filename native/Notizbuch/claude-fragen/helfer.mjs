@@ -1001,8 +1001,8 @@ async function undoAnswer(ask, job, route, me) {
     }
     const first = old.split("\n")[0].slice(0, 200).trim();
     const parts = [r.already
-      ? "↶ **Undone.** The source was already back to how it was before this edit; the document is typeset again."
-      : `↶ **Undone.** The source is back to how it was before this edit${r.files.length ? ` (${r.files.join(", ")})` : ""}` +
+      ? "**Undone.** The source was already back to how it was before this edit; the document is typeset again."
+      : `**Undone.** The source is back to how it was before this edit${r.files.length ? ` (${r.files.join(", ")})` : ""}` +
         "; later changes elsewhere stay."];
     if (r.strokes) parts.push(r.strokes === 1 ? "Your stroke is back." : `Your ${r.strokes} strokes are back.`);
     else if (r.oldStrokes) parts.push("Your strokes from before couldn't be put back (the document has changed since).");

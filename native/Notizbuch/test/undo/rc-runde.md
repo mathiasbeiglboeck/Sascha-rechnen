@@ -57,6 +57,8 @@ git -C $REPO archive FETCH_HEAD native/Notizbuch | tar -x -C $W
 N=$W/native/Notizbuch
 OUT=$S/notizbuch-patches/undo-$NUM && mkdir -p $OUT
 caffeinate -dimsu & echo $! > $W/caffeinate.pid
+# build-walter.sh (step 1) installs Walter's app on the simulator: was it there before? (cleanup removes it only if not)
+xcrun simctl get_app_container $SIM de.beiglboeck.notizbuch.walter >/dev/null 2>&1 && echo walter-da > $W/walter-vorher
 ```
 
 ## 1. Builds (must)
@@ -74,7 +76,7 @@ grep -hE "error:|warning:" $W/build-main.log $W/build-walter-sim.log $W/build-re
 ```
 
 Expected: all three exit 0. Report every `error:` line verbatim (and the listed warnings). If a build fails: stop, do
-step 11, report. Walter's simulator build is only compiled, not installed.
+step 11, report. build-walter.sh also installs Walter's app on the simulator; this round doesn't use it.
 
 ## 2. Local server, tests, the real PDFKit
 
@@ -88,7 +90,9 @@ B=http://127.0.0.1:8795; H="Authorization: Bearer testkey"
 curl -s -H "$H" $B/api/library | head -c 200
 ```
 
-2a Tests on macOS (real LaTeX, fake Claude, all in temp folders), one after the other, BEFORE the test helper of 2c:
+2a Tests on macOS (real LaTeX, fake Claude, all in temp folders), one after the other, BEFORE the test helper of 2c.
+They get this server to themselves: asks.mjs leaves a library entry without a page count, and the app's sync stops at
+such an entry. So after 2a stop this server and start a fresh one for 2c (same port, new `--persist-to` folder):
 
 ```sh
 cd $N/server && BASE=$B KEY=testkey $NODEBIN/node test/undo.mjs > $W/server-undo.log 2>&1; echo "exit $?"; tail -1 $W/server-undo.log
@@ -97,6 +101,9 @@ cd $N && $NODEBIN/node claude-fragen/test/markierung-test.mjs > $W/markierung.lo
 cd $N && BASE=$B KEY=testkey PATH=$NODEBIN:$PATH $NODEBIN/node claude-fragen/test/markierung-helper-test.mjs > $W/markierung-helper.log 2>&1; echo "exit $?"; tail -1 $W/markierung-helper.log
 cd $N && BASE=$B KEY=testkey PATH=$NODEBIN:$PATH $NODEBIN/node claude-fragen/test/undo-helper-test.mjs > $W/undo-helper.log 2>&1; echo "exit $?"; tail -1 $W/undo-helper.log
 ```
+
+Then: `kill $(cat $W/wrangler.pid)`, start wrangler again exactly as above but with `--persist-to $W/persist2`, wait
+until it answers.
 
 Expected (cloud results): `27 passed, 0 failed`, `138 passed, 0 failed`, `… ok, 0 fehlgeschlagen` (54 in the cloud;
 fewer here, because the part with a real document needs pdftotext, which this Mac doesn't have: it says
@@ -193,10 +200,11 @@ Tap Open (if iOS asks) and Apply; close the settings with `O "settings?close"`. 
   (main.tex, line 17) …"; line 17 "Revised 7 recalls".
 - 6b `O menu` → report the `menu: …` line from app.log. Expected: it contains `| Undo Edit |` right after the Edit
   group.
-- 6c `O lassoall` (selects all strokes, here the struck line of paragraph 3 that came back in 5d; the menu opens by
-  itself) → screenshot `u10-lasso-menu`: an entry "Undo Edit" after the Edit entries. Tap "Undo Edit" → the card of
+- 6c `O "tool?mode=lasso&edit"`, then `O lassoall` (selects all strokes, here the struck line of paragraph 3 that came
+  back in 5d; the menu opens by itself) → screenshot `u10-lasso-menu`: an entry "Undo Edit" after the Edit entries. Tap "Undo Edit" → the card of
   the paragraph 7 edit opens: "Waiting …"/"Undoing …", then "↶ Undone …" → screenshot `u11-lasso-undone`. Close the
-  card. `SRC` → line 17 "Paragraph 7 recalls". `O menu` → no "Undo Edit" any more (nothing left to undo).
+  card. `SRC` → line 17 "Paragraph 7 recalls". `O menu` → no "Undo Edit" any more (nothing left to undo). Then
+  `O "tool?mode=pen"`.
 
 ## 7. Conflict: a later edit on the same line
 
@@ -221,14 +229,14 @@ xcrun simctl launch $SIM de.beiglboeck.notizbuch -BNEditionOverride walter
 
 - 8a `O "open?id=$DOC"`, `O "strike?text=Paragraph%2027%20recalls&ask=write"` → app.log `strike: Seite 1, …` (the
   second page); `WAIT; ASKS; SRC` → answered "… paragraph 27 (main.tex, line 57) …"; line 57 "Revised 27 recalls".
-- 8b `O menu` → the `menu: …` line has no "Undo Edit". `O lassoall` → the menu opens by itself → screenshot
-  `w01-lasso-menu` (no "Undo Edit") → tap outside to close it.
+- 8b `O menu` → the `menu: …` line has no "Undo Edit". `O "tool?mode=lasso&edit"`, `O lassoall` → the menu opens by
+  itself → screenshot `w01-lasso-menu` (no "Undo Edit") → tap outside to close it, `O "tool?mode=pen"`.
 - 8c `O "card?ask=<id of 8a>"` → ↶ in the header → screenshot `w02-card` → tap ↶ → "Undo This Edit" → "↶ Undone …" →
   screenshot `w03-undone`. `SRC` → line 57 "Paragraph 27 recalls".
 
 ## 9. The server's view
 
-`ASKS` → six asks, all `write | answered`, each with `undone`, none with an undoError (the conflict's message went away
+`ASKS` → five asks, all `write | answered`, each with `undone`, none with an undoError (the conflict's message went away
 with the successful second try). `SENT` → five lines with the right "Zeile" (9, 17, 21, 21, 57), all `[with
 stelle.png]`. `cat $STELLE` → five lines, all status 0 with characters and a picture.
 
@@ -251,6 +259,7 @@ C=$(xcrun simctl get_app_container $SIM de.beiglboeck.notizbuch data)
 cp $W/prefs-backup.plist "$C/Library/Preferences/de.beiglboeck.notizbuch.plist"   # its settings as before
 cp $W/app.log $W/sim-helfer.err $W/*.log $OUT/ 2>/dev/null
 cp $TMP/helfer.out $FAKE $STELLE $OUT/ 2>/dev/null
+[ -f $W/walter-vorher ] || xcrun simctl uninstall $SIM de.beiglboeck.notizbuch.walter   # only Walter's, if step 1 added it
 ```
 
 Leave `de.beiglboeck.notizbuch` installed and the simulator booted as it was. `$W` and `$TMP` can go after the report.
