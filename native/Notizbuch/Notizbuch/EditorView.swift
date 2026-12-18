@@ -756,17 +756,13 @@ struct ToolBar: View {
 
     private func shareMenuButton(_ wide: Bool) -> some View {
         Menu {
-            // Live-Teilen per Link auch in Walters App (Wunsch 6.12. abends); dort nur keine Ausgänge an Claude und ChatGPT
-            Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
-            if tools.guests != nil {
-                Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
-                    Label("Stop Live Sharing", systemImage: "xmark.circle")
-                }
+            // Graue Schrift sieht nur Mathias (Wunsch 18.12., PrivateInk): Der Link, geteilte Ordner und diese Exporte zeigen
+            // sie nicht; die Überschrift sagt es (Walters Ausgabe kennt kein privates Grau)
+            if Edition.isWalter {
+                sharingItems
+            } else {
+                Section("Gray ink is only visible to you") { sharingItems }
             }
-            Divider()
-            Button { share(.pagePDF) } label: { Label("This Page as PDF", systemImage: "doc") }
-            Button { share(.pageImage) } label: { Label("This Page as Image", systemImage: "photo") }
-            Button { share(.documentPDF) } label: { Label("Everything as PDF", systemImage: "doc.on.doc") }
             if !Edition.isWalter {
                 Divider()
                 Menu {
@@ -781,6 +777,21 @@ struct ToolBar: View {
         } label: {
             Image(systemName: "square.and.arrow.up").cell(wide)
         }
+    }
+
+    /// Live-Teilen per Link (auch in Walters App, Wunsch 6.12. abends; dort nur keine Ausgänge an Claude und ChatGPT) und die
+    /// Exporte als PDF oder Bild
+    @ViewBuilder private var sharingItems: some View {
+        Button { tools.canvas?.startLiveSharing() } label: { Label("Share Live (Link)", systemImage: "link") }
+        if tools.guests != nil {
+            Button(role: .destructive) { tools.canvas?.stopLiveSharing() } label: {
+                Label("Stop Live Sharing", systemImage: "xmark.circle")
+            }
+        }
+        Divider()
+        Button { share(.pagePDF) } label: { Label("This Page as PDF", systemImage: "doc") }
+        Button { share(.pageImage) } label: { Label("This Page as Image", systemImage: "photo") }
+        Button { share(.documentPDF) } label: { Label("Everything as PDF", systemImage: "doc.on.doc") }
     }
 
     private func share(_ kind: ShareKind) {

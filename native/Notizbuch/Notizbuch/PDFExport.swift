@@ -27,6 +27,15 @@ struct PageExport: @unchecked Sendable {
         self.notes = notes
     }
 
+    /// Dieselbe Momentaufnahme ohne Mathias' privates Grau (PrivateInk): Was er als PDF oder Bild weitergibt, sehen andere,
+    /// und die sehen sein Grau auch sonst nicht (Link im Browser, geteilte Ordner)
+    func withoutPrivateInk() -> PageExport {
+        let kept = ink.strokes.filter { !PrivateInk.isPrivate($0) }
+        guard kept.count < ink.strokes.count else { return self }
+        let copy = PageExport(frames: frames, pdf: pdf, ink: PKDrawing(strokes: kept), notes: notes)
+        return byPage == nil ? copy : copy.indexed()
+    }
+
     /// Dieselbe Momentaufnahme mit den Strichen nach Seiten sortiert: Die Übersicht fragt jede Seite einzeln
     /// ab, und ein Skriptum mit 100 Seiten und 10 000 Strichen soll dafür nicht 100-mal alles durchsuchen.
     func indexed() -> PageExport {

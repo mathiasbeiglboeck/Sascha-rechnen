@@ -23,6 +23,9 @@ struct WireStroke: Codable {
     var dy: Double?
     var alias: Bool?
     var by: String?
+    /// Graues, das nicht privat ist (PrivateInk): Der Server setzt es bei Grauem von Gästen und anderen Konten, die App
+    /// schickt es für so gemerkte Striche wieder mit
+    var offen: Bool?
 }
 
 /// Claudes Tinte (Wunsch 9.12.: „dass ich dir am Ende sagen kann, bitte lösch deine Kommentare wieder raus“): Was der
@@ -228,8 +231,12 @@ enum StrokeCodec {
             .getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let color = [red, green, blue, alpha].map { r(Double($0), 1000) }
         let pk = withPK ? PKDrawing(strokes: [stroke]).dataRepresentation().base64EncodedString() : nil
-        return WireStroke(ink: stroke.ink.inkType.rawValue, c: color, p: points, pk: pk,
-                          by: ClaudeInk.isClaude(stroke) ? ClaudeInk.author : nil)
+        let claude = ClaudeInk.isClaude(stroke)
+        var w = WireStroke(ink: stroke.ink.inkType.rawValue, c: color, p: points, pk: pk,
+                           by: claude ? ClaudeInk.author : nil)
+        // Offen gemerktes Grau (PrivateInk): bleibt offen
+        if !claude, PrivateInk.isGray(color[0], color[1], color[2]), PrivateInk.isOpenAlpha(color[3]) { w.offen = true }
+        return w
     }
 
     /// JSON eines Strichs für den Server (mit PencilKit-Original); nur für Striche, die hochgeladen werden.
@@ -283,6 +290,8 @@ enum StrokeCodec {
             if w.by == ClaudeInk.author, !ClaudeInk.isClaude(stroke) {
                 stroke.path = PKStrokePath(controlPoints: Array(stroke.path), creationDate: ClaudeInk.date)
             }
+            // Graues von Gästen und anderen Konten: als offen merken (PrivateInk)
+            if w.offen == true, let marked = PrivateInk.markedOpen(stroke) { stroke = marked }
             return (stroke, moved || w.alias == true)
         }
         let points = w.p.compactMap { a -> PKStrokePoint? in
@@ -311,9 +320,11 @@ enum StrokeCodec {
         let type = inkTypes.first { $0.rawValue == w.ink } ?? .pen
         // Claudes Tinte merkt sich das im Entstehungsdatum (siehe ClaudeInk)
         let created = w.by == ClaudeInk.author ? ClaudeInk.date : Date()
-        let stroke = PKStroke(ink: PKInk(type, color: color),
+        var stroke = PKStroke(ink: PKInk(type, color: color),
                               path: PKStrokePath(controlPoints: points, creationDate: created),
                               transform: .identity, mask: nil)
+        // Graues von Gästen und anderen Konten: als offen merken (PrivateInk)
+        if w.offen == true, let marked = PrivateInk.markedOpen(stroke) { stroke = marked }
         return (stroke, true)
     }
 
@@ -333,18 +344,39 @@ enum StrokeCodec {
         let ids = StrokeIDCache.shared.ids(for: strokes, toPage: toPage, pruning: pruning, aliases: aliases)
         var present = Set<String>(minimumCapacity: ids.count + changes.added.count)
         var kept: [PKStroke] = []
+        var keptIDs: [String] = []
         var removedAny = false
         if changes.removed.isEmpty {
             present.formUnion(ids)
         } else {
             kept.reserveCapacity(strokes.count)
+            keptIDs.reserveCapacity(strokes.count)
             for (i, stroke) in strokes.enumerated() {
                 if changes.removed.contains(ids[i]) {
                     removedAny = true
                     continue
                 }
                 kept.append(stroke)
+                keptIDs.append(ids[i])
                 present.insert(ids[i])
+            }
+        }
+        // Graues, das schon da ist und das der Server jetzt offen nennt (einmal nach dem Update, für Graues von Walter und
+        // Gästen von vorher, siehe privatAnfang am Server): als offen merken (PrivateInk), sonst ginge es beim nächsten
+        // Hochladen als Mathias' privates hinauf
+        var reopened = false
+        var openIDs = Set<String>()
+        for a in changes.added where present.contains(a.id) && PrivateInk.saysOpen(a.data) { openIDs.insert(a.id) }
+        if !openIDs.isEmpty {
+            if !removedAny {
+                kept = strokes
+                keptIDs = ids
+            }
+            for (i, id) in keptIDs.enumerated() where openIDs.contains(id) {
+                if let marked = PrivateInk.markedOpen(kept[i]) {
+                    kept[i] = marked
+                    reopened = true
+                }
             }
         }
         // Gelöschte brauchen ihren Alias nicht mehr. Kommt derselbe Strich später unter einer anderen ID wieder (etwa
@@ -380,9 +412,9 @@ enum StrokeCodec {
             added.append(stroke)
             present.insert(a.id)
         }
-        guard removedAny || !added.isEmpty else { return nil }
+        guard removedAny || reopened || !added.isEmpty else { return nil }
         var result = drawing
-        if removedAny { result.strokes = kept }
+        if removedAny || reopened { result.strokes = kept }
         if !added.isEmpty { result.append(PKDrawing(strokes: added)) }
         return (result, strokes.isEmpty)
     }

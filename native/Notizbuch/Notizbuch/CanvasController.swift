@@ -1906,7 +1906,9 @@ extension CanvasController {
             sendDocument(to: recipient)
             return
         }
-        let snap = exporter
+        // Graue Schrift sieht nur Mathias (PrivateInk): Seite als PDF oder Bild und alles als PDF ohne sie. „Send to
+        // Claude / ChatGPT“ oben behält sie (für ihn selbst); Walters Ausgabe kennt kein privates Grau
+        let snap = Edition.isWalter ? exporter : exporter.withoutPrivateInk()
         let title = Self.fileName(currentTitle)
         let pages = layout.frames.count
         // Notizen der Seiten, die hinausgehen
@@ -4394,6 +4396,9 @@ extension CanvasController {
             return debugEraserTest()
         case "/claudeink":
             return debugClaudeInk(items)
+        case "/privat":
+            // Graue Schrift sieht nur Mathias: Selbsttest von PrivateInk (Protokoll „Privat-Test: …“)
+            return NSLog("Privat-Test: %@", PrivateInk.selfTest())
         case "/link":
             return debugLink(items)
         case "/wire":
