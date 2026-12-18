@@ -3900,6 +3900,28 @@ extension CanvasController {
                    eraserRadius, eraserCursor.bounds.width, z, k, gone))
     }
 
+    /// debug/privat?liste: jeder Strich der Leinwand (höchstens 40), von oben nach unten: Seite (ab 1) und Höhe der Mitte
+    /// in Seitenpunkten ab dem oberen Rand der Seite, Farbe (sRGB, Deckkraft mit vier Stellen) und was er ist: „Claude“,
+    /// „grau privat“, „grau offen“ (Deckkraft 254/255) oder „nicht grau“; „↑offen“, wenn sein JSON zum Hochladen "offen":true
+    /// trägt. Protokoll „Privat-Liste: …“
+    private func debugPrivateList() {
+        guard k > 0 else { return NSLog("Privat-Liste: keine Leinwand") }
+        let strokes = canvas.drawing.strokes.sorted { $0.renderBounds.midY < $1.renderBounds.midY }
+        let lines = strokes.prefix(40).map { s -> String in
+            let mid = CGPoint(x: s.renderBounds.midX / k, y: s.renderBounds.midY / k)
+            let page = layout.page(at: mid.y)
+            let top = layout.frames.indices.contains(page) ? layout.frames[page].minY : 0
+            let c = PrivateInk.components(s.ink)
+            let kind = ClaudeInk.isClaude(s) ? "Claude"
+                : PrivateInk.isGray(c.r, c.g, c.b) ? (PrivateInk.isPrivate(s) ? "grau privat" : "grau offen") : "nicht grau"
+            let up = StrokeCodec.data(s).contains("\"offen\":true") ? " ↑offen" : ""
+            return String(format: "Seite %ld y %.0f %@ (%.2f %.2f %.2f a %.4f)%@", page + 1, Double(mid.y - top), kind,
+                          c.r, c.g, c.b, c.a, up)
+        }
+        NSLog("Privat-Liste: %ld Striche, %ld Seiten: %@", strokes.count, layout.frames.count,
+              lines.joined(separator: " | "))
+    }
+
     /// debug/claudeink: Claudes Tinte (ClaudeInk, Wunsch 9.12.). Protokoll „Claude-Tinte: …“
     /// - `&test`: Selbsttest ohne Leinwand und Server: ein Strich wie vom Helfer (Punkte, "by":"claude") und derselbe
     ///   ohne Kennzeichen; erkannt nach dem Ankommen, nach Speichern und Laden, verschoben (Lage wie nach dem Lasso),
@@ -4397,7 +4419,9 @@ extension CanvasController {
         case "/claudeink":
             return debugClaudeInk(items)
         case "/privat":
-            // Graue Schrift sieht nur Mathias: Selbsttest von PrivateInk (Protokoll „Privat-Test: …“)
+            // Graue Schrift sieht nur Mathias: Selbsttest von PrivateInk (Protokoll „Privat-Test: …“); &liste: die Striche
+            // der Leinwand, je mit Seite, Farbe und ob privat oder offen („Privat-Liste: …“)
+            if has("liste") { return debugPrivateList() }
             return NSLog("Privat-Test: %@", PrivateInk.selfTest())
         case "/link":
             return debugLink(items)
