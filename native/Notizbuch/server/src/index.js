@@ -57,6 +57,9 @@ const MODES = ["write", "suggest", "approve", "discard", "annotate", "typeset", 
 const VORTRAG = ["stelle", "ende"];
 /// Fragen, deren Antwort Notizen fürs Dokument hat (write, annotate): Seitenstand beim Übernehmen, Notizen verschieben
 const writesNotes = (info) => info?.mode === "write" || info?.mode === "annotate";
+/// Edit rückgängig (Wunsch 18.12.): Aufträge dieser Arten ändern die Quelle eines LaTeX-Dokuments. Der Helfer nimmt
+/// ihre Änderung per git zurück und holt die Striche wieder, die er nach dem Auftrag weggeräumt hat (undoAsk)
+const UNDOABLE = ["write", "suggest", "approve", "discard", "typeset", "fotos"];
 const MAX_NOTES = 100;
 const MAX_NOTE_CHARS = 8000;
 /// So oft schreibt Claude eine Antwort noch einmal, weil sich die Seiten änderten, während es schrieb (answerAsk)
@@ -258,7 +261,7 @@ export class Store extends DurableObject {
     const method = request.method;
     try {
       if (parts[0] === "s") return this.guest(request, parts[1], parts[2]);
-      const [, area, id, sub, extra] = parts;
+      const [, area, id, sub, extra, more] = parts;
       // Wer fragt (konten.js): das Hauptkonto oder ein Konto mit eigenem Schlüssel, das nur seine und mit ihm geteilte
       // Ordner sieht
       const who = await this.whoFrom(request, url);
@@ -287,13 +290,15 @@ export class Store extends DurableObject {
       if (area === "doc" && id && sub === "asks") {
         if (!extra && method === "GET") return json(this.docAsks(id));
         if (!extra && method === "PATCH") return json(this.moveAsks(id, await request.json()));
+        // Edit rückgängig (Wunsch 18.12.): Der Auftrag geht noch einmal an den Helfer, der ihn zurücknimmt
+        if (extra && more === "undo" && method === "POST") return this.undoAsk(id, extra);
         if (extra && method === "PUT") return await this.createAsk(request, id, extra, who);
         if (extra && method === "DELETE") return json(this.deleteAsk(id, extra));
       }
       // Der Helfer am Mac: wartet über den WebSocket, holt offene Fragen, übernimmt eine, lädt ihre Bilder, antwortet
       if (area === "asks") {
         if (id === "ws" && !sub) return this.acceptHelper(request);
-        if (id === "open" && !sub && method === "GET") return json(this.openAsks());
+        if (id === "open" && !sub && method === "GET") return json(this.openAsks(url));
         if (id && sub === "claim" && method === "POST") return await this.claimAsk(id, request);
         if (id && (sub === "question" || sub === "page" || sub === "pages" || /^foto-\d{1,2}$/.test(sub || "")) &&
             method === "GET") {
@@ -983,6 +988,60 @@ export class Store extends DurableObject {
     return this.docAsks(doc);
   }
 
+  /// Edit rückgängig (Wunsch 18.12.: „Kann man im Menü auch eine Edit rückgängig machen?“): Ein beantworteter Auftrag,
+  /// der die Quelle änderte (UNDOABLE), geht noch einmal an den Helfer, mit info.undo. Der setzt die Quelle per git
+  /// zurück, setzt das Dokument neu, holt die weggeräumten Striche wieder und antwortet mit {undone: true, markdown}
+  /// (oder {error}: Die alte Antwort bleibt, mit dem Grund in undoError). Solange sieht die App „Undoing …“. Nur Helfer,
+  /// die das können, sehen solche Aufträge (openAsks, ?kann=undo). Zweimal gefragt oder schon zurückgenommen: nichts
+  /// Neues, die Liste wie sie ist
+  undoAsk(doc, askId) {
+    const row = this.askRow(askId);
+    if (!row || row.doc !== doc) return fail("Diese Markierung gibt es nicht (mehr)", "gone", 404);
+    const info = JSON.parse(row.info || "{}");
+    if (!UNDOABLE.includes(info.mode)) return fail("Nur Aufträge, die die Quelle ändern, lassen sich zurücknehmen", "not-undoable", 400);
+    if (info.undone || info.undo) return json(this.docAsks(doc));
+    if (row.status !== "answered") return fail("Der Auftrag ist noch nicht fertig", "not-answered", 409);
+    const now = Date.now() / 1000;
+    delete info.undoFehler;
+    info.undo = { t: now };
+    let v;
+    this.ctx.storage.transactionSync(() => {
+      v = this.nextAsksV();
+      this.sql.exec(
+        "UPDATE asks SET status = 'open', claim = NULL, lease = ?, retries = 0, note = NULL, updated = ?, v = ?, info = ? " +
+          "WHERE id = ?",
+        now, now, v, JSON.stringify(info), askId,
+      );
+    });
+    this.asksChanged(doc, v);
+    this.broadcast(null, { type: "ask" }, "helper");
+    return json(this.docAsks(doc));
+  }
+
+  /// Ein Rückgängig ist fertig (undone) oder ging nicht: Der Auftrag ist wieder beantwortet. Gelungen: die neue Antwort
+  /// (der Helfer schreibt die alte darunter) und info.undone; sonst bleibt die alte Antwort, der Grund in undoFehler
+  finishUndo(row, undone, text) {
+    let v;
+    this.ctx.storage.transactionSync(() => {
+      v = this.nextAsksV();
+      const info = JSON.parse(row.info || "{}");
+      delete info.undo;
+      if (undone) {
+        info.undone = Date.now() / 1000;
+        delete info.undoFehler;
+      } else {
+        info.undoFehler = clip(text, 2000) || "Das ging nicht.";
+      }
+      this.sql.exec(
+        "UPDATE asks SET status = 'answered', answer = ?, note = NULL, lease = 0, claim = NULL, updated = ?, v = ?, info = ? " +
+          "WHERE id = ?",
+        undone ? text : row.answer, Date.now() / 1000, v, JSON.stringify(info), row.id,
+      );
+    });
+    this.asksChanged(row.doc, v);
+    return v;
+  }
+
   /// Das Dokument wurde gelöscht: seine Fragen mit
   deleteDocAsks(doc) {
     this.dropAsks(doc, this.sql.exec("SELECT id, status FROM asks WHERE doc = ?", doc).toArray());
@@ -1085,11 +1144,8 @@ export class Store extends DurableObject {
   /// Index asks_status, also nie die beantworteten (die sich ansammeln). `next`: in wie vielen Sekunden die nächste
   /// zurückgestellte oder übernommene Frage fällig wird (null, wenn keine). `mode` je Frage (null: eine Frage, Ask): Der
   /// Helfer beantwortet Fragen nebenher, auch wenn ihr Claude gerade an etwas anderem arbeitet, Aufträge warten (10.12.)
-  openAsks() {
+  openAsks(url = null) {
     const now = Date.now() / 1000;
-    const rows = this.sql
-      .exec("SELECT id, doc, status, effort, created, lease, info FROM asks WHERE status IN ('open', 'claimed')")
-      .toArray();
     const infoOf = (r) => {
       try {
         return JSON.parse(r.info || "{}") || {};
@@ -1097,6 +1153,12 @@ export class Store extends DurableObject {
         return {};
       }
     };
+    // Rückgängig (undoAsk) nur für Helfer, die es können (?kann=undo): Ein älterer Helfer nähme sie für neue Aufträge
+    const kann = new Set(String(url?.searchParams?.get("kann") || "").split(",").map((k) => k.trim()));
+    const rows = this.sql
+      .exec("SELECT id, doc, status, effort, created, lease, info FROM asks WHERE status IN ('open', 'claimed')")
+      .toArray()
+      .filter((r) => kann.has("undo") || !infoOf(r).undo);
     const modeOf = (r) => infoOf(r).mode || null;
     const later = rows.filter((r) => r.lease > now).map((r) => r.lease - now);
     return {
@@ -1107,6 +1169,7 @@ export class Store extends DurableObject {
         .sort((a, b) => (b.effort === LERN_EFFORT) - (a.effort === LERN_EFFORT) ||
           (b.effort === KARTEN_EFFORT) - (a.effort === KARTEN_EFFORT) || a.created - b.created)
         .map((r) => ({ id: r.id, doc: r.doc, effort: r.effort, created: r.created, retry: r.status === "claimed", mode: modeOf(r),
+          ...(infoOf(r).undo ? { undo: true } : {}),
           // Neues Dokument aus Fotos: in welchem Projekt-Ordner (der Helfer gibt es dessen Claude)
           ...(r.doc === NEU_DOC ? { ordner: infoOf(r).ordner || null } : {}) })),
       next: later.length ? Math.ceil(Math.min(...later)) : null,
@@ -1132,12 +1195,14 @@ export class Store extends DurableObject {
     }
     // Bricht der Helfer an einer Frage immer wieder ab (etwa weil er an ihr abstürzt), nicht endlos weiter versuchen
     const retries = row.retries + (expired ? 1 : 0);
+    const info = JSON.parse(row.info || "{}"), anchor = JSON.parse(row.anchor);
     if (retries >= MAX_ASK_RETRIES) {
-      this.finishAsk(row, "failed", { note: "Der Helfer am Mac hat mehrmals nicht geantwortet." });
+      // Ein Rückgängig, das nie fertig wurde: Die alte Antwort bleibt (der Auftrag gilt weiter)
+      if (info.undo) this.finishUndo(row, false, "The Mac didn't respond several times.");
+      else this.finishAsk(row, "failed", { note: "Der Helfer am Mac hat mehrmals nicht geantwortet." });
       return fail("Aufgegeben", "failed", 409);
     }
     const claim = crypto.randomUUID();
-    const info = JSON.parse(row.info || "{}"), anchor = JSON.parse(row.anchor);
     // „Claude schreiben lassen“: Seitenstand und Seite der Frage, auf die sich Claudes Notizen beziehen (answerAsk)
     const stored = writesNotes(info)
       ? JSON.stringify({ ...info, claimPv: row.pv, claimPage: anchor?.page ?? -1 }) : row.info;
@@ -1162,6 +1227,9 @@ export class Store extends DurableObject {
       luecke: info.luecke || null,
       // Vortragsmodus (mode "fotos"): "stelle" oder "ende", sonst null (Fotos von Papierzetteln)
       vortrag: info.vortrag || null,
+      // Rückgängig (undoAsk): wann gewünscht und die Antwort des Auftrags (an ihr findet der Helfer ältere Aufträge in
+      // git), sonst null. Bilder hat so ein Auftrag keine mehr
+      undo: info.undo ? { t: info.undo.t, answer: row.answer || "" } : null,
       // Seit wie vielen Sekunden die Frage am Server liegt (ältere Fragen: seit dem Fragen auf dem Gerät; nach
       // pages-changed seit dem Neustellen, rewriteAsk)
       age: Math.max(0, now - (Number(info.arrived) || Number(row.created) || now)),
@@ -1234,6 +1302,15 @@ export class Store extends DurableObject {
       });
       this.asksChanged(row.doc, v);
       return json({ ok: true, v });
+    }
+    // Rückgängig (undoAsk): {undone: true, markdown} gelungen; {error} (oder ohne undone) ging nicht, die alte Antwort bleibt
+    if (JSON.parse(row.info || "{}").undo) {
+      if (body.undone === true && typeof body.markdown === "string" && body.markdown.trim()) {
+        if (body.markdown.length > MAX_ANSWER_CHARS) return fail("Antwort zu lang", "too-large", 413);
+        return json({ ok: true, v: this.finishUndo(row, true, body.markdown) });
+      }
+      const why = typeof body.error === "string" ? body.error : "The Mac couldn't undo it.";
+      return json({ ok: true, v: this.finishUndo(row, false, why) });
     }
     if (typeof body.markdown === "string" && body.markdown.trim()) {
       if (body.markdown.length > MAX_ANSWER_CHARS) return fail("Antwort zu lang", "too-large", 413);
@@ -1724,6 +1801,11 @@ function publicAsk(r) {
     ...(Array.isArray(info.notes) ? { notes: info.notes } : {}),
     ...(info.fotos ? { fotos: info.fotos } : {}),
     ...(info.vortrag ? { vortrag: info.vortrag } : {}),
+    // Rückgängig (undoAsk): "pending", solange der Helfer daran ist; undone: wann zurückgenommen; undoError: warum es
+    // nicht ging (die alte Antwort steht noch)
+    ...(info.undo ? { undo: "pending" } : {}),
+    ...(info.undone ? { undone: info.undone } : {}),
+    ...(info.undoFehler ? { undoError: info.undoFehler } : {}),
   };
 }
 

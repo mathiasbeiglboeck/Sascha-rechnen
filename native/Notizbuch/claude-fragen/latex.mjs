@@ -184,7 +184,8 @@ const MIN_GAP = 12;
 
 /// Liest eine SyncTeX-Datei (Text). Ergebnis: inputs (Nummer → Pfad), rows: die gesetzten Zeilen (hbox direkt in einer
 /// vbox), je {page, v (Grundlinie, bp ab Seitenoberkante), top, bottom, x (linker Rand, bp ab Papierkante), w (Breite),
-/// tag, line}; tag/line ist die Quellzeile, aus der das meiste in dieser Zeile stammt. x und w braucht Annotate für die
+/// tag, line, lo?, hi?}; tag/line ist die Quellzeile, aus der das meiste in dieser Zeile stammt, lo bis hi alle Quellzeilen
+/// dieser Datei darin (nur, wenn es mehrere sind). x und w braucht Annotate für die
 /// Ränder (annotate.mjs); ältere Stände (stand/sync.json bis 6.12.) haben sie nicht.
 export function parseSynctex(text) {
   const inputs = new Map();
@@ -222,7 +223,19 @@ export function parseSynctex(text) {
         let best = null, bestN = 0, all = 0;
         for (const [k, n] of box.counts) { all += n; if (n > bestN) { best = k; bestN = n; } }
         r.n = all; // wie viel darin steht (0: leere Kopfzeile o. Ä.)
-        if (best) { const [t, ln] = best.split(":").map(Number); r.tag = t; r.line = ln; }
+        if (best) {
+          const [t, ln] = best.split(":").map(Number);
+          r.tag = t;
+          r.line = ln;
+          // Alle Quellzeilen derselben Datei, aus denen die Zeile stammt (ein Absatz über mehrere Quellzeilen), lo bis
+          // hi; nur, wenn es mehr als die eine ist (markierung.mjs sucht darin den Text unter einem Strich)
+          let lo = ln, hi = ln;
+          for (const k of box.counts.keys()) {
+            const [kt, kl] = k.split(":").map(Number);
+            if (kt === t && kl > 0) { lo = Math.min(lo, kl); hi = Math.max(hi, kl); }
+          }
+          if (lo !== ln || hi !== ln) { r.lo = lo; r.hi = hi; }
+        }
         rows.push(r);
       }
       continue;
@@ -1896,6 +1909,109 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     return list.length;
   }
 
+  // ---------- Edit rückgängig (Wunsch 18.12.) ----------
+  //
+  // Räumt build nach einem Auftrag Striche weg (opts.auftrag: seine Kennung), hebt es sie für „Undo Edit“ auf, in
+  // .notizbuch/<Name>/auftraege/<Auftrag>/: striche.json (id und Daten je Strich, wie geloescht/) und stand/ (der Stand,
+  // auf dem sie lagen: SyncTeX und Quellen wie stand/, dazu seiten.json mit den Seiten). undo nimmt die Änderungen des
+  // Auftrags an den Quellen zurück und setzt neu; build (opts.restore) holt dabei die Striche zurück, über ihre Zeilen auf
+  // den neuen Stand gerückt wie beim Neusetzen
+
+  /// So viele Aufträge je Dokument bleiben aufgehoben (die ältesten gehen zuerst)
+  const JOBS_KEPT = 40;
+  const jobDir = (dir, ask) => (/^[0-9A-Fa-f-]{8,64}$/.test(String(ask || ""))
+    ? path.join(dir, "auftraege", String(ask).toUpperCase()) : null);
+
+  function keepJob(dir, ask, list, zustand) {
+    const to = jobDir(dir, ask);
+    if (!to || !list.length) return;
+    try {
+      fs.rmSync(to, { recursive: true, force: true });
+      fs.mkdirSync(to, { recursive: true });
+      fs.writeFileSync(path.join(to, "striche.json"),
+        JSON.stringify(list.map((it) => ({ id: it.id, data: JSON.stringify(it.wire) }))));
+      const stand = path.join(dir, "stand");
+      if (fs.existsSync(stand) && zustand?.pages) {
+        fs.cpSync(stand, path.join(to, "stand"), { recursive: true });
+        writeJSON(path.join(to, "stand", "seiten.json"), { pages: zustand.pages });
+      }
+      const all = fs.readdirSync(path.join(dir, "auftraege"), { withFileTypes: true }).filter((e) => e.isDirectory())
+        .map((e) => ({ p: path.join(dir, "auftraege", e.name), t: fs.statSync(path.join(dir, "auftraege", e.name)).mtimeMs }))
+        .sort((a, b) => b.t - a.t);
+      for (const old of all.slice(JOBS_KEPT)) fs.rmSync(old.p, { recursive: true, force: true });
+    } catch (e) {
+      log(`LaTeX: Striche des Auftrags nicht aufgehoben (${e.message})`);
+    }
+  }
+
+  /// SyncTeX-Kennungen → Datei relativ zum Projekt (nur Dateien im Projekt)
+  function filesOfSync(project, sync) {
+    const files = new Map();
+    for (const [tag, p] of sync.inputs) {
+      const rel = path.relative(project.dir, path.resolve(project.dir, p));
+      if (!rel.startsWith("..") && !path.isAbsolute(rel) && !rel.startsWith(".notizbuch")) files.set(tag, rel);
+    }
+    return files;
+  }
+
+  /// Die Striche eines zurückgenommenen Auftrags wieder ins Dokument (opts.restore {auftrag, strokesFile, exact}): von
+  /// ihrem aufgehobenen Stand über die Zeilen auf `neu` gerückt (textNow(rel): die Quelle, wie sie jetzt gesetzt ist).
+  /// Ältere Aufträge haben keinen Stand, nur ihre Sicherung in geloescht/ (strokesFile): Die Striche kommen nur zurück,
+  /// wenn die Quellen jetzt genau wie vor dem Auftrag sind (exact), dann liegen die Zeilen wie damals. Einmal je Auftrag
+  /// (zurueck.json). Ergebnis: Zahl der Striche
+  async function restoreStrokes(project, dir, docId, restore, neu, textNow) {
+    const from = jobDir(dir, restore.auftrag);
+    if (from && fs.existsSync(path.join(from, "zurueck.json"))) return 0;
+    let list = null, old = null;
+    const maps = new Map();
+    if (from && fs.existsSync(path.join(from, "striche.json"))) {
+      list = readJSON(path.join(from, "striche.json"), []);
+      const sync = standSync(from), seiten = readJSON(path.join(from, "stand", "seiten.json"), null);
+      if (sync && Array.isArray(seiten?.pages)) {
+        const files = filesOfSync(project, sync);
+        old = { sync, frames: pageFrames(seiten.pages), files };
+        for (const rel of new Set(files.values())) {
+          let before = null;
+          try { before = fs.readFileSync(path.join(from, "stand", "quellen", rel), "utf8"); } catch {}
+          if (before !== null) maps.set(rel, lineMap(before, textNow(rel)));
+        }
+      }
+    } else if (restore.strokesFile && restore.exact) {
+      list = readJSON(restore.strokesFile, []);
+    }
+    if (!Array.isArray(list) || !list.length || (!old && !restore.exact)) return 0;
+    const items = [];
+    for (const s of list) {
+      let wire = null;
+      try { wire = JSON.parse(s.data); } catch {}
+      const box = wire && wire.p ? strokeBox(wire) : null;
+      if (box) items.push({ id: s.id, wire, box });
+    }
+    const dy = new Map();
+    if (old) for (const mv of planMoves(groupStrokes(items), old, neu, maps)) for (const it of mv.items) dy.set(it, mv.dy);
+    const all = await strokes(docId);
+    const taken = new Set(all.strokes.keys());
+    const add = [];
+    for (const it of items) {
+      const wire = Math.abs(dy.get(it) || 0) >= 0.5 ? shifted(it.wire, 0, dy.get(it)) : it.wire;
+      let id = strokeID(wire);
+      while (taken.has(id)) id += "#2";
+      taken.add(id);
+      add.push({ id, data: JSON.stringify(wire) });
+    }
+    for (let k = 0; k < add.length; k += 300) {
+      await api("POST", `/api/doc/${docId}/sync`, { json: { since: all.top, add: add.slice(k, k + 300), remove: [] } });
+    }
+    if (from) {
+      try {
+        fs.mkdirSync(from, { recursive: true });
+        writeJSON(path.join(from, "zurueck.json"), { t: new Date(now()).toISOString(), striche: add.length });
+      } catch {}
+    }
+    spend(add.length, 0);
+    return add.length;
+  }
+
   /// Rechteck einer Frage (anchor: Seite ab 0, x/y/w/h auf der Seite) in Koordinaten des Dokuments
   const anchorRect = (anchor, pages) => {
     const f = pages && anchor && anchor.page >= 0 ? pageFrames(pages)[anchor.page] : null;
@@ -2024,15 +2140,27 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         // Gleich gesetzt, aber der A4-Lauf ist neu geschrieben (eine Zeitangabe im PDF): ihn als den des Stands vermerken
         if (a4hash && zustand.a4 !== a4hash) writeJSON(zustandFile, { ...zustand, a4: a4hash });
         // Der Auftrag stand hier, geändert wurde ein anderes Dokument: nur den Auftrag wegräumen
-        let erased = 0;
+        let erased = 0, restored = 0;
         const rect = opts.erase && anchorRect(opts.erase, zustand.pages);
         if (rect) {
           const all = await strokes(zustand.doc);
-          erased = await eraseStrokes(dir, zustand.doc, wiresOf(all).filter((it) => inside(it.box, rect)), all.top);
+          const list = wiresOf(all).filter((it) => inside(it.box, rect));
+          // Für „Undo Edit“ aufheben, samt dem Stand, auf dem sie liegen (keepJob)
+          if (opts.auftrag) keepJob(dir, opts.auftrag, list, zustand);
+          erased = await eraseStrokes(dir, zustand.doc, list, all.top);
           if (erased) log(`LaTeX: ${project.name}/${file}: ${erased} Striche des Auftrags gelöscht`);
           spend(0, erased);
         }
-        return { ok: true, unchanged: true, erased };
+        // Rückgängig, ohne dass sich das Dokument dabei änderte (etwa schon neu gesetzt): die Striche auf den Stand von jetzt
+        if (opts.restore && zustand.pages) {
+          const sync = standSync(dir);
+          if (sync) {
+            restored = await restoreStrokes(project, dir, zustand.doc, opts.restore,
+              { sync, frames: pageFrames(zustand.pages), files: filesOfSync(project, sync) },
+              (rel) => { try { return fs.readFileSync(path.join(dir, "stand", "quellen", rel), "utf8"); } catch { return ""; } });
+          }
+        }
+        return { ok: true, unchanged: true, erased, restored };
       }
       const sync = r.sync || readSynctex(r.synctex);
       const pageCount = r.pages ? r.pages.length : Math.max(1, ...sync.rows.map((x) => x.page));
@@ -2054,7 +2182,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       const title = isCode(file) ? codeTitle(file) : file.replace(/\.tex$/, "");
       const nowS = now() / 1000;
       const version = Math.max(now(), (meta?.pagesVersion || 0) + 1, (meta?.pdfVersion || 0) + 1);
-      let moved = 0, changed = 0, erased = 0, asksMoved = 0;
+      let moved = 0, changed = 0, erased = 0, asksMoved = 0, restored = 0;
       if (!meta) {
         const id = randomUUID().toUpperCase();
         await upload(`/api/pdf/${id}`, fs.readFileSync(r.pdf));
@@ -2142,7 +2270,14 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
               json: { since: all.top, add: add.slice(k, k + 300), remove: remove.slice(k, k + 300) } });
           }
         }
+        // Für „Undo Edit“ aufheben, samt dem Stand, auf dem sie liegen (keepJob; stand/ ist hier noch der alte)
+        if (gone.length && opts.auftrag) keepJob(dir, opts.auftrag, gone, zustand);
         if (gone.length) erased = await eraseStrokes(dir, meta.id, gone, all.top);
+        // Rückgängig: die Striche des zurückgenommenen Auftrags wieder dazu, über ihre Zeilen auf den neuen Stand gerückt
+        if (opts.restore) {
+          restored = await restoreStrokes(project, dir, meta.id, opts.restore, neu,
+            (rel) => { try { return r.quellen?.[rel] ?? fs.readFileSync(path.join(project.dir, rel), "utf8"); } catch { return ""; } });
+        }
         if (Object.keys(askMoves).length) {
           try {
             await api("PATCH", `/api/doc/${meta.id}/asks`, { json: { pv: version, anchors: askMoves } });
@@ -2154,7 +2289,8 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
         spend(moved + asksMoved, erased);
         log(`LaTeX: ${project.name}/${file} neu ${restack ? "gestapelt, ohne LaTeX" : "gesetzt"} (${pageCount} S., ` +
           `${moved} Striche verschoben, ${changed} an ` +
-          `umgeschriebenen Stellen, ${erased} gelöscht` + (asksMoved ? `, ${asksMoved} Sprechblasen gerückt` : "") +
+          `umgeschriebenen Stellen, ${erased} gelöscht` + (restored ? `, ${restored} zurückgeholt` : "") +
+          (asksMoved ? `, ${asksMoved} Sprechblasen gerückt` : "") +
           `, ${Math.round((now() - t0) / 1000)} s, ${why})`);
       }
       // Stand festhalten: Quellen und SyncTeX dieses PDFs
@@ -2202,7 +2338,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
           log(`LaTeX: ${project.name}/${file}: Lagen der Lücken nicht gemeldet (${e.message})`);
         }
       }
-      return { ok: true, doc: meta.id, moved, changed, erased, asksMoved };
+      return { ok: true, doc: meta.id, moved, changed, erased, asksMoved, restored };
     } finally {
       busy.delete(key);
     }
@@ -2324,8 +2460,52 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
       for (const r of hit) count.set(files.get(r.tag), (count.get(files.get(r.tag)) || 0) + 1);
       main = [...count].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
     }
-    const lines = hit.filter((r) => files.get(r.tag) === main).map((r) => r.line);
+    // Ein Absatz über mehrere Quellzeilen: Eine gedruckte Zeile stammt aus mehreren (lo bis hi, parseSynctex), SyncTeX
+    // nennt nur die häufigste; die Stelle umfasst alle (nicht bei Code: dort ist jede gedruckte Zeile genau eine)
+    const lines = hit.filter((r) => files.get(r.tag) === main)
+      .flatMap((r) => (isCode(file) ? [r.line] : [r.lo ?? r.line, r.hi ?? r.line]));
     return { file: main, from: Math.min(...lines), to: Math.max(...lines) };
+  }
+
+  /// Was markierung.mjs zu einer Stelle braucht (Mathias' Wunsch 17.12.: Claude soll klar treffen, welche Zeile er
+  /// durchstreicht). Aus dem Stand, der gerade im Notizbuch liegt: die Seite (index ab 0, width/height in bp), ihr Rahmen
+  /// in der App (pageFrames), ihre SyncTeX-Zeilen mit file (relativ zum Projekt, sonst null), die Stelle in bp der Seite
+  /// (anchor), die Striche auf der Seite (vom Server: {id, data (wire), inLasso}; inLasso: ganz in der Stelle, wie beim
+  /// Wegräumen nach dem Auftrag) und source(Datei): ihr Text, wie er gesetzt wurde. null: kein Stand, keine solche Seite,
+  /// oder der Stand gehört zu einem anderen Dokument
+  async function markInputs(project, file, anchor, docId = null) {
+    const dir = docDir(project, file);
+    const z = readJSON(path.join(dir, "zustand.json"), null);
+    if (!z || !z.doc || !Array.isArray(z.pages) || !anchor || !(anchor.page >= 0) || !z.pages[anchor.page]) return null;
+    if (docId && String(z.doc).toUpperCase() !== String(docId).toUpperCase()) return null;
+    const sync = standSync(dir);
+    if (!sync) return null;
+    const files = new Map();
+    for (const [tag, p] of sync.inputs) {
+      const rel = path.relative(project.dir, path.resolve(project.dir, p));
+      if (!rel.startsWith("..") && !path.isAbsolute(rel) && !rel.startsWith(".notizbuch")) files.set(tag, rel);
+    }
+    const page = z.pages[anchor.page];
+    const frame = pageFrames(z.pages)[anchor.page];
+    const rows = sync.rows.filter((r) => r.page === anchor.page + 1).map((r) => ({ ...r, file: files.get(r.tag) || null }));
+    const rect = anchorRect(anchor, z.pages);
+    const all = await strokes(z.doc);
+    const items = [];
+    for (const it of wiresOf(all)) {
+      if (it.box.y1 < frame.top || it.box.y0 > frame.top + frame.height) continue;
+      items.push({ id: it.id, data: it.wire, inLasso: inside(it.box, rect) });
+    }
+    const quellen = path.join(dir, "stand", "quellen");
+    const source = (rel) => {
+      const p = path.resolve(quellen, rel);
+      if (!p.startsWith(quellen + path.sep)) return null;
+      try { return fs.readFileSync(p, "utf8"); } catch { return null; }
+    };
+    const s = frame.scale;
+    return {
+      page: { index: anchor.page, width: page.width, height: page.height }, frame, rows,
+      anchor: { x: anchor.x / s, y: anchor.y / s, w: anchor.w / s, h: anchor.h / s }, items, source,
+    };
   }
 
   /// Fingerabdruck aller Quellen eines Projekts (ohne .notizbuch und .git): ändert er sich, hat jemand geschrieben
@@ -2377,6 +2557,167 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
     if (!c.ok) return null; // nichts zu sichern
     const h = await git(["rev-parse", "--short", "HEAD"]);
     return h.ok ? h.output.trim() : null;
+  }
+
+  /// git im Projekt: Ausgabe als Buffer (Dateiinhalte, genau wie gespeichert), null bei einem Fehler (oder Konflikten bei
+  /// merge-file)
+  function gitBuf(project, args) {
+    return new Promise((resolve) => {
+      execFile("/usr/bin/git", args, { cwd: project.dir, env: { HOME: os.homedir(), PATH: "/usr/bin:/bin" }, timeout: 30000,
+        maxBuffer: 64 * 1024 * 1024, encoding: "buffer" }, (err, stdout) => resolve(err ? null : stdout));
+    });
+  }
+  const gitText = async (project, args) => {
+    const b = await gitBuf(project, args);
+    return b === null ? null : b.toString("utf8");
+  };
+
+  /// Kennung des Stands jetzt (voller Hash) oder null
+  async function head(project) {
+    if (!fs.existsSync(path.join(project.dir, ".git"))) return null;
+    const h = await gitText(project, ["rev-parse", "HEAD"]);
+    return h ? h.trim() : null;
+  }
+
+  /// Der Commit eines Auftrags vom iPad: {commit, before, at} (at: Zeit des Commits, s). Seit 18.12. mit dem Vermerk
+  /// „Notizbuch-Auftrag: <id>“ und „Notizbuch-Vorher: <Stand davor>“; ältere an ihrer Betreffzeile „… vom iPad (<Titel>):
+  /// <erste Zeile der Antwort>“, nicht älter als die Frage (created, s), davor dann der Stand vor ihm (^)
+  async function findJobCommit(project, ask, answer, created = 0) {
+    const out = await gitText(project, ["log", "-n", "1", "--format=%H%x1f%ct%x1f%B", "--fixed-strings",
+      `--grep=Notizbuch-Auftrag: ${ask}`]);
+    if (out && out.includes("\x1f")) {
+      const [h, ct, body] = out.split("\x1f");
+      const before = /^Notizbuch-Vorher: ([0-9a-f]{7,64})\s*$/m.exec(body || "")?.[1];
+      return { commit: h.trim(), before: before || `${h.trim()}^`, at: Number(ct) || 0 };
+    }
+    const first = String(answer || "").split("\n")[0].slice(0, 120).trim();
+    if (!first) return null;
+    const list = await gitText(project, ["log", "-n", "500", "--format=%H%x1f%ct%x1f%s%x1e"]);
+    for (const rec of String(list || "").split("\x1e")) {
+      const [h, ct, subject] = rec.trim().split("\x1f");
+      if (!h || !subject) continue;
+      if (!/^(?:Auftrag|Typeset|Vorschlag|Vortrag \(Fotos\)|Text aus Fotos) vom iPad \(/.test(subject)) continue;
+      if (!subject.trim().endsWith(`): ${first}`)) continue;
+      if (created && Number(ct) < created - 120) break;
+      return { commit: h, before: `${h}^`, at: Number(ct) || 0, legacy: true };
+    }
+    return null;
+  }
+
+  /// Diese Dateien nimmt ein Rückgängig nicht zurück: die Protokolle des Projekts und was beim Setzen entsteht
+  const keepOnUndo = (rel) => /^(?:AUFTRAEGE|CLAUDE|NOTIZBUCH)\.md$/.test(rel) || rel === ".gitignore" ||
+    rel.startsWith(".notizbuch/") || /\.pdf$/i.test(rel);
+  const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
+
+  /// Edit rückgängig (Wunsch 18.12.: „Kann man im Menü auch eine Edit rückgängig machen?“): die Änderungen des Auftrags
+  /// `ask` an den Quellen zurücknehmen, festhalten (git), neu setzen und die weggeräumten Striche zurückholen. Je Datei
+  /// ein Dreiwegeabgleich (git merge-file): Was danach an anderen Stellen geändert wurde, bleibt. Hat sich eine Stelle des
+  /// Auftrags seither selbst geändert, nimmt es gar nichts zurück (Konflikt). Ist schon alles zurückgenommen, setzt es nur
+  /// neu und holt die Striche. Ergebnis {ok: true, files, already, strokes, commit, from, legacy, built} oder
+  /// {ok: false, code, error}. Der Aufrufer hält das Projekt an (hold), solange es läuft
+  async function undo(project, file, { ask, answer = "", title = "", created = 0 } = {}) {
+    if (!fs.existsSync(path.join(project.dir, ".git"))) {
+      return { ok: false, code: "no-git", error: "The Mac keeps no history for this project yet, so there is nothing to undo." };
+    }
+    // Wie vor jedem Auftrag: Was inzwischen anders ist (Threads, iCloud), als eigener Stand
+    await commit(project, "Stand vor einem Rückgängig vom iPad");
+    const found = await findJobCommit(project, ask, answer, created);
+    if (!found) {
+      return { ok: false, code: "not-found", error: "I can't find this edit in the project's history on the Mac." };
+    }
+    const { commit: c, before } = found;
+    const status = await gitText(project, ["diff", "--no-renames", "--name-status", "-z", before, c]);
+    if (status === null) return { ok: false, code: "git", error: "git couldn't compare the versions on the Mac." };
+    const parts = status.split("\0").filter((x) => x !== "");
+    const changes = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) changes.push({ kind: parts[i][0], rel: parts[i + 1] });
+    const todo = changes.filter((ch) => !keepOnUndo(ch.rel));
+    if (!todo.length) return { ok: false, code: "nothing", error: "This edit didn't change any source file." };
+    const results = new Map(), conflicts = [];
+    let already = 0;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bn-undo-"));
+    try {
+      for (const { kind, rel } of todo) {
+        const abs = path.resolve(project.dir, rel);
+        if (!abs.startsWith(project.dir + path.sep)) continue;
+        // base: nach dem Auftrag, other: davor, ours: jetzt
+        const base = kind === "D" ? null : await gitBuf(project, ["show", `${c}:${rel}`]);
+        const other = kind === "A" ? null : await gitBuf(project, ["show", `${before}:${rel}`]);
+        if ((kind !== "D" && !base) || (kind !== "A" && !other)) {
+          return { ok: false, code: "git", error: `git couldn't read ${rel} on the Mac.` };
+        }
+        const ours = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
+        const same = (a, b) => (a === null ? b === null : b !== null && a.equals(b));
+        if (same(ours, other)) { already++; continue; }
+        if (same(ours, base)) { results.set(rel, other); continue; }
+        if (!ours || !base || !other || isBinary(ours) || isBinary(base) || isBinary(other)) { conflicts.push(rel); continue; }
+        const [fo, fb, ft] = ["ours", "base", "other"].map((n) => path.join(tmp, n));
+        fs.writeFileSync(fo, ours);
+        fs.writeFileSync(fb, base);
+        fs.writeFileSync(ft, other);
+        const merged = await gitBuf(project, ["merge-file", "-q", "-p", fo, fb, ft]);
+        if (merged === null) conflicts.push(rel);
+        else results.set(rel, merged);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    if (conflicts.length) {
+      return { ok: false, code: "conflict", files: conflicts,
+        error: `Later changes touched the same lines (${conflicts.join(", ")}), so I didn't undo anything. ` +
+          "To take it back anyway, lasso the place and say with Edit what should go back." };
+    }
+    for (const [rel, data] of results) {
+      const abs = path.resolve(project.dir, rel);
+      if (data === null) { fs.rmSync(abs, { force: true }); continue; }
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs + ".bn-undo.tmp", data);
+      fs.renameSync(abs + ".bn-undo.tmp", abs);
+    }
+    const first = String(answer || "").split("\n")[0].slice(0, 120).trim();
+    const short = c.slice(0, 7);
+    if (results.size) {
+      const log1 = path.join(project.dir, "AUFTRAEGE.md");
+      if (fs.existsSync(log1)) {
+        const when = new Date(now()).toLocaleString("sv-SE", { timeZone: "Europe/Vienna" }).slice(0, 16);
+        const text = fs.readFileSync(log1, "utf8");
+        fs.appendFileSync(log1, `${text && !text.endsWith("\n") ? "\n" : ""}- ${when} ${title || file}: rückgängig gemacht ` +
+          `(„Undo Edit“ in der App), der Auftrag „${first || "?"}“ (git ${short}); zurück: ${[...results.keys()].join(", ")}\n`);
+      }
+    }
+    const hash = results.size ? await commit(project, `Rückgängig vom iPad (${title || file}): ${first || short}\n\n` +
+      `Notizbuch-Rueckgaengig: ${ask}\nNotizbuch-Zurueckgenommen: ${c}`) : null;
+    // Ältere Aufträge (ohne aufgehobenen Stand): ihre Sicherung in geloescht/ aus der Zeit des Auftrags; zurück nur, wenn die
+    // Quellen des Dokuments jetzt genau die von vor dem Auftrag sind
+    let strokesFile = null, exact = false;
+    const dir = docDir(project, file);
+    if (!fs.existsSync(path.join(jobDir(dir, ask) || "", "striche.json"))) {
+      // Weggeräumt wird beim Neusetzen nach dem Auftrag, vor seinem Commit (found.at): die letzte Sicherung bis dahin
+      const from = (created || found.at - 3600) - 120, to = found.at + 5;
+      let best = null;
+      try {
+        for (const f of fs.readdirSync(path.join(dir, "geloescht"))) {
+          const m = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.json$/.exec(f);
+          const t = m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) / 1000 : NaN;
+          if (t >= from && t <= to && (!best || t > best.t)) best = { f, t };
+        }
+      } catch {}
+      if (best) {
+        strokesFile = path.join(dir, "geloescht", best.f);
+        const inputs = readJSON(path.join(dir, "zustand.json"), {}).inputs || [file];
+        exact = true;
+        for (const rel of inputs) {
+          const now1 = (() => { try { return fs.readFileSync(path.join(project.dir, rel)); } catch { return null; } })();
+          const then = await gitBuf(project, ["show", `${before}:${rel}`]);
+          if (!(now1 && then && now1.equals(then))) { exact = false; break; }
+        }
+      }
+    }
+    const built = await buildProject(project, "Rückgängig", { file, restore: { auftrag: ask, strokesFile, exact } });
+    const mine = built.find((b) => b.file === file) || {};
+    return { ok: true, files: [...results.keys()], already: results.size === 0 && already > 0, strokes: mine.restored || 0,
+      commit: hash, from: short, legacy: Boolean(found.legacy), built: mine.ok !== false,
+      buildError: mine.ok === false ? String(mine.error || "") : null, oldStrokes: Boolean(strokesFile) && !exact };
   }
 
   /// fest: auch kein Neustapeln für Lücken (strict), solange es gilt. Lösen mit demselben fest
@@ -2438,7 +2779,7 @@ export function create({ api, upload, log, getConfig, now = Date.now, run = runF
   }
 
   return { start, tick, build, compile, compileA4, hold, settle, docVersion, restackA4, icloudSync, folderSync, createProject, adoptIcloudFolders, newTex, removeProject,
-    isA4, findDoc, sourceSpot, standInfo, strokes, projectStamp, buildProject, commit, budget, spend, gapMs, cfg,
+    isA4, findDoc, sourceSpot, markInputs, standInfo, strokes, projectStamp, buildProject, commit, head, undo, budget, spend, gapMs, cfg,
     lueckenTick, luecke, lueckeEntfernen, gapAnchor, kontenHolen, kontoFor };
 }
 

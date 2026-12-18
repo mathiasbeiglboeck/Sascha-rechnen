@@ -24,6 +24,7 @@ if (process.argv[2] === "-e") {
   try { text = fs.readFileSync(process.argv[4], "utf8"); } catch {}
   if (text.includes("// BetterNotes hintergrund v1")) background(process.argv.slice(5));
   if (text.includes("// BetterNotes pdf v1")) pdfTool(process.argv.slice(5));
+  if (text.includes("// BetterNotes stelle v1")) stelle(process.argv.slice(5));
 }
 const [l, lang, script, pdf, target, from, to] = process.argv.slice(2);
 fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ osascript: { l, lang, script: path.basename(script), scriptOK: fs.readFileSync(script, "utf8").includes("insertPageAtIndex"), pdf: path.basename(pdf), from, to }, envKeys: Object.keys(process.env).filter((k) => /NOTIZBUCH|BETTERNOTES/i.test(k)) }) + "\n");
@@ -178,4 +179,71 @@ function pdfTool([mode, file, ...rest]) {
     print({ pages: n, first: a, texts });
   }
   print({ error: "unbekannte Art" });
+}
+
+// stelle.js (markierung.mjs, erkannt an „// BetterNotes stelle v1“) mit -l JavaScript <script> <pdf> <auftrag.json>
+// <bild.png>: Zeichen in den Bändern aus pdftotext -bbox (je Wort gleichmäßig auf seine Zeichen verteilt, ein Leerzeichen
+// als Lücke in den Nummern), das Bild über pdftoppm (Ausschnitt) und ImageMagick (Striche, Rahmen; fehlt convert, ohne).
+// Gibt dasselbe JSON aus wie das echte Skript; jeder Aufruf steht in calls.jsonl als { stelle: { page, bands, strokes } }.
+// $FAKE_STATE/stelle.json: { "fail": true } (osascript scheitert), { "noText": true } (keine Zeichen), { "noImage": true }
+function stelle([pdf, jobFile, out]) {
+  const { execFileSync } = require("child_process");
+  const print = (x) => { process.stdout.write(JSON.stringify(x) + "\n"); process.exit(0); };
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(path.join(DIR, "stelle.json"), "utf8")); } catch {}
+  let job = null;
+  try { job = JSON.parse(fs.readFileSync(jobFile, "utf8")); } catch { print({ error: "Auftrag fehlt" }); }
+  fs.appendFileSync(path.join(DIR, "calls.jsonl"), JSON.stringify({ stelle: { page: job.page, bands: (job.bands || []).length,
+    strokes: (job.bild?.strokes || []).length, pdf: path.basename(String(pdf)) } }) + "\n");
+  if (cfg.fail) { process.stderr.write("execution error: PDFKit kaputt (-2700)\n"); process.exit(1); }
+  const p = Number(job.page) + 1;
+  const res = { zeichen: [], bild: false };
+  if (!cfg.noText) {
+    const html = execFileSync("pdftotext", ["-bbox", "-f", String(p), "-l", String(p), pdf, "-"], { encoding: "utf8" });
+    let i = 0;
+    const hit = (x, y, w, h) => (job.bands || []).some((b) => x + w > b.x && x < b.x + b.w && y + h > b.y && y < b.y + b.h);
+    for (const m of html.matchAll(/<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)<\/word>/g)) {
+      const [x0, y0, x1, y1] = m.slice(1, 5).map(Number);
+      const word = m[5].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"');
+      const cw = (x1 - x0) / Math.max(1, word.length);
+      [...word].forEach((c, k) => {
+        const ch = { i: i++, c, x: x0 + k * cw, y: y0, w: cw, h: y1 - y0 };
+        if (hit(ch.x, ch.y, ch.w, ch.h)) res.zeichen.push(ch);
+      });
+      i++;
+    }
+  }
+  const B = job.bild;
+  if (B && !cfg.noImage) {
+    try {
+      const dpi = 72 * Number(B.k);
+      const tmp = out + ".fake";
+      execFileSync("pdftoppm", ["-png", "-cropbox", "-hide-annotations", "-f", String(p), "-l", String(p), "-r", String(dpi),
+        "-x", String(Math.round(B.rect.x * B.k)), "-y", String(Math.round(B.rect.y * B.k)), "-W", String(B.w), "-H", String(B.h),
+        "-singlefile", pdf, tmp], { stdio: "ignore" });
+      const draw = [];
+      for (const st of B.strokes || []) {
+        const pts = [];
+        for (let j = 0; j + 1 < st.pts.length; j += 2) pts.push(`${st.pts[j]},${(B.h - st.pts[j + 1]).toFixed(1)}`);
+        const [r, g, b, a] = st.c;
+        draw.push("-stroke", `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`,
+          "-strokewidth", String(st.w), "-fill", "none", "-draw", `polyline ${pts.join(" ")}`);
+      }
+      if (B.frame) {
+        const f = B.frame;
+        draw.push("-stroke", "rgba(255,31,143,0.9)", "-strokewidth", "2", "-fill", "none",
+          "-draw", `rectangle ${f.x},${(B.h - f.y - f.h).toFixed(1)} ${f.x + f.w},${(B.h - f.y).toFixed(1)}`);
+      }
+      try {
+        execFileSync("convert", [tmp + ".png", ...draw, out], { stdio: "ignore" });
+        fs.rmSync(tmp + ".png", { force: true });
+      } catch {
+        fs.renameSync(tmp + ".png", out);
+      }
+      res.bild = true;
+    } catch (e) {
+      res.bildFehler = String(e.message || e).slice(0, 200);
+    }
+  }
+  print(res);
 }
