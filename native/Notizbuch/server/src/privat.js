@@ -3,15 +3,16 @@
 // nicht sehen?“).
 //
 // Privat ist ein Strich in Grau (die Farbe der Leiste, #a8a8ad = 0,66/0,66/0,68; bis 19.11. war sie 0,52/0,52/0,54),
-// außer Claudes Tinte ("by":"claude") und Strichen mit "offen":true. Privat heißt: nur das Hauptkonto bekommt ihn, also
+// außer Claudes Tinte ("by":"claude") und offenem Grau ("offen":true oder die Deckkraft 254/255, siehe unten). Privat heißt: nur das Hauptkonto bekommt ihn, also
 // Mathias' Geräte und der Helfer am Mac. Gäste im Browser (/s/<token>) und andere Konten (Walter, geteilte Ordner)
 // bekommen ihn nie: weder in der Momentaufnahme noch live noch beim Abgleich. Was sie schon hatten, verschwindet bei ihnen
 // (index.js: syncDoc, missed; die Grenze ist privatAb, siehe privatAnfang).
 //
 // "offen": Graues von Gästen und anderen Konten ist nicht privat (es gehört ja nicht Mathias). Der Server setzt beim
 // Ankommen "offen":true (markOpen). Das Feld bleibt beim Verschieben erhalten (Helfer: latex.mjs shifted, Browser:
-// viewer.html shifted); die App merkt es sich als eine kaum andere Farbe (StrokeCodec, Palette.openGray) und schickt es
-// beim nächsten Hochladen wieder mit.
+// viewer.html shifted); die App merkt es sich im Strich selbst als Deckkraft 254/255 (PrivateInk.swift; im JSON c[3]
+// 0,996, im PencilKit-Original pk ebenso) und schickt "offen":true beim nächsten Hochladen wieder mit. Eine App von
+// davor kennt das Feld nicht, schickt die Deckkraft aber mit: Darum gilt sie hier auch als offen.
 //
 // Dieselbe Regel steht im Helfer (claude-fragen/privat.mjs) und in der App (Notizbuch/PrivateInk.swift).
 
@@ -23,12 +24,18 @@ export function isGray(r, g, b) {
   return hi - lo <= 0.06 && mean >= 0.35 && mean <= 0.85;
 }
 
+/// Deckkraft, an der die App offenes Grau erkennt: 254/255 (im JSON auf drei Stellen 0,996; Spielraum für 8 Bit je
+/// Kanal). Die Leiste und der Browser schreiben 1
+export function isOpenAlpha(a) {
+  return typeof a === "number" && a >= 0.99 && a < 0.9985;
+}
+
 /// Ein Strich als Objekt (wire-JSON wie StrokeCodec.wire)
 export function isPrivateWire(w) {
   if (!w || typeof w !== "object") return false;
   if (w.by === "claude" || w.offen === true) return false;
   const c = w.c;
-  return Array.isArray(c) && c.length >= 3 && isGray(c[0], c[1], c[2]);
+  return Array.isArray(c) && c.length >= 3 && isGray(c[0], c[1], c[2]) && !isOpenAlpha(c[3]);
 }
 
 // Die Farbe steht vorn im JSON (App: Schlüssel sortiert, nur alias und by davor; Browser und Helfer: c zuerst bzw. früh);

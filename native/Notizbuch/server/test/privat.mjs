@@ -58,6 +58,15 @@ ok(isPrivateData('{"c":[0.66,0.66,0.68,1],"p":[[1,2'), "unlesbares Graues gilt a
 ok(!isPrivateData('{"c":[0.1,0.1,0.11,1],"p":[[1,2') && !isPrivateData(null) && !isPrivateData(42) && !isPrivateData("{}"), "Unlesbares Buntes, null, keine Zeichenkette: nicht");
 ok(isPrivateData('{"c" : [ 0.66 , 0.66 , 0.68 , 1 ], "p":[]}'), "mit Leerzeichen im JSON");
 ok(!isPrivateWire(null) && !isPrivateWire({ c: [0.66] }) && isPrivateWire({ c: GRAY }), "isPrivateWire für Objekte");
+ok(!isPrivateData(appStroke([0.66, 0.66, 0.68, 0.996])) && !isPrivateWire({ c: [0.66, 0.66, 0.68, 0.99] }),
+  "Grau mit Deckkraft 254/255 (die App merkt so offenes Grau; eine ältere schickt nur das mit): nicht privat");
+ok(isPrivateData(appStroke([0.66, 0.66, 0.68, 0.9985])) && isPrivateWire({ c: [0.66, 0.66, 0.68, 0.989] }) &&
+  isPrivateWire({ c: [0.66, 0.66, 0.68] }) && isPrivateWire({ c: [0.66, 0.66, 0.68, "0.996"] }),
+  "Deckkraft knapp daneben, ohne Deckkraft oder als Text: privat");
+{
+  const a = appStroke([0.66, 0.66, 0.68, 0.996]);
+  ok(markOpen(a) === a, "markOpen lässt Grau mit Deckkraft 254/255 genau so");
+}
 const g = appStroke(GRAY);
 const opened = markOpen(g);
 ok(opened !== g && !isPrivateData(opened) && JSON.parse(opened).offen === true, "markOpen macht Graues offen", opened);

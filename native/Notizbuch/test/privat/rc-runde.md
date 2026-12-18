@@ -9,7 +9,8 @@ Grau schreibe, dass das dann nur ich sehe und die anderen nicht … wenn ich das
 - App: it remembers such open gray in the stroke itself (ink alpha 254/255, looks like 1) and sends `"offen":true` again
   when it uploads the stroke once more (moved with the lasso, or after inserting/deleting pages: every stroke below gets
   a new ID). Without that, Walter's gray in Mathias' app would turn into Mathias' private gray on the next upload and
-  vanish for Walter. Exports from Mathias' app (page as PDF or image, everything as PDF) leave his private gray out; the
+  vanish for Walter. The server and the helper also count gray with alpha 254/255 as open (an older app on another of
+  Mathias' devices doesn't know the field but keeps the alpha). Exports from Mathias' app (page as PDF or image, everything as PDF) leave his private gray out; the
   share menu says so in a section title "Gray ink is only visible to you" (only in Mathias' edition).
 - Helper and server tests ran in the cloud (all green); this round is about the app.
 
@@ -105,7 +106,7 @@ in it with four lines on page 1, 150, 220, 290 and 360 points below the top of t
 - 5b `O "privat?liste"` → app.log `Privat-Liste: 4 Striche, 2 Seiten: …`. Expected, in this order (y and the colors may be off in the last digit):
   `Seite 1 y 150 nicht grau (…)`, `Seite 1 y 220 grau privat (0.66 0.66 0.68 a 1.0000)`,
   `Seite 1 y 290 grau offen (0.66 0.66 0.68 a 0.9961) ↑offen`, `Seite 1 y 360 nicht grau (…)`. Report the line verbatim.
-- 5c `O privat` → app.log `Privat-Test: 18 von 18 ok | …` (the self-test of the real PencilKit: the open mark survives
+- 5c `O privat` → app.log `Privat-Test: 19 von 19 ok | …` (the self-test of the real PencilKit: the open mark survives
   arriving, saving and loading, moving, the canvas scale, uploading, another device; export without private gray).
   Report the whole line verbatim; every `FEHLER` matters.
 - 5d Tap the share button in the toolbar (square with an arrow up) → the menu: on top the section title "Gray ink is
@@ -148,7 +149,8 @@ cd $N && BASE=$B KEY=testkey STATE=$W/stand.json PHASE=nachher $NODEBIN/node tes
 Expected: exit 0, `9 ok, 0 FAIL`: the four old IDs deleted, four new ones on page 2; Mathias' wavy gray came back
 without `offen` (private), Walter's straight gray with `offen` (visible to him); Walter (a new device and his device
 from before) and a link guest get black, Walter's gray and blue, never the wavy line. (In the cloud, an "old app" that
-doesn't send `offen` fails four of these checks: Walter's gray would vanish for him.) Report the output verbatim.
+doesn't send `offen` fails four of these checks: Walter's gray would vanish for him; with the alpha mark alone it
+passes.) The line for Walter's gray says `(Feld offen: ja, Deckkraft 0.996)`. Report the output verbatim.
 
 ## 8. Walter's app after the change
 

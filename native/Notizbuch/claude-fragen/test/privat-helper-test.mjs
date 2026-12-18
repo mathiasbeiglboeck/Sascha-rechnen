@@ -34,6 +34,24 @@ function ruleTests() {
     }
   }
   ok(differ === 0, `Helfer und Server gleich (${n} Farben × Kennzeichen, ${privat} privat)`, differ);
+  // Die Deckkraft, mit der die App offenes Grau merkt (254/255, im JSON 0,996), und Werte drumherum
+  differ = 0; n = 0; let offen = 0;
+  for (let r = 0; r <= 25; r++) for (let g = 0; g <= 25; g++) for (let b = 0; b <= 25; b++) {
+    for (const a of [1, 0.996, 0.99, 0.9985, 0.989, 0.5, "0.996", undefined]) {
+      const c = a === undefined ? [r / 25, g / 25, b / 25] : [r / 25, g / 25, b / 25, a];
+      const w = { c, ink: "com.apple.ink.pen", p: [[1, 2, 0, 2, 2, 1, 0.5, 0.8, 1.2, 0.5]] };
+      const x = H.isPrivateWire(w), s1 = SRV.isPrivateWire(w), s2 = SRV.isPrivateData(JSON.stringify(w));
+      if (x !== s1 || x !== s2) differ++;
+      if (!x && H.isGray(c[0], c[1], c[2])) offen++;
+      n++;
+    }
+  }
+  ok(differ === 0, `… auch mit Deckkraft (${n} Fälle, ${offen} graue offen)`, differ);
+  ok(!H.isPrivateWire({ c: [0.66, 0.66, 0.68, 0.996] }) && !H.isPrivateWire({ c: [0.66, 0.66, 0.68, 0.99] }),
+    "Grau mit Deckkraft 254/255 (so merkt es sich die App als offen, auch eine ältere schickt das mit): nicht privat");
+  ok(H.isPrivateWire({ c: [0.66, 0.66, 0.68, 0.9985] }) && H.isPrivateWire({ c: [0.66, 0.66, 0.68, 0.989] }) &&
+    H.isPrivateWire({ c: [0.66, 0.66, 0.68] }) && H.isPrivateWire({ c: [0.66, 0.66, 0.68, "0.996"] }),
+    "Deckkraft daneben, ohne Deckkraft oder als Text: privat");
   ok(H.isPrivateWire({ c: [0.66, 0.66, 0.68, 1] }) && H.isPrivateWire({ c: [0.52, 0.52, 0.54, 1] }), "Grau der Leiste privat (jetzt und vor dem 19.11.)");
   ok(!H.isPrivateWire({ c: [0.1, 0.1, 0.1, 1] }) && !H.isPrivateWire({ c: [0.02, 0.27, 0.56, 1] }) && !H.isPrivateWire({}) && !H.isPrivateWire(null), "Schwarz, Blau, ohne Farbe: nicht privat");
   ok(!H.isPrivateWire({ c: [0.66, 0.66, 0.68, 1], by: "claude" }) && !H.isPrivateWire({ c: [0.66, 0.66, 0.68, 1], offen: true }), "Claudes und offenes Grau: nicht privat");

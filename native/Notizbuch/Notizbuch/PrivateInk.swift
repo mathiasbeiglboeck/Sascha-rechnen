@@ -26,10 +26,11 @@ enum PrivateInk {
         return hi - lo <= 0.06 && mean >= 0.35 && mean <= 0.85
     }
 
-    /// Ein Strich, wie er zum Server geht oder von dort kommt
+    /// Ein Strich, wie er zum Server geht oder von dort kommt (offen auch an der Deckkraft, wie am Server: Eine ältere
+    /// App auf einem anderen Gerät schickt das Feld nicht, die Deckkraft aber schon)
     static func isPrivate(_ w: WireStroke) -> Bool {
         guard w.by != ClaudeInk.author, w.offen != true, w.c.count >= 3 else { return false }
-        return isGray(w.c[0], w.c[1], w.c[2])
+        return isGray(w.c[0], w.c[1], w.c[2]) && !(w.c.count >= 4 && isOpenAlpha(w.c[3]))
     }
 
     /// Farbe eines Strichs in sRGB wie in `StrokeCodec.wire` (helle Darstellung; PencilKit kehrt Farben im Dunkelmodus um)
@@ -89,6 +90,10 @@ extension PrivateInk {
               isPrivate(plain) && !isPrivate(openWire) && !isPrivate(claude) && !isPrivate(black))
         check("Regel: altes Grau 0,52 und Grau der Leiste grau, Schwarz nicht",
               isGray(0.52, 0.52, 0.54) && isGray(0.66, 0.66, 0.68) && !isGray(0.1, 0.1, 0.11))
+        // Von einer älteren App auf einem anderen Gerät hochgeladen: ohne "offen", aber mit der Deckkraft 254/255 (0,996)
+        let older = WireStroke(ink: pen, c: [0.66, 0.66, 0.68, 0.996], p: points)
+        check("ältere App: Deckkraft 0,996 ohne offen gilt als offen (JSON und Strich)",
+              !isPrivate(older) && StrokeCodec.decode(json(older)).map { !isPrivate($0) } == true)
         let paletteGray = components(PKInk(.pen, color: Palette.gray))
         check("Grau der Leiste ist privat", isGray(paletteGray.r, paletteGray.g, paletteGray.b) && !isOpenAlpha(paletteGray.a))
         guard let o = StrokeCodec.decode(json(openWire)), let p = StrokeCodec.decode(json(plain)),

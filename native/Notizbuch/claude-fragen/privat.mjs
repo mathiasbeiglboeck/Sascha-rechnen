@@ -15,13 +15,19 @@ export function isGray(r, g, b) {
   return hi - lo <= 0.06 && mean >= 0.35 && mean <= 0.85;
 }
 
+/// Deckkraft, an der die App offenes Grau erkennt: 254/255 (im JSON 0,996). Die Leiste und der Browser schreiben 1
+export function isOpenAlpha(a) {
+  return typeof a === "number" && a >= 0.99 && a < 0.9985;
+}
+
 /// Ein Strich als Objekt (wire-JSON wie StrokeCodec.wire): grau, nicht von Claude ("by":"claude") und nicht offen
-/// ("offen":true, Graues von Gästen und anderen Konten; setzt der Server)
+/// ("offen":true, Graues von Gästen und anderen Konten, setzt der Server; oder die Deckkraft 254/255, mit der die App
+/// es sich merkt)
 export function isPrivateWire(w) {
   if (!w || typeof w !== "object") return false;
   if (w.by === "claude" || w.offen === true) return false;
   const c = w.c;
-  return Array.isArray(c) && c.length >= 3 && isGray(c[0], c[1], c[2]);
+  return Array.isArray(c) && c.length >= 3 && isGray(c[0], c[1], c[2]) && !isOpenAlpha(c[3]);
 }
 
 /// Arbeitet der Helfer für ein anderes Konto als das Hauptkonto? konto: wie der Server es beim Übernehmen meldet

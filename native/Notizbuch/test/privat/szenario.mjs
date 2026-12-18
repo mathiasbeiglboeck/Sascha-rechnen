@@ -12,7 +12,9 @@
 //                  neu hochgeladen (neue IDs). Wartet bis zu 150 s, bis das durch ist, und prüft dann dieselben drei Sichten:
 //                  Walters Graues bleibt offen (die App schickt "offen":true mit), Mathias' Graues bleibt privat.
 //   PHASE=app-ersatz  nur für eine Probe ohne App: macht am Server, was die App beim Einfügen tut (ALT=1: wie eine App
-//                  ohne diese Änderung, die "offen" nicht mitschickt; dann muss „nachher“ scheitern).
+//                  ohne diese Änderung, die "offen" nicht mitschickt; dann muss „nachher“ scheitern. ALT=2: dieselbe
+//                  alte App, die Walters Graues aber schon mit der Deckkraft 254/255 bekommen hat, weil eine neue App es
+//                  hochgeladen hatte; das gilt am Server auch ohne "offen" als offen, „nachher“ geht durch).
 //
 //   BASE=http://127.0.0.1:8795 KEY=testkey STATE=/tmp/grau-stand.json LINK=/tmp/walter-link.txt PHASE=vorher node test/privat/szenario.mjs
 import fs from "node:fs";
@@ -68,14 +70,18 @@ const sync = async (doc, body, key = KEY) => {
 const parse = (data) => { try { return JSON.parse(data); } catch { return null; } };
 const isGray = (c) => Array.isArray(c) && c.length >= 3 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) <= 0.06 &&
   (c[0] + c[1] + c[2]) / 3 >= 0.35 && (c[0] + c[1] + c[2]) / 3 <= 0.85;
-/// Was ein Strich ist: Farbe, offen, Höhe der Mitte (Seitenpunkte im ganzen Dokument)
+const isOpenAlpha = (a) => typeof a === "number" && a >= 0.99 && a < 0.9985;
+/// Was ein Strich ist: Farbe, offen (das Feld oder die Deckkraft 254/255, wie am Server), Höhe der Mitte (Seitenpunkte
+/// im ganzen Dokument)
 function info(data) {
   const w = parse(data);
   if (!w) return null;
   const ys = (w.p || []).map((q) => q[1]);
   const mid = ys.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : NaN;
+  const alpha = Array.isArray(w.c) ? w.c[3] : undefined;
   return { gray: isGray(w.c), blue: Array.isArray(w.c) && w.c[2] > 0.4 && w.c[0] < 0.2, black: Array.isArray(w.c) && w.c[0] < 0.2 && w.c[2] < 0.2,
-    offen: w.offen === true, by: w.by || null, mid, minY: ys.length ? Math.min(...ys) : NaN };
+    offen: w.offen === true || isOpenAlpha(alpha), feld: w.offen === true, alpha, by: w.by || null, mid,
+    minY: ys.length ? Math.min(...ys) : NaN };
 }
 /// Lebende Striche einer Antwort (ohne gelöschte und ohne den leeren Eintrag "~privat")
 const alive = (changes) => changes.filter((c) => c.data !== null && c.data !== undefined).map((c) => ({ id: c.id, ...info(c.data) }));
@@ -144,12 +150,15 @@ if (PHASE === "app-ersatz") {
     const w = parse(c.data);
     if (!w || !Array.isArray(w.p)) continue;
     const moved = { c: w.c, ink: w.ink, p: w.p.map((q) => [q[0], q[1] + SHIFT, ...q.slice(2)]) };
-    if (w.offen === true && process.env.ALT !== "1") moved.offen = true;
+    // Die App schickt offen gemerktes Grau mit dem Feld und der Deckkraft 254/255 (auf drei Stellen 0,996)
+    if (w.offen === true && process.env.ALT !== "1") moved.c = [...w.c.slice(0, 3), 0.996];
+    if (w.offen === true && !process.env.ALT) moved.offen = true;
     add.push({ id: "app-" + c.id, data: JSON.stringify(moved) });
     remove.push(c.id);
   }
   await sync(st.doc, { since: m.seq, add, remove });
-  console.log(`app-ersatz: ${add.length} Striche eine Seite tiefer${process.env.ALT === "1" ? " (wie eine alte App, ohne offen)" : ""}`);
+  const how = { 1: " (wie eine alte App, ohne offen)", 2: " (wie eine alte App, ohne offen, mit Deckkraft 0,996)" }[process.env.ALT] || "";
+  console.log(`app-ersatz: ${add.length} Striche eine Seite tiefer${how}`);
   process.exit(0);
 }
 
@@ -173,7 +182,8 @@ if (PHASE === "nachher") {
   const byName = (l, name) => l.filter((s) => where(s).name === name);
   const mGrau = byName(list, "mGrau"), wGrau = byName(list, "wGrau");
   ok(mGrau.length === 1 && mGrau[0].gray && !mGrau[0].offen, "Mathias' Graues kam ohne offen zurück: bleibt privat", mGrau);
-  ok(wGrau.length === 1 && wGrau[0].gray && wGrau[0].offen, "Walters Graues kam mit offen zurück: bleibt für Walter", wGrau);
+  ok(wGrau.length === 1 && wGrau[0].gray && wGrau[0].offen, `Walters Graues kam offen zurück: bleibt für Walter (Feld offen: ${
+    wGrau[0]?.feld ? "ja" : "nein"}, Deckkraft ${wGrau[0]?.alpha})`, wGrau);
 
   const w = await sync(st.doc, { since: 0 }, st.WK);
   const wl = alive(w.changes);
