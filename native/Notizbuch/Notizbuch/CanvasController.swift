@@ -4859,20 +4859,26 @@ extension CanvasController {
             log("delete: \(id)")
         case "/clearmarks":
             // Wie „Remove Claude's Marks“ (lang auf den Radierer); &undo: eine Sekunde danach Rückgängig wie ↶ in der
-            // Leiste, &redo: noch eine Sekunde danach Wiederholen wie ↷
+            // Leiste, &redo: noch eine Sekunde danach Wiederholen wie ↷. Die sichtbaren Markierungen erst kurz danach
+            // gezählt: Die Leinwand zeichnet sie über receive(on: main) einen Schritt später neu (RC-Runde 18.12.)
+            let report: (String) -> Void = { [weak self] text in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    guard let self else { return }
+                    log("clearmarks: \(text), \(self.askOverlay.subviews.count) Markierungen zu sehen")
+                }
+            }
             let result = removeClaudeMarks()
-            log("clearmarks: \(result.removed) weggeräumt, \(result.waiting) warten noch, "
-                + "\(askOverlay.subviews.count) Markierungen zu sehen")
+            report("\(result.removed) weggeräumt, \(result.waiting) warten noch")
             guard has("undo") else { break }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self else { return }
                 self.undo()
-                log("clearmarks: Rückgängig, \(self.askOverlay.subviews.count) Markierungen zu sehen")
+                report("Rückgängig")
                 guard has("redo") else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                     guard let self else { return }
                     self.redo()
-                    log("clearmarks: Wiederholen, \(self.askOverlay.subviews.count) Markierungen zu sehen")
+                    report("Wiederholen")
                 }
             }
         case "/carddelete", "/notedelete":
