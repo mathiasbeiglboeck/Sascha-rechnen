@@ -132,8 +132,9 @@ if (PHASE === "alt") {
   await sync(mDoc, { add: [{ id: st.ids.mGray, data: st.mGray }, { id: st.ids.mBlue, data: st.mBlue }, { id: st.ids.mClaude, data: st.mClaude }] });
   await sync(wDoc, { add: [{ id: st.ids.wGray, data: st.wGray }, { id: st.ids.wBlue, data: st.wBlue }] }, WK);
   await sync(wDoc, { add: [{ id: st.ids.mGrayInW, data: st.mGrayInW }] });
-  // Walter hat beide Dokumente abgeglichen, alles bekommen (alter Server)
+  // Walter hat beide Dokumente abgeglichen, alles bekommen (alter Server); Mathias' Gerät hat Walters Dokument auch
   const wm = await sync(mDoc, { since: 0 }, WK), ww = await sync(wDoc, { since: 0 }, WK);
+  st.mSinceW = (await sync(wDoc, { since: 0 })).seq;
   ok(asMap(wm.changes).get(st.ids.mGray) === st.mGray, "alter Server: Walter bekommt Mathias' Graues (wie bisher)");
   st.wSinceM = wm.seq; st.wSinceW = ww.seq;
   r = await api("POST", `/api/share/${mDoc}`);
@@ -158,7 +159,16 @@ if (PHASE === "neu") {
   r = await sync(st.mDoc, { since: after }, st.WK);
   ok(r.changes.length === 0 && after > st.wSinceM, "danach nicht noch einmal (sein Stand liegt jetzt nach der Grenze)", [r.changes, after]);
   r = await sync(st.wDoc, { since: st.wSinceW }, st.WK);
-  ok(r.changes.every((c) => c.id === "~privat" && c.data === null), "in Walters eigenem Ordner verschwindet nichts (sein Graues ist offen)", r.changes);
+  m = asMap(r.changes);
+  ok(r.changes.every((c) => c.data !== null) && JSON.parse(m.get(st.ids.wGray) || "{}").offen === true &&
+    JSON.parse(m.get(st.ids.mGrayInW) || "{}").offen === true && !m.has(st.ids.wBlue),
+  "in Walters eigenem Ordner verschwindet nichts; sein Graues kommt einmal neu, als offen", r.changes);
+  r = await sync(st.wDoc, { since: r.seq }, st.WK);
+  ok(r.changes.length === 0, "danach nicht noch einmal", r.changes);
+  r = await sync(st.wDoc, { since: st.mSinceW });
+  m = asMap(r.changes);
+  ok(JSON.parse(m.get(st.ids.wGray) || "{}").offen === true && JSON.parse(m.get(st.ids.mGrayInW) || "{}").offen === true &&
+    r.changes.length === 2, "Mathias' Gerät bekommt Walters Graues einmal neu, als offen (die App merkt es sich)", r.changes);
   r = await sync(st.wDoc, { since: 0 }, st.WK);
   m = asMap(r.changes);
   ok(m.get(st.ids.wGray) && JSON.parse(m.get(st.ids.wGray)).offen === true && m.get(st.ids.wBlue) === st.wBlue,

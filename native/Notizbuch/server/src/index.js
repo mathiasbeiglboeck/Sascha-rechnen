@@ -568,8 +568,10 @@ export class Store extends DurableObject {
 
   /// Beim ersten Start mit privat.js: Bis zur heutigen Änderungsnummer (privatAb) konnten Gäste und andere Konten auch
   /// Graues bekommen haben (syncDoc und missed räumen es bei ihnen weg). Und Graues, das schon in Ordnern anderer Konten
-  /// liegt, ist ihres (Walter schreibt in seinen Ordnern), also offen: Sonst verschwände es bei ihnen. Ein frischer Server
-  /// (privatAb 0) hat nichts von früher
+  /// liegt, ist ihres (Walter schreibt in seinen Ordnern), also offen: Sonst verschwände es bei ihnen. Mit neuer
+  /// Änderungsnummer, damit es jedes Gerät noch einmal bekommt: Die App merkt sich so, dass es offen ist (PrivateInk.swift;
+  /// sonst ginge es beim nächsten Hochladen aus Mathias' App als sein privates hinauf). Ein frischer Server (privatAb 0)
+  /// hat nichts von früher
   privatAnfang() {
     const fresh = this.sql.exec(
       "INSERT INTO counter (k, v) VALUES ('privat_ab', COALESCE((SELECT v FROM counter WHERE k = 'seq'), 0)) " +
@@ -579,6 +581,8 @@ export class Store extends DurableObject {
     if (!fresh.length) return;
     let offen = 0;
     this.ctx.storage.transactionSync(() => {
+      // Änderungsnummern am Stück, den Zähler einmal am Ende (wie applyOps)
+      let seq = this.privatAb;
       for (const r of this.sql.exec("SELECT id, meta FROM docs").toArray()) {
         let meta;
         try { meta = JSON.parse(r.meta); } catch { continue; }
@@ -587,12 +591,15 @@ export class Store extends DurableObject {
           if (!isPrivateData(s.data)) continue;
           const data = markOpen(s.data);
           if (data === s.data) continue;
-          this.sql.exec("UPDATE strokes SET data = ? WHERE doc = ? AND id = ?", data, r.id, s.id);
+          this.sql.exec("UPDATE strokes SET data = ?, seq = ? WHERE doc = ? AND id = ?", data, ++seq, r.id, s.id);
           offen++;
         }
       }
-      if (offen) this.sql.exec("INSERT INTO kv (k, v, t) VALUES ('privat_offen', ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-        String(offen), Date.now() / 1000);
+      if (offen) {
+        this.sql.exec("INSERT INTO counter (k, v) VALUES ('seq', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", seq);
+        this.sql.exec("INSERT INTO kv (k, v, t) VALUES ('privat_offen', ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+          String(offen), Date.now() / 1000);
+      }
     });
   }
 
