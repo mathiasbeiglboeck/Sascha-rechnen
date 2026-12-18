@@ -61,6 +61,9 @@ cp "$HERE/tinte/hershey.json" "$HERE/tinte/mathjax.mjs" "$HERE/tinte/LIZENZ.txt"
 # PDFs laden und in Teilen lesen (pdf-werkzeug.mjs, ein MCP-Server, den Claude Code je Frage startet); fehlt es, haben
 # die Claudes das Werkzeug nicht
 cp "$HERE/pdf-werkzeug.mjs" "$DEST/pdf-werkzeug.mjs"
+# Durchgestrichenes klar treffen (markierung.mjs, Wunsch 17.12.): welche gedruckten Wörter die Striche einer Markierung
+# treffen, samt Quellzeile; fehlt es, bekommt Claude die Markierung wie bisher (Protokoll „Markierung aus“)
+cp "$HERE/markierung.mjs" "$DEST/markierung.mjs"
 cp "$HERE/helfer.mjs" "$DEST/helfer.mjs"
 
 # macOS schützt Dokumente, Schreibtisch und Downloads: Ein Dienst im Hintergrund (launchd) darf dort ohne eigene
