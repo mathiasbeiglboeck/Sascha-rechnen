@@ -29,6 +29,7 @@ import { projekteMethods, setupProjekte } from "./projekte.js";
 import { HAUPT, kontenMethods, setupKonten, isKontoToken } from "./konten.js";
 import { lueckenMethods, setupLuecken } from "./luecken.js";
 import { githubMethods, handleGitHubPage, setupGitHub } from "./github.js";
+import { isPrivateData, markOpen } from "./privat.js";
 
 const CHUNK = 1024 * 1024;
 const RECIPIENTS = ["claude", "chatgpt"];
@@ -244,6 +245,8 @@ export class Store extends DurableObject {
     setupKonten(this.sql);
     setupLuecken(this.sql);
     setupGitHub(this.sql);
+    // Graue Schrift nur für Mathias (privat.js): seit wann, und einmalig Graues in Ordnern anderer Konten offen
+    this.privatAnfang();
     // Lebenszeichen des Helfers am Mac: beantwortet, ohne das Objekt zu wecken (kostet so gut wie nichts)
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -355,9 +358,9 @@ export class Store extends DurableObject {
         return json(who.alle ? this.putMeta(id, body) : this.putMetaAs(who, id, body));
       }
 
-      if (area === "doc" && id && sub === "sync" && method === "POST") return json(this.syncDoc(id, await request.json()));
+      if (area === "doc" && id && sub === "sync" && method === "POST") return json(this.syncDoc(id, await request.json(), who));
       // Der Helfer am Mac liest die Striche eines Dokuments in Stücken nach (nur lesen, siehe strokesPage)
-      if (area === "doc" && id && sub === "strokes" && method === "GET") return json(this.strokesPage(id, url.searchParams));
+      if (area === "doc" && id && sub === "strokes" && method === "GET") return json(this.strokesPage(id, url.searchParams, who));
 
       if (area === "pdf" && id && method === "PUT") {
         const bytes = await request.arrayBuffer();
@@ -476,20 +479,44 @@ export class Store extends DurableObject {
 
   /// body: { since, add: [{ id, data }], remove: [id] }  →  { seq, changes: [{ id, data | null }] }
   /// Was die Anfrage selbst schreibt, kommt nicht zurück (sonst ginge nach einer Seitenänderung alles doppelt hin und her).
-  syncDoc(doc, body) {
+  /// who: wer fragt (konten.js). Ein anderes Konto (Walter) bekommt Mathias' graue Striche nie (privat.js): Sie kommen bei
+  /// ihm als gelöscht an. Hat sein Gerät das Dokument zuletzt vor der Privatheit abgeglichen (since bis privatAb), hat es
+  /// womöglich schon graue; die gehen dann ebenfalls als gelöscht mit, einmal (siehe privatStand)
+  syncDoc(doc, body, who = null) {
+    const fremd = Boolean(who && !who.admin);
     const since = Number(body.since) || 0;
+    if (fremd) this.privatStand(doc);
     const upTo = this.sql.exec("SELECT v FROM counter WHERE k = 'seq'").toArray()[0]?.v || 0;
-    this.applyOps(doc, body.add || [], body.remove || []);
+    this.applyOps(doc, body.add || [], body.remove || [], fremd ? "konto" : "haupt");
     const rows = this.sql
       .exec("SELECT id, data, alive, seq FROM strokes WHERE doc = ? AND seq > ? AND seq <= ? ORDER BY seq", doc, since, upTo)
       .toArray();
     const max = this.sql.exec("SELECT MAX(seq) AS s FROM strokes WHERE doc = ?", doc).one().s || 0;
-    return { seq: max, changes: rows.map((r) => ({ id: r.id, data: r.alive ? r.data : null })) };
+    let changes = rows.map((r) => ({ id: r.id, data: r.alive ? r.data : null }));
+    if (fremd) {
+      changes = changes.map((c) => (c.data && isPrivateData(c.data) ? { id: c.id, data: null } : c));
+      if (since > 0 && since <= this.privatAb) {
+        const back = [];
+        for (const r of this.sql.exec("SELECT id, data FROM strokes WHERE doc = ? AND alive = 1 AND seq <= ?", doc, since)) {
+          if (isPrivateData(r.data)) back.push({ id: r.id, data: null });
+        }
+        if (back.length) changes = back.concat(changes);
+      }
+    }
+    return { seq: max, changes };
   }
 
-  /// Schreibt Striche und meldet sie allen, die das Dokument gerade live offen haben
-  applyOps(doc, add, remove) {
+  /// Schreibt Striche und meldet sie allen, die das Dokument gerade live offen haben.
+  /// from: wer schreibt. "haupt" (Mathias' Geräte, der Helfer) wie immer. "konto" (ein anderes Konto) und "gast" (Browser):
+  /// Ihr Graues ist nicht privat (markOpen), und Mathias' private Striche können sie weder überschreiben noch löschen
+  /// (sie sehen sie ja nicht; eine Kopie von früher bliebe sonst etwa nach einem Neu-Hochladen offen am Server)
+  applyOps(doc, add, remove, from = "haupt") {
     if (!add.length && !remove.length) return; // Abfrage ohne eigene Änderungen (die häufigste): nichts zu lesen
+    const fremd = from !== "haupt";
+    const isPrivateRow = (id) => {
+      const row = this.sql.exec("SELECT data FROM strokes WHERE doc = ? AND id = ? AND alive = 1", doc, id).toArray()[0];
+      return Boolean(row) && isPrivateData(row.data);
+    };
     const changes = [];
     let last = 0;
     this.ctx.storage.transactionSync(() => {
@@ -498,17 +525,23 @@ export class Store extends DurableObject {
       let seq = this.sql.exec("SELECT v FROM counter WHERE k = 'seq'").toArray()[0]?.v || 0;
       for (const s of add) {
         if (!s || typeof s.id !== "string" || typeof s.data !== "string" || s.data.length > 500000) continue;
+        let data = s.data;
+        if (fremd) {
+          if (isPrivateRow(s.id)) continue;
+          data = markOpen(data);
+        }
         last = ++seq;
         // Vorhandene Zeilen ändern statt ersetzen: Ein Ersetzen schreibt jeden Index neu (eine Zeile mehr fürs Limit)
         this.sql.exec(
           "INSERT INTO strokes (doc, id, data, alive, seq) VALUES (?, ?, ?, 1, ?) " +
             "ON CONFLICT(doc, id) DO UPDATE SET data = excluded.data, alive = 1, seq = excluded.seq",
-          doc, s.id, s.data, last,
+          doc, s.id, data, last,
         );
-        changes.push({ id: s.id, data: s.data, seq: last });
+        changes.push({ id: s.id, data, seq: last });
       }
       for (const id of remove) {
         if (typeof id !== "string") continue;
+        if (fremd && isPrivateRow(id)) continue;
         last = ++seq;
         this.sql.exec(
           "INSERT INTO strokes (doc, id, data, alive, seq) VALUES (?, ?, NULL, 0, ?) " +
@@ -523,10 +556,57 @@ export class Store extends DurableObject {
     // Apps holen die Striche selbst per Sync: ein kurzer Hinweis genügt. Mit der neuen Änderungsnummer:
     // Wer sie schon kennt (der Absender selbst), muss nicht nachfragen.
     this.broadcast(doc, { type: "changes", changes: [], seq: last }, `app:${doc}`);
-    // Browser bekommen die Striche mit (nach einer Seitenänderung sind es alle Striche darunter auf einmal)
-    inParts(changes, (part) => this.broadcast(doc, { type: "changes", changes: part }, `guest:${doc}`));
+    // Browser bekommen die Striche mit (nach einer Seitenänderung sind es alle Striche darunter auf einmal); Mathias' graue
+    // als gelöscht (privat.js): Hatte ein Gast denselben Strich schon offen, verschwindet er
+    const forGuests = changes.map((c) => (c.data && isPrivateData(c.data) ? { id: c.id, data: null, seq: c.seq } : c));
+    inParts(forGuests, (part) => this.broadcast(doc, { type: "changes", changes: part }, `guest:${doc}`));
     // Ein Listen-Dokument: Der Helfer liest es neu
     if (this.listDocs().has(doc)) this.broadcast(null, { type: "liste-striche", doc }, "helper");
+  }
+
+  // ---------- Graue Schrift nur für Mathias (privat.js) ----------
+
+  /// Beim ersten Start mit privat.js: Bis zur heutigen Änderungsnummer (privatAb) konnten Gäste und andere Konten auch
+  /// Graues bekommen haben (syncDoc und missed räumen es bei ihnen weg). Und Graues, das schon in Ordnern anderer Konten
+  /// liegt, ist ihres (Walter schreibt in seinen Ordnern), also offen: Sonst verschwände es bei ihnen. Ein frischer Server
+  /// (privatAb 0) hat nichts von früher
+  privatAnfang() {
+    const fresh = this.sql.exec(
+      "INSERT INTO counter (k, v) VALUES ('privat_ab', COALESCE((SELECT v FROM counter WHERE k = 'seq'), 0)) " +
+        "ON CONFLICT(k) DO NOTHING RETURNING v",
+    ).toArray();
+    this.privatAb = fresh.length ? fresh[0].v : this.sql.exec("SELECT v FROM counter WHERE k = 'privat_ab'").one().v;
+    if (!fresh.length) return;
+    let offen = 0;
+    this.ctx.storage.transactionSync(() => {
+      for (const r of this.sql.exec("SELECT id, meta FROM docs").toArray()) {
+        let meta;
+        try { meta = JSON.parse(r.meta); } catch { continue; }
+        if (meta.deleted || this.ordnerKonto(meta.folder ?? null) === HAUPT) continue;
+        for (const s of this.sql.exec("SELECT id, data FROM strokes WHERE doc = ? AND alive = 1", r.id).toArray()) {
+          if (!isPrivateData(s.data)) continue;
+          const data = markOpen(s.data);
+          if (data === s.data) continue;
+          this.sql.exec("UPDATE strokes SET data = ? WHERE doc = ? AND id = ?", data, r.id, s.id);
+          offen++;
+        }
+      }
+      if (offen) this.sql.exec("INSERT INTO kv (k, v, t) VALUES ('privat_offen', ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        String(offen), Date.now() / 1000);
+    });
+  }
+
+  /// Ein Gerät, dessen Stand eines Dokuments bis privatAb reicht, hat womöglich Mathias' Graues von früher: Es bekommt es
+  /// einmal als gelöscht (syncDoc) bzw. lädt neu (Gäste, missed). Damit das nur einmal geschieht, muss sein nächster Stand
+  /// danach liegen: Hat das Dokument seit privatAb keine Änderung, bekommt es eine leere (die Löschung von "~privat", das
+  /// es nie gab; Apps und Browser übergehen sie). So reicht der Vergleich mit privatAb, je Gerät, ohne Buch zu führen
+  privatStand(doc) {
+    if (!(this.privatAb > 0)) return;
+    const max = this.sql.exec("SELECT MAX(seq) AS s FROM strokes WHERE doc = ?", doc).one().s || 0;
+    if (max > this.privatAb) return;
+    const seq = this.nextSeq();
+    this.sql.exec("INSERT INTO strokes (doc, id, data, alive, seq) VALUES (?, '~privat', NULL, 0, ?) " +
+      "ON CONFLICT(doc, id) DO UPDATE SET data = NULL, alive = 0, seq = excluded.seq", doc, seq);
   }
 
   /// ?since=N&limit=L&lite=1  →  { top, low, last, more, meta, changes: [{ id, seq, data | null }] }
@@ -540,8 +620,10 @@ export class Store extends DurableObject {
   /// Höchstens L Zeilen (1 bis 1000, ohne Angabe 500), deren data zusammen höchstens 1.000.000 Zeichen hat, aber immer
   /// mindestens eine; more: Es fehlen noch welche, weiter ab last (Nummer der letzten, ohne Zeilen N). meta: was der
   /// Helfer von den Metadaten braucht, null für ein unbekanntes Dokument. Ist since oder limit keine Zahl (oder 0), gilt
-  /// die Vorgabe, sonst kommt sie in den erlaubten Bereich
-  strokesPage(doc, params) {
+  /// die Vorgabe, sonst kommt sie in den erlaubten Bereich. Fragt ein anderes Konto (who), kommen Mathias' graue Striche
+  /// als gelöscht (privat.js)
+  strokesPage(doc, params, who = null) {
+    const fremd = Boolean(who && !who.admin);
     const MAX_CHARS = 1000000;
     const since = Math.min(Math.max(Math.trunc(Number(params.get("since"))) || 0, 0), Number.MAX_SAFE_INTEGER);
     const limit = Math.min(Math.max(Math.trunc(Number(params.get("limit"))) || 500, 1), 1000);
@@ -572,7 +654,8 @@ export class Store extends DurableObject {
     for (const r of this.sql.exec(
       "SELECT id, data, alive, seq FROM strokes WHERE doc = ? AND seq > ? ORDER BY seq LIMIT ?", doc, since, limit + 1,
     )) {
-      const data = r.alive ? (lite && typeof r.data === "string" ? withoutPK(r.data) : r.data) : null;
+      const hidden = fremd && r.alive && isPrivateData(r.data);
+      const data = r.alive && !hidden ? (lite && typeof r.data === "string" ? withoutPK(r.data) : r.data) : null;
       const n = data ? data.length : 0;
       if (changes.length === limit || (changes.length && chars + n > MAX_CHARS)) {
         more = true;
@@ -587,6 +670,8 @@ export class Store extends DurableObject {
   /// Was ein Gast seit seinem Stand `since` verpasst hat (über den Index, nur die Zeilen danach). Haben sich
   /// inzwischen die Seiten geändert, nur der Hinweis darauf: Der Gast lädt dann ohnehin alles neu, und nach einer
   /// Seitenänderung wären es Tausende verschobene Striche, die er erst einzeln einarbeiten und dann verwerfen würde.
+  /// Mathias' graue Striche (privat.js) kommen als gelöscht. Ist der Gast seit vor der Privatheit offen (since < privatAb),
+  /// hat er womöglich graue: dann ebenfalls nur der Hinweis, er lädt neu und bekommt sie nicht mehr
   missed(doc, params) {
     const row = this.sql.exec("SELECT meta FROM docs WHERE id = ?", doc).toArray()[0];
     const meta = row ? JSON.parse(row.meta) : {};
@@ -595,10 +680,14 @@ export class Store extends DurableObject {
       return { pages: true, changes: [] };
     }
     const since = Number(params.get("since")) || 0;
+    if (since > 0 && since <= this.privatAb) {
+      this.privatStand(doc);
+      return { pages: true, changes: [] };
+    }
     const changes = this.sql
       .exec("SELECT id, data, alive, seq FROM strokes WHERE doc = ? AND seq > ? ORDER BY seq", doc, since)
       .toArray()
-      .map((r) => ({ id: r.id, data: r.alive ? r.data : null, seq: r.seq }));
+      .map((r) => ({ id: r.id, data: r.alive && !isPrivateData(r.data) ? r.data : null, seq: r.seq }));
     return { pages: false, changes };
   }
 
@@ -688,9 +777,9 @@ export class Store extends DurableObject {
         if (other !== ws) try { other.send(out); } catch {}
       }
     } else if (tags.includes(`guest:${doc}`) && msg.type === "add" && msg.stroke) {
-      this.applyOps(doc, [msg.stroke], []);
+      this.applyOps(doc, [msg.stroke], [], "gast");
     } else if (tags.includes(`guest:${doc}`) && msg.type === "remove" && typeof msg.id === "string") {
-      this.applyOps(doc, [], [msg.id]);
+      this.applyOps(doc, [], [msg.id], "gast");
     }
   }
 
@@ -735,9 +824,13 @@ export class Store extends DurableObject {
     if (what === "data") {
       const row = this.sql.exec("SELECT meta FROM docs WHERE id = ?", doc).toArray()[0];
       const meta = row ? JSON.parse(row.meta) : { title: "Notizbuch", kind: "notebook", pageCount: 1 };
+      // Stand nach privatAb (sonst lüde der Gast nach dem Verbinden gleich noch einmal, siehe missed)
+      if (row) this.privatStand(doc);
+      // Ohne Mathias' graue Striche (privat.js)
       const strokes = this.sql
         .exec("SELECT id, data FROM strokes WHERE doc = ? AND alive = 1 ORDER BY seq", doc)
-        .toArray();
+        .toArray()
+        .filter((r) => !isPrivateData(r.data));
       // Stand dieser Momentaufnahme: Live-Änderungen bis hierher sind darin schon enthalten
       const seq = this.sql.exec("SELECT MAX(seq) AS s FROM strokes WHERE doc = ?", doc).one().s || 0;
       return json({
