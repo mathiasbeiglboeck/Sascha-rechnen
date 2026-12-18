@@ -1408,6 +1408,42 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         return removed
     }
 
+    /// Entfernt auf einmal alle Markierungen von Fragen an Claude in diesem Dokument, die Sprechblasen (Wunsch 18.12.:
+    /// „einen Knopf … im Menü, der alle Marker, die nach Fragen an Claude im Dokument entstanden sind, löscht“), samt
+    /// Antworten und gedruckten Notizen, wie der Mülleimer ihrer Karten. Claudes Tinte bleibt (dafür „Remove Claude's
+    /// Notes“), ebenso Fragen, die noch warten oder an denen der Mac arbeitet. Rückgängig holt sie zurück; erst wenn es
+    /// das nicht mehr kann, gehen sie am Server und auf den anderen Geräten weg (MarkClearing). Gibt zurück, wie viele
+    /// weg sind und wie viele noch warten
+    @discardableResult
+    func removeClaudeMarks() -> (removed: Int, waiting: Int) {
+        guard !viewOnly else { return (0, 0) }
+        let ids = sync.asks.clearMarks(doc.id)
+        let waiting = sync.asks.asks(doc.id).filter { $0.isVisible && $0.isWaiting }.count
+        if !ids.isEmpty {
+            registerMarkClearing(MarkClearing(doc: doc.id, ids: ids, store: sync.asks))
+            Log.ink.info("Claudes Markierungen weggeräumt: \(ids.count), \(waiting) warten noch")
+        }
+        return (ids.count, waiting)
+    }
+
+    /// Rückgängig für „Remove Claude's Marks“: holt die Markierungen zurück, Wiederholen räumt sie wieder weg. Der Schritt
+    /// hält `clearing`: Fällt er ungenutzt aus dem Stapel, löscht dessen deinit die Markierungen endgültig. Ohne Stapel
+    /// (keine Leinwand im Fenster) geschieht das gleich
+    private func registerMarkClearing(_ clearing: MarkClearing) {
+        guard let undo = canvas.undoManager else { return }
+        undo.registerUndo(withTarget: self) { controller in
+            clearing.settled = true
+            controller.sync.asks.restoreCleared(controller.doc.id, clearing.ids)
+            let ids = Set(clearing.ids)
+            controller.canvas.undoManager?.registerUndo(withTarget: controller) { c in
+                let again = c.sync.asks.clearMarks(c.doc.id, only: ids)
+                guard !again.isEmpty else { return }
+                c.registerMarkClearing(MarkClearing(doc: c.doc.id, ids: again, store: c.sync.asks))
+            }
+        }
+        undo.setActionName("Remove Claude's Marks")
+    }
+
     /// `p` in Scroll-Koordinaten; die Zeichnung liegt in Koordinaten ohne Zoom
     private func erase(at p: CGPoint) {
         let z = canvas.zoomScale
@@ -4337,6 +4373,8 @@ extension CanvasController {
     /// - `debug/undo?ask=<id>|first|last`: „Undo This Edit“ wie in der Karte; `debug/undo?lasso`: wie „Undo Edit“ im
     ///   Lasso-Menü (die Stelle des letzten Lassos, sonst der letzte Auftrag)
     /// - `debug/delete?ask=<id>|first|last`: Markierung löschen
+    /// - `debug/clearmarks[&undo[&redo]]`: wie „Remove Claude's Marks“ (alle fertigen Markierungen weg); mit undo eine
+    ///   Sekunde danach Rückgängig, mit redo noch eine Sekunde danach Wiederholen
     /// - `debug/carddelete?ask=…`: wie „Löschen“ in der Bestätigung „Markierung löschen?“ der Karte (dieselbe Closure,
     ///   sie schließt also auch die Karte); `debug/notedelete?ask=…&note=N`: wie „Diese Notiz entfernen“ (Notiz N der
     ///   Frage, ab 0). Ist die Karte nicht offen, geht sie vorher auf; 1,5 s danach steht im Protokoll, ob Editor und
@@ -4799,6 +4837,24 @@ extension CanvasController {
             guard let id = pick() else { return log("delete: keine Frage") }
             sync.asks.delete(doc.id, id)
             log("delete: \(id)")
+        case "/clearmarks":
+            // Wie „Remove Claude's Marks“ (lang auf den Radierer); &undo: eine Sekunde danach Rückgängig wie ↶ in der
+            // Leiste, &redo: noch eine Sekunde danach Wiederholen wie ↷
+            let result = removeClaudeMarks()
+            log("clearmarks: \(result.removed) weggeräumt, \(result.waiting) warten noch, "
+                + "\(askOverlay.subviews.count) Markierungen zu sehen")
+            guard has("undo") else { break }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                self.undo()
+                log("clearmarks: Rückgängig, \(self.askOverlay.subviews.count) Markierungen zu sehen")
+                guard has("redo") else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self else { return }
+                    self.redo()
+                    log("clearmarks: Wiederholen, \(self.askOverlay.subviews.count) Markierungen zu sehen")
+                }
+            }
         case "/carddelete", "/notedelete":
             // Dieselben Closures wie in der Karte (showAnswer): debug/delete oben löscht nur, ohne dass die Karte sich
             // selbst schließt, und stellt so nicht ganz nach, was ihr Menü tut (laut Meldung vom 27.11. ging in 171
@@ -4894,6 +4950,7 @@ extension CanvasController {
                 "\(a.id.prefix(8)) \(a.status) Seite \(a.anchor.page) pv \(a.pv)"
                     + (a.mode.map { " \($0)" } ?? "") + (a.vortrag.map { " vortrag \($0)" } ?? "")
                     + (a.hidden == true ? " versteckt" : "") + (a.deleting == true ? " löscht" : "")
+                    + (a.cleared == true ? " weggeräumt" : "")
                     + (a.moved == true ? " verschoben" : "") + (a.localNote.map { " (\($0))" } ?? "")
                     + (a.markAt.flatMap { $0.count == 2 ? " Blase \(Int($0[0])), \(Int($0[1]))" : nil } ?? "")
                     + (a.undo.map { " undo \($0)" } ?? "") + (a.undone != nil ? " zurückgenommen" : "")

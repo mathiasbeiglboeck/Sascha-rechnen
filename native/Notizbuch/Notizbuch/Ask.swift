@@ -106,6 +106,9 @@ struct Ask: Codable, Identifiable, Equatable {
     /// Frage aus [dx, dy]. So wandert sie mit der Frage, wenn Seiten rücken. nil: an ihrem gewohnten Platz. Nur auf
     /// diesem Gerät (der Server kennt das Feld nicht, andere Geräte zeigen sie, wo sie war)
     var markAt: [Double]?
+    /// Mit „Remove Claude's Marks“ weggeräumt (Wunsch 18.12.): hier unsichtbar, solange Rückgängig sie zurückholen kann;
+    /// danach wird sie gelöscht wie mit dem Mülleimer (`AskStore.finishClearing`). Der Server weiß davon nichts
+    var cleared: Bool?
 
     var isAnswered: Bool { status == "answered" }
     var isFailed: Bool { status == "failed" }
@@ -129,9 +132,34 @@ struct Ask: Codable, Identifiable, Equatable {
     /// Hier gestellt, nie am Server angekommen, und das bleibt so (abgelehnt, Bilder fehlen): Verschieben und Löschen
     /// gehen nur hier
     var failedHere: Bool { v == nil && status != "local" }
-    /// Wird angezeigt: nicht gerade gelöscht, ihre Seite nicht gelöscht (hier: `hidden`; auf einem anderen Gerät:
-    /// Seite −1 vom Server, bis dort Rückgängig sie zurückbringt oder sie mit der Seite verschwindet)
-    var isVisible: Bool { deleting != true && hidden != true && anchor.page >= 0 }
+    /// Wird angezeigt: nicht gerade gelöscht oder weggeräumt (`cleared`), ihre Seite nicht gelöscht (hier: `hidden`; auf
+    /// einem anderen Gerät: Seite −1 vom Server, bis dort Rückgängig sie zurückbringt oder sie mit der Seite verschwindet)
+    var isVisible: Bool { deleting != true && cleared != true && hidden != true && anchor.page >= 0 }
+}
+
+/// Markierungen, die „Remove Claude's Marks“ eben weggeräumt hat (Ask.cleared), solange Rückgängig sie zurückholen kann.
+/// Hängt am Schritt im Rückgängig-Stapel der Leinwand (CanvasController.removeClaudeMarks): Verschwindet er von dort,
+/// ohne ausgeführt zu werden (Dokument zu, Tab-Wechsel, fremde Striche oder eine Seitenänderung räumen den Stapel ab),
+/// löscht `deinit` sie endgültig, auf allen Geräten. Wird er ausgeführt (Rückgängig), sind sie wieder da: `settled`.
+/// Endet die App vorher, löscht sie der nächste Start (AskStore.asks)
+final class MarkClearing {
+    let doc: UUID
+    let ids: [String]
+    private weak var store: AskStore?
+    /// Rückgängig hat sie zurückgeholt: nichts mehr zu tun
+    var settled = false
+
+    init(doc: UUID, ids: [String], store: AskStore) {
+        self.doc = doc
+        self.ids = ids
+        self.store = store
+    }
+
+    deinit {
+        guard !settled, !ids.isEmpty else { return }
+        let doc = doc, ids = ids, store = store
+        Task { @MainActor in store?.finishClearing(doc, ids) }
+    }
 }
 
 /// Die Seiten um eine Frage, wie sie in der App aussehen (mit Handschrift): So versteht Claude auch „oben“ und „wie
@@ -231,6 +259,11 @@ final class AskStore: ObservableObject {
                 list[i].hidden = nil
                 list[i].deleting = true
             }
+            // Ebenso mit „Remove Claude's Marks“ Weggeräumtes: Rückgängig gibt es nicht mehr
+            if list[i].cleared == true {
+                list[i].cleared = nil
+                list[i].deleting = true
+            }
             // Ebenso Notizen, die dieses Gerät mit ihrer Seite gelöscht hatte (Seite −1 eines anderen Geräts bleibt:
             // Dort ist Rückgängig vielleicht noch möglich)
             if let notes = list[i].notes, notes.contains(where: { $0.parked != nil }) {
@@ -273,9 +306,11 @@ final class AskStore: ObservableObject {
     private func updatePending(_ doc: UUID) {
         // Auch mit Fragen, deren Seite eben gelöscht wurde (oder deren Markierung deshalb zu einer Notiz rückte, oder mit
         // Notizen auf gelöschten Seiten): Endet die App, bevor die Übersicht zu ist, räumt der nächste Start auf (das
-        // Laden der Liste macht aus ihnen zu löschende und lässt diese Notizen fallen)
+        // Laden der Liste macht aus ihnen zu löschende und lässt diese Notizen fallen). Ebenso mit „Remove Claude's
+        // Marks“ weggeräumte Fragen
         let pending = hasLocalWork(doc) || asks(doc).contains {
-            $0.hidden == true || $0.parkedAnchor != nil || ($0.notes ?? []).contains { $0.parked != nil }
+            $0.hidden == true || $0.cleared == true || $0.parkedAnchor != nil
+                || ($0.notes ?? []).contains { $0.parked != nil }
         }
         guard pending != pendingDocs.contains(doc) else { return }
         if pending { pendingDocs.insert(doc) } else { pendingDocs.remove(doc) }
@@ -309,6 +344,47 @@ final class AskStore: ObservableObject {
         edit(doc) { list in
             guard let i = list.firstIndex(where: { $0.id == id }) else { return }
             list[i].deleting = true
+        }
+        refresh(doc)
+    }
+
+    /// „Remove Claude's Marks“ (Wunsch 18.12.): alle fertigen Markierungen des Dokuments (beantwortet oder gescheitert)
+    /// auf einmal wegräumen. Sie verschwinden hier gleich (`cleared`), samt ihren gedruckten Notizen; gelöscht werden
+    /// sie erst mit `finishClearing`, bis dahin holt `restoreCleared` sie zurück (Rückgängig). Wartende bleiben: Ihr
+    /// Löschen zöge die Frage zurück, an der der Mac vielleicht schon arbeitet. `only`: nur diese (Wiederholen). Gibt
+    /// die IDs der weggeräumten zurück
+    func clearMarks(_ doc: UUID, only: Set<String>? = nil) -> [String] {
+        var ids: [String] = []
+        edit(doc) { list in
+            for i in list.indices where list[i].isVisible && !list[i].isWaiting {
+                if let only, !only.contains(list[i].id) { continue }
+                list[i].cleared = true
+                ids.append(list[i].id)
+            }
+        }
+        return ids
+    }
+
+    /// Rückgängig von „Remove Claude's Marks“: Die weggeräumten Markierungen sind wieder da (was inzwischen anderswo
+    /// gelöscht wurde, bleibt weg)
+    func restoreCleared(_ doc: UUID, _ ids: [String]) {
+        let ids = Set(ids)
+        edit(doc) { list in
+            for i in list.indices where list[i].cleared == true && ids.contains(list[i].id) {
+                list[i].cleared = nil
+            }
+        }
+    }
+
+    /// Kein Rückgängig mehr für „Remove Claude's Marks“: Die weggeräumten Markierungen werden gelöscht, auf allen
+    /// Geräten, wie mit dem Mülleimer ihrer Karte
+    func finishClearing(_ doc: UUID, _ ids: [String]) {
+        let ids = Set(ids)
+        edit(doc) { list in
+            for i in list.indices where list[i].cleared == true && ids.contains(list[i].id) {
+                list[i].cleared = nil
+                list[i].deleting = true
+            }
         }
         refresh(doc)
     }
@@ -882,6 +958,9 @@ final class AskStore: ObservableObject {
                 if r.isAnswered, l.isAnswered, l.answer == r.answer { r.seen = l.seen }
                 // Wohin die Sprechblase hier gezogen wurde, weiß nur dieses Gerät
                 r.markAt = l.markAt
+                // Mit „Remove Claude's Marks“ weggeräumt, auch. Nicht, wenn sie inzwischen wieder wartet (etwa „Undo
+                // Edit“ auf einem anderen Gerät): Dann ist sie wieder da und wird nicht gelöscht
+                if l.cleared == true, !r.isWaiting { r.cleared = true }
                 // Notizen auf gelöschten Seiten: Ihre alte Seite (für Rückgängig) kennt nur dieses Gerät
                 if let local = l.notes, local.contains(where: { $0.parked != nil }), var notes = r.notes {
                     var parked = local.filter { $0.parked != nil }
