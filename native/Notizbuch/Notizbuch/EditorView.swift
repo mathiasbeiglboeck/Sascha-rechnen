@@ -174,6 +174,20 @@ final class ToolState: ObservableObject {
         show(n > 0 ? "Removed Claude's notes" : "No notes from Claude in this document")
     }
 
+    /// Alle Markierungen von Fragen an Claude (die Sprechblasen) im Dokument auf einmal löschen, samt Antworten (lang
+    /// auf den Radierer drücken, Wunsch 18.12.: „einen Knopf … im Menü, der alle Marker, die nach Fragen an Claude im
+    /// Dokument entstanden sind, löscht“). Claudes Tinte bleibt, Fragen in Arbeit auch. Rückgängig holt sie zurück
+    func removeClaudeMarks() {
+        guard let canvas, !viewOnly else { return }
+        let (n, waiting) = canvas.removeClaudeMarks()
+        let running = waiting > 0 ? " · \(waiting) still running" : ""
+        if n > 0 {
+            show("Removed \(n == 1 ? "1 mark" : "\(n) marks")" + running, seconds: 2.2)
+        } else {
+            show(waiting > 0 ? "No finished marks yet" + running : "No marks from Claude in this document")
+        }
+    }
+
     /// Pencil Pro zweimal hin und her gedreht: Lasso ↔ Stift (Wunsch 25.11.). Ohne sichtbare Leiste sagt ein Hinweis,
     /// was jetzt gilt (das Minimalmenü zeigt Lasso und Stift selbst)
     func toggleLasso() {
@@ -811,6 +825,7 @@ struct ToolBar: View {
             Button { tools.mode = .lasso } label: { Label("Lasso", systemImage: "lasso") }
             Divider()
             removeClaudeNotesButton
+            removeClaudeMarksButton
         } label: {
             Image(systemName: Self.symbol(for: tools.mode))
                 .foregroundStyle(tools.mode == .pointer ? Color(uiColor: PointerOverlay.ownColor) : Color.primary)
@@ -845,10 +860,12 @@ struct ToolBar: View {
     }
 
     /// Radierer: Antippen schaltet ihn ein und aus wie die anderen Werkzeuge. Lang drücken zeigt „Remove Claude's
-    /// Notes“ (Wunsch 9.12.: Claudes Notizen am Ende auf einmal entfernen, seine Schrift bleibt)
+    /// Notes“ (Wunsch 9.12.: Claudes Notizen am Ende auf einmal entfernen, seine Schrift bleibt) und „Remove Claude's
+    /// Marks“ (Wunsch 18.12.: alle Sprechblasen von Fragen an Claude auf einmal löschen)
     private var eraserButton: some View {
         Menu {
             removeClaudeNotesButton
+            removeClaudeMarksButton
         } label: {
             modeLabel(.eraser, symbol: "eraser")
         } primaryAction: {
@@ -861,6 +878,12 @@ struct ToolBar: View {
     private var removeClaudeNotesButton: some View {
         Button(role: .destructive) { tools.removeClaudeNotes() } label: {
             Label("Remove Claude's Notes", systemImage: "eraser.line.dashed")
+        }
+    }
+
+    private var removeClaudeMarksButton: some View {
+        Button(role: .destructive) { tools.removeClaudeMarks() } label: {
+            Label("Remove Claude's Marks", systemImage: "bubble.left")
         }
     }
 
@@ -991,8 +1014,9 @@ struct PhotoPrompt: View {
 /// linken Rand“). Kleine Symbole untereinander in einer Spalte, die am Rand anliegt (rechts abgerundet); ihre Mitte steht
 /// auf 2/3 der Fensterhöhe, von unten gemessen. Das aktuelle Werkzeug ist hinterlegt (den Zeigestift gibt es nur in der
 /// ganzen Leiste, dann keins). Der Radierer wie in der Leiste: Antippen schaltet ihn ein und aus, lang drücken zeigt
-/// „Remove Claude's Notes“. Farbe und Dicke bleiben, wie sie in der ganzen Leiste eingestellt sind. Auf iPads mit
-/// Pencil Pro gibt es das Minimalmenü nicht: Dort blendet ein Tipp auf den Akku das Menü ganz aus (Wunsch 15.12.)
+/// „Remove Claude's Notes“ und „Remove Claude's Marks“. Farbe und Dicke bleiben, wie sie in der ganzen Leiste
+/// eingestellt sind. Auf iPads mit Pencil Pro gibt es das Minimalmenü nicht: Dort blendet ein Tipp auf den Akku das
+/// Menü ganz aus (Wunsch 15.12.)
 struct MiniMenu: View {
     @ObservedObject var tools: ToolState
 
@@ -1009,6 +1033,9 @@ struct MiniMenu: View {
             Menu {
                 Button(role: .destructive) { tools.removeClaudeNotes() } label: {
                     Label("Remove Claude's Notes", systemImage: "eraser.line.dashed")
+                }
+                Button(role: .destructive) { tools.removeClaudeMarks() } label: {
+                    Label("Remove Claude's Marks", systemImage: "bubble.left")
                 }
             } label: {
                 symbol("eraser", active: tools.mode == .eraser)
