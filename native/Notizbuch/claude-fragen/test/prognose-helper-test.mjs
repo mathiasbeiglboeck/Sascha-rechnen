@@ -6,6 +6,8 @@
 //   BASE=http://127.0.0.1:8793 KEY=testkey node native/Notizbuch/claude-fragen/test/prognose-helper-test.mjs
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,21 +59,58 @@ async function waitFor(fn, ms, step = 150) {
 const prognose = async () => (await api("GET", "/api/asks/prognose")).data;
 const etaOf = (p, id) => p.asks.find((a) => a.id === id)?.eta ?? null;
 
+/// Ein Vermittler vor dem Server (auch für den WebSocket des Helfers): solange block gilt, antwortet er auf
+/// PUT /api/asks/prognose mit 404, wie ein Server von vor dem 19.12. oder ein eben deployter, dessen Durable Object noch
+/// den alten Code hat
+function proxy(target) {
+  const t = new URL(target);
+  const state = { block: false, blocked: 0 };
+  const server = http.createServer((req, res) => {
+    if (state.block && req.method === "PUT" && req.url.startsWith("/api/asks/prognose")) {
+      state.blocked++;
+      req.resume();
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Unbekannte Adresse" }));
+      return;
+    }
+    const up = http.request({ host: t.hostname, port: t.port, method: req.method, path: req.url, headers: req.headers }, (r) => {
+      res.writeHead(r.statusCode, r.headers);
+      r.pipe(res);
+    });
+    up.on("error", () => { try { res.writeHead(502); res.end(); } catch {} });
+    req.pipe(up);
+  });
+  server.on("upgrade", (req, socket, head) => {
+    const up = net.connect(Number(t.port), t.hostname, () => {
+      up.write(`${req.method} ${req.url} HTTP/1.1\r\n` +
+        Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join("\r\n") + "\r\n\r\n");
+      if (head?.length) up.write(head);
+      up.pipe(socket);
+      socket.pipe(up);
+    });
+    up.on("error", () => socket.destroy());
+    socket.on("error", () => up.destroy());
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1",
+    () => resolve({ server, state, url: `http://127.0.0.1:${server.address().port}` })));
+}
+
 let helper = null;
-async function startHelper() {
+async function startHelper(url = BASE) {
   fs.writeFileSync(path.join(HOME, "config.json"), JSON.stringify({
-    url: BASE, key: KEY, claude: path.join(S, "fake-claude"), retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2,
+    url, key: KEY, claude: path.join(S, "fake-claude"), retrySeconds: 3, minPauseSeconds: 4, readyCheckSeconds: 2,
     // Eins nach dem anderen, keine Fragen nebenher: Die Warteschlange ist genau vorherzusagen
     pollSeconds: 300, parallel: 1, nebenher: 0,
     latex: { wurzeln: [ROOT], icloudProjekte: path.join(TMP, "icloud-lokal"), icloud: path.join(TMP, "icloud-drive") },
   }), { mode: 0o600 });
   const out = fs.openSync(path.join(TMP, "helfer.out"), "a");
+  const vorher = (helperLog().match(/verbunden/g) || []).length;
   helper = spawn(process.execPath, [path.join(S, "..", "helfer.mjs")], {
     env: { ...process.env, BETTERNOTES_HELFER_HOME: HOME, BETTERNOTES_HELFER_ECHO: "1",
       BETTERNOTES_HELFER_OSASCRIPT: path.join(S, "fake-osascript"), FAKE_STATE: FAKE },
     stdio: ["ignore", out, out],
   });
-  await waitFor(() => helperLog().includes("verbunden"), 15000);
+  await waitFor(() => (helperLog().match(/verbunden/g) || []).length > vorher, 15000);
 }
 async function stopHelper() {
   if (!helper) return;
@@ -150,6 +189,36 @@ async function main() {
   ok(await waitFor(async () => !(await prognose()).asks.some((a) => a.id === q4), 20000, 300), "beantwortet: weg");
   ok(!/Prognose: /.test(helperLog().replace(/Prognose: \d+ Antwortzeiten/g, "")), "keine Fehler der Prognose im Protokoll",
     helperLog().split("\n").filter((l) => l.includes("Prognose")));
+
+  console.log("== eben deployt: der Server kennt die Prognose kurz noch nicht (404), der Helfer versucht es bald wieder");
+  await stopHelper();
+  const px = await proxy(BASE);
+  try {
+    px.state.block = true;
+    setMode({ mode: "ok", delayMs: 25000 });
+    const vorher = (helperLog().match(/verbunden/g) || []).length;
+    await startHelper(px.url);
+    ok((helperLog().match(/verbunden/g) || []).length > vorher, "Helfer über den Vermittler verbunden", helperLog().slice(-400));
+    const q5 = await createAsk(A);
+    ok(await waitFor(() => helperLog().includes("kennt die Prognose noch nicht"), 10000), "404: einmal ins Protokoll",
+      helperLog().slice(-600));
+    ok(px.state.blocked >= 1, "die Meldung bekam 404", px.state);
+    px.state.block = false;
+    const t0 = Date.now();
+    const p3 = await waitFor(async () => {
+      const x = await prognose();
+      return etaOf(x, q5) != null ? x : null;
+    }, 22000, 300);
+    const s = (Date.now() - t0) / 1000;
+    ok(p3, "bald danach doch gemeldet (nach höchstens 15 s, nicht erst nach 10 Minuten)", s);
+    ok(helperLog().includes("Server kennt die Prognose jetzt"), "ins Protokoll: kennt sie jetzt");
+    ok((helperLog().match(/kennt die Prognose noch nicht/g) || []).length === 1, "die Zeile mit 404 nur einmal",
+      helperLog().split("\n").filter((l) => l.includes("Prognose")));
+    ok(await waitFor(async () => !(await prognose()).asks.some((a) => a.id === q5), 30000, 300), "beantwortet: weg");
+  } finally {
+    await stopHelper();
+    px.server.close();
+  }
 }
 
 try {
