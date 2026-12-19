@@ -126,7 +126,7 @@ final class ClaudeCountdown: ObservableObject {
         if remaining <= 50 { return "\(Int((remaining / 10).rounded(.up)) * 10) s" }
         let minutes = Int((remaining / 60).rounded(.up))
         if minutes < 60 { return "\(minutes) min" }
-        return String(format: "%d:%02d h", minutes / 60, minutes % 60)
+        return String(format: "%ld:%02ld h", minutes / 60, minutes % 60)
     }
 
     /// Der Satz beim Antippen (und für VoiceOver)

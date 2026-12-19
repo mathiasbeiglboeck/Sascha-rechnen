@@ -43,7 +43,7 @@ struct StatusLine: View {
             .padding(.horizontal, Self.edge)
             .frame(height: Self.height)
             // Der Countdown sieht nach, solange die Zeile zu sehen ist, und gleich, wenn die App nach vorn kommt
-            .task(id: countdown.map(ObjectIdentifier.init)) { await countdown?.watch() }
+            .task(id: countdown.map { ObjectIdentifier($0) }) { await countdown?.watch() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { countdown?.refresh(force: true) }
             }
