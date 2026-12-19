@@ -107,7 +107,7 @@ cd $N && xcodebuild -project Notizbuch.xcodeproj -scheme Notizbuch -configuratio
   -destination "generic/platform=iOS Simulator" -derivedDataPath $W/dd-release ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
   build > $W/build-release.log 2>&1; echo "exit $?"
 grep -hE "error:|warning:" $W/build-main.log $W/build-walter-sim.log $W/build-release.log \
-  | grep -E "CanvasController|EditorView|Edition|ClaudeCountdown|StatusLine" | sort -u
+  | grep -E "CanvasController|EditorView|Edition|ClaudeCountdown|StatusLine|VoiceInput|LibraryView" | sort -u
 ```
 
 Expected: all three exit 0. Report every `error:` line verbatim (and the listed warnings). If a build fails: stop, do
