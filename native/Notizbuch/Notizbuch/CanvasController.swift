@@ -5347,6 +5347,7 @@ extension CanvasController {
                     + (a.markAt.flatMap { $0.count == 2 ? " Blase \(Int($0[0])), \(Int($0[1]))" : nil } ?? "")
                     + (a.undo.map { " undo \($0)" } ?? "") + (a.undone != nil ? " zurückgenommen" : "")
                     + (a.undoError.map { " undoError (\($0))" } ?? "")
+                    + (a.gesprochen.map { " gesprochen „\($0.prefix(60))“" } ?? "")
             }
             log("Stand: pv \(self.currentPagesVersion), \(self.layout.frames.count) Seiten, "
                 + "\(self.askOverlay.subviews.count) Markierungen: " + state.joined(separator: "; "))

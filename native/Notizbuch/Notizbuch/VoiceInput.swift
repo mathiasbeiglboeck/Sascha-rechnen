@@ -175,6 +175,15 @@ final class VoiceInput {
 
     /// Alles Gesagte verwerfen und neu anfangen (nach dem Senden ohne Text auch: wieder zuhören)
     func startOver() {
+        #if DEBUG
+        if scripted {
+            fixed = ""
+            pending = ""
+            note = nil
+            if phase != .paused { phase = .listening }
+            return changed()
+        }
+        #endif
         dropEngine()
         feed.reset()
         fixed = ""
