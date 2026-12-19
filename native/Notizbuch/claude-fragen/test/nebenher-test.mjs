@@ -65,12 +65,12 @@ const PNG = () => { const b = new Uint8Array(1000); b.set([0x89, 0x50, 0x4e, 0x4
 const JPG = () => { const b = new Uint8Array(3000); b.set([0xff, 0xd8, 0xff, 0xe0]); return b; };
 /// Eine Frage (ohne mode) oder ein Auftrag (mode "write" = Edit …)
 /// pv: der Seitenstand des Dokuments (LaTeX-Dokumente setzt der Helfer, ihr Stand ist dann höher als 0)
-async function createAsk(doc, { page = 0, effort = "quick", mode = null } = {}) {
+async function createAsk(doc, { page = 0, effort = "quick", mode = null, gesprochen = null } = {}) {
   const id = uuid();
   const f = new FormData();
   const pv = Number((await api("GET", "/api/library")).data.docs.find((d) => d.id === doc)?.pagesVersion) || 0;
   f.append("meta", JSON.stringify({ anchor: { page, x: 10, y: 20, w: 100, h: 30 }, pv, effort, created: Date.now() / 1000,
-    from: "iPad", ...(mode ? { mode } : {}) }));
+    from: "iPad", ...(mode ? { mode } : {}), ...(gesprochen ? { gesprochen } : {}) }));
   f.append("question", new Blob([PNG()], { type: "image/png" }), "question.png");
   f.append("page", new Blob([JPG()], { type: "image/jpeg" }), "page.jpg");
   const r = await api("PUT", `/api/doc/${doc}/asks/${id}`, { body: f });
@@ -362,9 +362,10 @@ async function main() {
   const src0 = fs.readFileSync(path.join(PROJ, "main.tex"), "utf8");
   setMode({ mode: "ok", slowUnless: SIDE, slowMs: 5000, edit: [{ datei: "main.tex", alt: "Sentence 3 says", neu: "Sentence three says", unless: SIDE }],
     textIf: [{ if: SIDE, text: "LaTeX nebenher.\n\n```frage\nStimmt Satz 2?\n```" }] });
-  const l1 = await createAsk(L, { mode: "write" });
+  // Edit und Frage gesprochen (Wunsch 19.12.): der Text steht in der Nachricht, das Bild zeigt die umkreiste Stelle
+  const l1 = await createAsk(L, { mode: "write", gesprochen: "Mach aus Sentence 3 eine Zahl in Worten." });
   ok(await claimed(L, l1), "Edit übernommen (der Claude des Projekts)");
-  const l2 = await createAsk(L);
+  const l2 = await createAsk(L, { gesprochen: "Stimmt der zweite Satz so?" });
   const l2a = await answered(L, l2, 20000);
   ok(l2a?.answer === "LaTeX nebenher." && await statusOf(L, l1) === "claimed", "Frage beantwortet, während das Edit läuft", l2a);
   ok(commits() === n0 && fs.readFileSync(path.join(PROJ, "main.tex"), "utf8") === src0, "nebenher: kein Commit, Quelle unberührt");
@@ -379,6 +380,13 @@ async function main() {
   ok(lp.includes("Der Claude dieses Projekt-Ordners (dieser Chat bis hierher) arbeitet gerade noch") &&
     lp.includes("Nachricht aus dem Dokument") && /Unter der markierten Stelle liegt main\.tex|ließ sich keiner Quellzeile zuordnen/.test(lp),
     "Nachricht: zweiter Claude, dann die Nachricht wie sonst (Quellzeilen)", lp.slice(0, 800));
+  ok(lp.includes("Seine Frage hat er gesprochen (das iPad hat es in Text umgewandelt; einzelne Wörter können falsch " +
+    "gehört sein, deute sie aus dem Zusammenhang der Stelle): „Stimmt der zweite Satz so?“\n- ") &&
+    /: die Stelle, die er dazu umkreist hat, pink umrandet \(oben steht noch einmal, was er gesagt hat; seine Handschrift/.test(lp) &&
+    !/seine handgeschriebene Nachricht/.test(lp), "gesprochene Frage nebenher: ihr Text, dann die umkreiste Stelle", lp.slice(0, 900));
+  const mp = promptOf(ml);
+  ok(mp.includes("Seinen Auftrag hat er gesprochen (") && mp.includes("„Mach aus Sentence 3 eine Zahl in Worten.“") &&
+    /: die Stelle, die er dazu umkreist hat, pink umrandet/.test(mp), "gesprochenes Edit: sein Auftrag als Text", mp.slice(0, 900));
   ok(await answered(L, l1, 90000), "Edit beantwortet");
   ok(await waitFor(() => commits() > n0, 30000, 250) && fs.readFileSync(path.join(PROJ, "main.tex"), "utf8").includes("Sentence three says"),
     "das Edit hat die Quelle geändert und eingecheckt");
@@ -390,6 +398,7 @@ async function main() {
   const l3p = promptOf(callOf(l3));
   ok(arg(callOf(l3), "--resume") === P && l3p.startsWith("Inzwischen hat ein zweiter Claude") && l3p.includes("Frage: „Stimmt Satz 2?“") &&
     !l3p.includes("NOTIZBUCH.md") && l3p.includes("Nachricht aus dem Dokument"), "bringt die Antwort nebenher mit", l3p.slice(0, 500));
+  ok(/: seine handgeschriebene Nachricht\n/.test(l3p) && !/gesprochen/.test(l3p), "ohne gesprochenen Text wie bisher", l3p.slice(0, 900));
   ok(!readState().nebenher?.[`projekt:${fs.realpathSync(PROJ)}`], "danach nicht mehr gemerkt");
 }
 

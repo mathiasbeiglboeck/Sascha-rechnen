@@ -570,6 +570,32 @@ async function main() {
     ok(/zieht mit dem Lasso ein ∞ über eine Stelle/.test(systemOf(c)), "system prompt knows the ∞", systemOf(c));
   }
 
+  console.log("== spoken (wish 19.12.): the words as text, the question image shows the circled spot");
+  {
+    const said = "Was bedeutet hier das Integral, und warum ist es endlich?";
+    const send = async (extra) => {
+      const id = uuid();
+      const f = new FormData();
+      f.append("meta", JSON.stringify({ anchor: { page: 1, x: 10, y: 20, w: 300, h: 80 }, pv: 0, effort: "quick", created: Date.now() / 1000, from: "iPad", span: [0, 2], pages: [], ...extra }));
+      f.append("question", new Blob([JPG()], { type: "image/jpeg" }), "question.jpg");
+      f.append("page", new Blob([JPG()], { type: "image/jpeg" }), "page.jpg");
+      const r = await api("PUT", `/api/doc/${nb}/asks/${id}`, { body: f });
+      const answered = r.status === 200 && await waitFor(async () => (await askOf(nb, id)).status === "answered", 15000);
+      return { id, answered, c: calls().filter((x) => x.args).at(-1) };
+    };
+    let s1 = await send({ gesprochen: said });
+    ok(s1.answered, "answered");
+    ok(promptOf(s1.c).includes(`Seine Frage hat er gesprochen (das iPad hat es in Text umgewandelt; einzelne Wörter können falsch gehört sein, deute sie aus dem Zusammenhang der Stelle): „${said}“\n- `) &&
+      /frage\.jpg: die Stelle, die er dazu umkreist hat, pink umrandet \(oben steht noch einmal, was er gesagt hat\)\n- \S+seite\.jpg: die ganze Seite 2, die Stelle darauf farbig umrandet\n/.test(promptOf(s1.c)) &&
+      !/oben gedruckt/.test(promptOf(s1.c)), "the spoken question first, then the circled spot (not the ∞ wording)", promptOf(s1.c));
+    ok(new RegExp(`${s1.id.slice(0, 8)}.*übernommen: .*, gesprochen \\(${said.length} Zeichen\\)`).test(logText()), "the log says it was spoken", logText().split("\n").filter((l) => l.includes(s1.id.slice(0, 8))).slice(0, 3));
+    s1 = await send({ gesprochen: "Schreib hier die Definition dazu.", mode: "write" });
+    ok(s1.answered && promptOf(s1.c).includes("Seinen Auftrag hat er gesprochen (") && promptOf(s1.c).includes("„Schreib hier die Definition dazu.“"),
+      "Annotate (write): his order, spoken", promptOf(s1.c));
+    s1 = await send({});
+    ok(s1.answered && !/gesprochen/.test(promptOf(s1.c)) && /frage\.jpg: die Frage \(oben gedruckt\)/.test(promptOf(s1.c)), "without spoken text: the ∞ wording as before", promptOf(s1.c));
+  }
+
   console.log("== retry without the pages (moved meanwhile): no stale pages PDF from the first try");
   setMode({ mode: "error" });
   a = await createAsk(nb, "quick", 2, { span: [0, 3], pages: [0], bytes: 900 });

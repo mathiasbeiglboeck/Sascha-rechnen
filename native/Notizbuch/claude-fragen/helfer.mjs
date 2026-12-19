@@ -737,6 +737,7 @@ async function answer(ask, route = {}) {
     const nFotos = Array.isArray(job.images?.fotos) ? job.images.fotos.length : 0;
     log(ask.id, `übernommen: „${title}“, ${where}, ${effortWord(ask)}` +
       (job.mode === "write" || job.mode === "annotate" ? ", schreibt ins Dokument" : "") +
+      (spoken(job) ? `, gesprochen (${spoken(job).length} Zeichen)` : "") +
       (job.mode === "fotos" ? `, ${nFotos === 1 ? "ein Foto" : `${nFotos} Fotos`}` +
         (job.vortrag === "ende" ? " vom Vortrag, ans Ende" : job.vortrag === "stelle" ? " vom Vortrag, an die Stelle" : "") : "") +
       (side ? `, nebenher (zweiter Claude, ${route.name} arbeitet noch)` : "") +
@@ -1483,6 +1484,21 @@ function pageCount(job, files) {
   return Math.max(job.doc.pageCount || 0, job.anchor.page + 1, highest);
 }
 
+/// Was er zur Stelle gesagt hat (Mathias' Wunsch 19.12.: „speech modus“): Er umkreist eine Stelle (seine Handschrift, nur
+/// gedruckten Text oder eine leere Stelle) und spricht seine Frage oder seinen Auftrag, das iPad wandelt es in Text um. Ein
+/// Server ohne das Feld schickt keins; dann steht das Gesagte nur im Bild der Frage (oben gedruckt, wie beim ∞). Text
+/// oder null
+function spoken(job) {
+  const t = typeof job?.gesprochen === "string" ? job.gesprochen.replace(/\s+/g, " ").trim() : "";
+  return t ? t.slice(0, 4000) : null;
+}
+
+/// Die Zeile mit dem Gesagten: Frage oder Auftrag (`order`), wörtlich, mit dem Hinweis auf mögliche Hörfehler
+function spokenLine(said, order = false) {
+  return `${order ? "Seinen Auftrag" : "Seine Frage"} hat er gesprochen (das iPad hat es in Text umgewandelt; einzelne ` +
+    "Wörter können falsch gehört sein, deute sie aus dem Zusammenhang der Stelle): " + `„${said}“`;
+}
+
 function prompt(job, files, fresh) {
   const kind = job.doc.kind === "pdf" ? "PDF" : "Notizbuch";
   const doc = state.docs[job.doc.id] || {};
@@ -1501,12 +1517,17 @@ function prompt(job, files, fresh) {
     if (doc.pdfChanged && files.pdf) lines.push(`Das PDF wurde seit der letzten Frage geändert; ${files.pdf} ist neu.`);
     lines.push(`Neue Frage zum selben Dokument${job.doc.title ? ` („${job.doc.title}“)` : ""}:`);
   }
+  // Gesprochen (Wunsch 19.12.): sein Text zuerst; das Bild zeigt die umkreiste Stelle, das Gesagte oben noch einmal
+  const said = spoken(job);
+  if (said) lines.push(spokenLine(said, job.mode === "write" || job.mode === "annotate"));
   // Ein JPEG statt PNG ist das ∞: die gedruckte Frage über der Stelle (sonst nur die Striche der Frage)
   const infinity = files.question.endsWith(".jpg");
-  lines.push(infinity ? `- ${files.question}: die Frage (oben gedruckt) und die Stelle, um die es geht, pink umrandet`
+  lines.push(said ? `- ${files.question}: die Stelle, die er dazu umkreist hat, pink umrandet (oben steht noch einmal, ` +
+      "was er gesagt hat)"
+    : infinity ? `- ${files.question}: die Frage (oben gedruckt) und die Stelle, um die es geht, pink umrandet`
     : `- ${files.question}: die handgeschriebene Frage`);
   const page = job.anchor.page >= 0 ? `die ganze Seite ${job.anchor.page + 1}` : "die ganze Seite";
-  lines.push(`- ${files.page}: ${page}, ${infinity ? "die Stelle" : "die Frage"} darauf farbig umrandet`);
+  lines.push(`- ${files.page}: ${page}, ${infinity || said ? "die Stelle" : "die Frage"} darauf farbig umrandet`);
   if (files.window) lines.push(`- ${files.window}: die Seiten ${files.first} bis ${files.last} des Dokuments, um die Frage herum`);
   if (files.contextFile) {
     lines.push(`- ${files.contextFile}: ${pageList(files.context)}, ` + (files.context.length === 1
@@ -1890,6 +1911,7 @@ const TALK_PROMPT = ({ fotoWord, atEnd, spot, before }) => [
 /// {lines, pyDoc, hasPy}
 function latexHead(job, dir, files, lx, spot, mark = null) {
   const { project, file } = lx;
+  const said = job.mode === "fotos" || job.mode === "neu" ? null : spoken(job);
   // Fotos von Zetteln (mode "fotos": Text an der Stelle einfügen; "neu": ein neues Dokument daraus)
   const fotos = Array.isArray(files.fotos) ? files.fotos : [];
   const fotoLines = fotos.map((f, i) => `- ${path.join(dir, f)}: Foto ${i + 1} von ${fotos.length}`);
@@ -1907,9 +1929,13 @@ function latexHead(job, dir, files, lx, spot, mark = null) {
     ...fotoLines,
   ] : [
     `Nachricht aus dem Dokument „${job.doc.title || file}“ (Quelle ${file.endsWith("/") ? `die .py im Ordner ${file}` : file}):`,
+    // Gesprochen (Wunsch 19.12.): sein Text, das Bild zeigt die umkreiste Stelle
+    ...(said ? [spokenLine(said, job.mode !== null && job.mode !== undefined)] : []),
     ...(job.mode === "fotos"
       ? [`- ${path.join(dir, files.question)}: die Stelle, an die der Text soll (pink umrandet${talk ? "; so sah die Seite " +
         "beim Fotografieren aus" : ""})`, ...fotoLines, ...before]
+      : said ? [`- ${path.join(dir, files.question)}: die Stelle, die er dazu umkreist hat, pink umrandet (oben steht noch ` +
+        "einmal, was er gesagt hat; seine Handschrift dort gehört zur Nachricht)"]
       : [`- ${path.join(dir, files.question)}: seine handgeschriebene Nachricht`]),
     `- ${path.join(dir, files.page)}: die Seite, die Stelle farbig umrandet`,
     spot ? `- Unter der markierten Stelle liegt ${spot.file}, Zeile${spot.from === spot.to ? ` ${spot.from}` : `n ${spot.from} bis ${spot.to}`}` +

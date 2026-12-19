@@ -56,6 +56,10 @@ const MODES = ["write", "suggest", "approve", "discard", "annotate", "typeset", 
 // Mit vortrag (Mathias' Vortragsmodus, Wunsch 15.12.): Fotos von Tafel oder Folien eines Vortrags, "stelle" an die
 // getippte Stelle, "ende" ans Ende des Dokuments (Abschnitt „Talk notes“); Claude übernimmt jeweils nur, was neu ist
 const VORTRAG = ["stelle", "ende"];
+// Gesprochen (Mathias' Wunsch 19.12.: „speech modus“): Er umkreist eine Stelle (Handschrift, nur gedruckten Text oder
+// eine leere Stelle) und spricht seine Frage oder seinen Auftrag; das iPad wandelt das Gesprochene in Text um. Höchstens so
+// viele Zeichen (etwa drei Minuten Rede)
+const MAX_SPOKEN_CHARS = 4000;
 /// Fragen, deren Antwort Notizen fürs Dokument hat (write, annotate): Seitenstand beim Übernehmen, Notizen verschieben
 const writesNotes = (info) => info?.mode === "write" || info?.mode === "annotate";
 /// Edit rückgängig (Wunsch 18.12.): Aufträge dieser Arten ändern die Quelle eines LaTeX-Dokuments. Der Helfer nimmt
@@ -1327,6 +1331,8 @@ export class Store extends DurableObject {
       luecke: info.luecke || null,
       // Vortragsmodus (mode "fotos"): "stelle" oder "ende", sonst null (Fotos von Papierzetteln)
       vortrag: info.vortrag || null,
+      // Gesprochen: was er zur Stelle gesagt hat (vom iPad in Text umgewandelt), sonst null
+      gesprochen: info.gesprochen || null,
       // Rückgängig (undoAsk): wann gewünscht und die Antwort des Auftrags (an ihr findet der Helfer ältere Aufträge in
       // git), sonst null. Bilder hat so ein Auftrag keine mehr
       undo: info.undo ? { t: info.undo.t, answer: row.answer || "" } : null,
@@ -1848,6 +1854,9 @@ function askInfo(doc, meta) {
   }
   // Vortragsmodus: Fotos von Tafel oder Folien, an die Stelle oder ans Ende
   if (info.mode === "fotos" && VORTRAG.includes(meta.vortrag)) info.vortrag = meta.vortrag;
+  // Gesprochen: was er zur Stelle gesagt hat, als Text (nicht bei Lernwörtern)
+  const said = doc !== LERN_DOC ? cleanSpoken(meta.gesprochen) : null;
+  if (said) info.gesprochen = said;
   if (doc === LERN_DOC) {
     const t = lernTarget(meta);
     info.wort = t.wort;
@@ -1865,6 +1874,14 @@ function lernTarget(meta) {
   const satz = typeof meta.satz === "string" ? meta.satz.trim().slice(0, 300) : "";
   const gelesen = typeof meta.gelesen === "string" ? meta.gelesen.normalize("NFC").trim().slice(0, 80) : "";
   return { wort, satz, gelesen, versuch: Math.min(Math.max(Math.trunc(Number(meta.versuch) || 1), 1), 9) };
+}
+
+/// Was er zu einer Stelle gesagt hat (askInfo): Text, Unicode zusammengesetzt, Steuerzeichen und Zeilenumbrüche als
+/// Leerzeichen, Leerraum zusammengefasst, höchstens MAX_SPOKEN_CHARS Zeichen. Leer oder kein Text: null
+function cleanSpoken(t) {
+  if (typeof t !== "string") return null;
+  const s = t.normalize("NFC").replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
+  return s ? [...s].slice(0, MAX_SPOKEN_CHARS).join("") : null;
 }
 
 /// Ein Lernwort: getrimmt, Unicode zusammengesetzt (ä als ein Zeichen), höchstens 60 Zeichen, keine Zeilenumbrüche
@@ -1901,6 +1918,8 @@ function publicAsk(r) {
     ...(Array.isArray(info.notes) ? { notes: info.notes } : {}),
     ...(info.fotos ? { fotos: info.fotos } : {}),
     ...(info.vortrag ? { vortrag: info.vortrag } : {}),
+    // Gesprochen: die Apps zeigen den Text in der Karte zur Frage
+    ...(info.gesprochen ? { gesprochen: info.gesprochen } : {}),
     // Rückgängig (undoAsk): "pending", solange der Helfer daran ist; undone: wann zurückgenommen; undoError: warum es
     // nicht ging (die alte Antwort steht noch)
     ...(info.undo ? { undo: "pending" } : {}),
