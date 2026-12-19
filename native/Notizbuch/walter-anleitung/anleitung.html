@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>Notizbuch – Anleitung für Walter</title>
-<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 19.12.2026: ohne Annotate, mit Undo Edit
-     und Remove Claude's Marks).
+<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 19.12.2026: ohne Annotate, mit Undo Edit,
+     Remove Claude's Marks, Sprechen, Countdown und Vortragsmodus).
      PDF: node native/Notizbuch/walter-anleitung/pdf.mjs -->
 <style>
   @page { size: A4; margin: 18mm 18mm 20mm 18mm; }
@@ -46,7 +46,10 @@
   <li><strong>Edit:</strong> Claude ändert den Text nach deiner handschriftlichen Anweisung.</li>
   <li><strong>Undo Edit:</strong> eine Änderung von Claude wieder zurücknehmen.</li>
   <li><strong>Ask:</strong> Claude beantwortet eine Frage, die du an den Rand schreibst.</li>
+  <li><strong>Sprechen:</strong> eine Stelle einkreisen und Claude die Frage oder Anweisung sagen, statt sie zu schreiben.</li>
+  <li><strong>Countdown:</strong> oben neben WLAN und Akku steht, wann Claude voraussichtlich mit allem fertig ist.</li>
   <li><strong>Fotos von Zetteln:</strong> Claude tippt handgeschriebene Zettel ab, die du mit dem iPad fotografierst.</li>
+  <li><strong>Tafel und Folien:</strong> im Vortrag fotografieren, Claude schreibt den Inhalt in dein Dokument.</li>
   <li><strong>Teilen:</strong> einen Ordner mit Mathias teilen, dann schreibt ihr beide darin.</li>
   <li><strong>Live zeigen:</strong> ein Dokument per Link teilen. Wer den Link hat, sieht im Browser live mit und kann mitschreiben.</li>
 </ul>
@@ -118,10 +121,11 @@
 
 <div class="keep">
 <h2>Claude bearbeiten lassen und fragen</h2>
-<p>Kreis mit dem Lasso Handschrift ein, dann geht darunter von selbst ein Menü auf (ist unten kein Platz, darüber). Es zeigt alle Einträge auf einmal. Die Einträge mit Plus arbeiten gründlicher und brauchen länger.</p>
+<p>Kreis mit dem Lasso Handschrift ein, dann geht darunter von selbst ein Menü auf (ist unten kein Platz, darüber). Es zeigt alle Einträge auf einmal. Die Einträge mit Plus arbeiten gründlicher und brauchen länger. Kreist du eine Stelle ohne Handschrift ein, etwa gedruckten Text, geht eine kurze Liste auf: <span class="ui">Speak</span>, <span class="ui">Ask</span>, <span class="ui">Ask+</span>. <span class="ui">Ask</span> erklärt dann, was dort steht.</p>
 <table>
   <thead><tr><th>Im Menü</th><th>Was passiert</th></tr></thead>
   <tbody>
+    <tr><td><span class="ui">Speak</span> (blaues Mikrofon)</td><td>Du sagst, was Claude tun soll, statt es zu schreiben (nächster Abschnitt).</td></tr>
     <tr><td><span class="ui">Typeset</span></td><td>Die eingekreiste Handschrift wird an dieser Stelle zu LaTeX-Text.</td></tr>
     <tr><td><span class="ui">+ Space</span></td><td>Unter der eingekreisten Handschrift entsteht Platz.</td></tr>
     <tr><td><span class="ui">Edit</span>, <span class="ui">Edit+</span></td><td>Claude ändert die .tex-Datei nach deiner handschriftlichen Anweisung.</td></tr>
@@ -131,6 +135,25 @@
   </tbody>
 </table>
 <p>Für <span class="ui">Edit</span> schreibst du die Anweisung neben die Stelle, etwa „diesen Absatz kürzen“, und kreist beides ein. Anweisungen und Fragen darfst du auf Deutsch schreiben. In die .tex-Datei schreibt Claude in der Sprache deines Dokuments.</p>
+<p><strong>Wie lange noch:</strong> Solange Claude an etwas von dir arbeitet, steht oben rechts, links neben WLAN und Akku, eine Sanduhr mit der Zeit, bis voraussichtlich alles fertig ist, etwa „4 min“. Die Zeit ist eine Schätzung aus früheren Aufträgen. „…“ heißt, Claude braucht diesmal länger. Antippen zeigt, wie viele Aufträge offen sind. Steht dort „Mac offline“, ist Mathias' Mac aus oder schläft: Deine Aufträge warten, bis er wieder an ist.</p>
+</div>
+
+<div class="keep">
+<h2>Sprechen statt schreiben</h2>
+<p>Eine Frage oder Anweisung kannst du auch sagen, statt sie hinzuschreiben.</p>
+<ol>
+  <li>Kreis mit dem Lasso die Stelle ein. Das darf auch eine Stelle ohne Handschrift sein, etwa ein gedruckter Absatz.</li>
+  <li>Tippe auf <span class="ui">Speak</span> (blaues Mikrofon). Neben der Stelle geht ein Feld auf; ist das Mikrofon rot, hört es zu.</li>
+  <li>Sag deine Frage oder was Claude ändern soll. Das Gesagte erscheint im Feld als Text.</li>
+  <li>Tippe unten im Feld auf <span class="ui">Ask</span> (Frage) oder <span class="ui">Edit</span> (Änderung an der .tex-Datei), mit Plus gründlicher.</li>
+</ol>
+<ul>
+  <li><strong>Sprache:</strong> <span class="ui">DE</span> oder <span class="ui">EN</span> im Feld wählen. Das Notizbuch merkt sich die Wahl.</li>
+  <li><strong>Pause:</strong> aufs Mikrofon tippen, noch einmal: weiter. <span class="ui">↺</span> fängt von vorn an, <span class="ui">✕</span> schließt das Feld, ohne etwas zu schicken.</li>
+  <li><strong>Andere Stelle:</strong> Solange das Feld offen ist, macht ein neues Lasso nur die Stelle neu. Das Gesagte bleibt.</li>
+  <li><strong>Beim ersten Mal</strong> fragt das iPad, ob das Notizbuch das Mikrofon und die Spracherkennung verwenden darf: beide Male <span class="ui">Allow</span> tippen. Fehlt dem iPad das Sprachmodell, lädt es dieses kurz (<span class="ui">Loading the German speech model …</span>).</li>
+  <li>Das iPad macht aus dem Gesagten selbst Text. Zu Claude geht nur dieser Text, keine Aufnahme.</li>
+</ul>
 </div>
 
 <div class="keep">
@@ -149,7 +172,7 @@
 <p>Claude tippt handgeschriebene Zettel ab, die du mit dem iPad fotografierst. Der Text kommt in das offene LaTeX-Dokument oder in ein neues.</p>
 <p><strong>In ein offenes Dokument:</strong></p>
 <ol>
-  <li>Tippe in der Werkzeugleiste auf die <span class="ui">Kamera</span> (rechts neben dem Teilen-Symbol).</li>
+  <li>Tippe in der Werkzeugleiste auf die <span class="ui">Kamera</span> (rechts neben dem Teilen-Symbol). Ist sie ausgefüllt, ist der Talk Mode an (nächster Abschnitt): Dann lange drücken und <span class="ui">Scan Paper Notes</span> wählen.</li>
   <li>Halte das iPad über den Zettel. Die Kamera nimmt ihn von selbst auf, weitere Zettel gleich danach. Zum Schluss <span class="ui">Save</span> tippen.</li>
   <li>Tippe auf die Stelle im Dokument, an die der Text soll.</li>
   <li>Claude schreibt den Text dort in die .tex-Datei. Nach ein paar Minuten steht er gesetzt im Dokument.</li>
@@ -164,10 +187,21 @@
   <li>Das Dokument erscheint gleich im Ordner. Den Text schreibt Claude in ein paar Minuten hinein.</li>
 </ol>
 <ul>
-  <li><strong>Fotos, die schon auf dem iPad sind:</strong> lange auf die Kamera drücken, dann <span class="ui">Choose Photos</span>.</li>
+  <li><strong>Fotos, die schon auf dem iPad sind:</strong> lange auf die Kamera drücken, dann unter <span class="ui">Paper Notes</span> auf <span class="ui">Choose Photos</span>.</li>
   <li><strong>Beim ersten Mal</strong> fragt das iPad, ob das Notizbuch die Kamera verwenden darf: <span class="ui">Allow</span> tippen.</li>
   <li>Am besten lesbar wird es bei hellem Licht und flach liegendem Zettel.</li>
 </ul>
+</div>
+
+<div class="keep">
+<h2>Tafel und Folien in einem Vortrag</h2>
+<p>Im Vortrag fotografierst du die Tafel oder die Folien, und Claude schreibt den Inhalt in dein offenes LaTeX-Dokument: an die Stelle, die du antippst, oder ans Ende in den Abschnitt „Talk notes“. Fotografierst du dieselbe Tafel später noch einmal, kommt nur dazu, was neu ist.</p>
+<ol>
+  <li>Lange auf die <span class="ui">Kamera</span> drücken. Unter <span class="ui">Board or Slides in a Talk</span> wählen: <span class="ui">Take Photo (No Flash)</span> (ein Foto, ohne Blitz), <span class="ui">Scan Board or Slides (May Flash)</span> (mehrere, gerade gerückt; der Blitz kann angehen) oder <span class="ui">Choose Photos from a Talk</span>.</li>
+  <li>Auf die Stelle im Dokument tippen, oder auf <span class="ui">At the End</span>.</li>
+  <li>Du kannst gleich weiter fotografieren, während Claude arbeitet. Die Zahl neben der Kamera zeigt, an wie vielen Fotoaufträgen Claude noch arbeitet.</li>
+</ol>
+<p><strong>Talk Mode:</strong> Im selben Menü <span class="ui">Talk Mode: Always at the End</span> einschalten. Dann geht jedes Foto aus dem Vortrag ohne Nachfrage ans Ende, und schon kurzes Antippen der Kamera (sie ist dann ausgefüllt) macht ein Foto ohne Blitz. Nach dem Vortrag wieder ausschalten.</p>
 </div>
 
 <h2>Ordner teilen und deine Dateien in iCloud</h2>
@@ -217,6 +251,9 @@
     <tr><td>Die Kamera fehlt in der Werkzeugleiste</td><td>Sie gibt es nur in LaTeX-Dokumenten, nicht in PDFs wie dieser Anleitung. Ein neues Dokument aus Fotos legst du im Ordner an: <span class="ui">Kamera</span> oben rechts.</td></tr>
     <tr><td>Die Kamera geht nicht auf oder bleibt schwarz</td><td>Die Kamera ist für das Notizbuch wohl nicht erlaubt. In den iPad-Einstellungen unter Apps › Notizbuch die Kamera einschalten.</td></tr>
     <tr><td>Photos Not Sent</td><td>Die Verbindung war kurz weg. <span class="ui">Try Again</span> tippen.</td></tr>
+    <tr><td>Mac offline (oben neben der Sanduhr)</td><td>Mathias' Mac ist aus oder schläft. Deine Aufträge warten und laufen, sobald er wieder an ist.</td></tr>
+    <tr><td>Microphone access is off … oder Speech recognition is off …</td><td>In den iPad-Einstellungen unter Apps › Notizbuch <span class="ui">Microphone</span> und <span class="ui">Speech Recognition</span> einschalten.</td></tr>
+    <tr><td>Nothing was understood – please say it again</td><td>Noch einmal sagen, etwas näher am iPad. Prüfen, ob <span class="ui">DE</span> oder <span class="ui">EN</span> stimmt.</td></tr>
     <tr><td>Undo didn't work: Later changes touched the same lines …</td><td>Eine spätere Änderung betrifft dieselben Zeilen, darum hat der Mac nichts zurückgenommen. Erst die spätere Änderung zurücknehmen, dann diese. Oder die Stelle einkreisen und mit <span class="ui">Edit</span> sagen, was wieder hin soll.</td></tr>
     <tr><td>Etwas anderes</td><td>Mathias schreiben, am besten mit einem Bildschirmfoto.</td></tr>
   </tbody>

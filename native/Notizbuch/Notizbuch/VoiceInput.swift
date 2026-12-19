@@ -258,7 +258,7 @@ final class VoiceInput {
     /// Mikrofon und Spracherkennung (beim ersten Mal fragt iOS). nil: Es kann losgehen, sonst warum nicht
     private func askPermissions() async -> String? {
         guard await AVAudioApplication.requestRecordPermission() else {
-            return "Microphone access is off: Settings › Apps › BetterNotes › Microphone."
+            return "Microphone access is off: Settings › Apps › \(Edition.appName) › Microphone."
         }
         var status = SFSpeechRecognizer.authorizationStatus()
         if status == .notDetermined { status = await Self.requestSpeechAuthorization() }
@@ -316,7 +316,7 @@ final class VoiceInput {
         }
         guard let made else {
             return fail(speechAllowed ? "Speech recognition isn't available for this language here."
-                        : "Speech recognition is off: Settings › Apps › BetterNotes › Speech Recognition.")
+                        : "Speech recognition is off: Settings › Apps › \(Edition.appName) › Speech Recognition.")
         }
         engine = made
         feed.attach(made)

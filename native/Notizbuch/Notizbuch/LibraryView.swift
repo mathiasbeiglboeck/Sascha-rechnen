@@ -347,7 +347,7 @@ struct LibraryView: View {
                                        systemImage: "square.and.pencil", description: Text(emptyHint))
             }
         }
-        .navigationTitle(currentFolder ?? (Edition.isWalter ? "Notizbuch" : "BetterNotes"))
+        .navigationTitle(currentFolder ?? Edition.appName)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if currentFolder != nil {

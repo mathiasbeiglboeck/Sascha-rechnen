@@ -28,4 +28,8 @@ enum Edition {
         let value = (Bundle.main.object(forInfoDictionaryKey: "BNEdition") as? String) ?? ""
         return value.lowercased() == "walter"
     }()
+
+    /// Der Name der App auf dem Home-Bildschirm und in den Einstellungen des iPads (build-walter.sh setzt für Walter
+    /// „Notizbuch“): für Hinweise wie „Settings › Apps › … › Microphone“
+    static var appName: String { isWalter ? "Notizbuch" : "BetterNotes" }
 }
