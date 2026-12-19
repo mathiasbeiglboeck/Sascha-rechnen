@@ -61,7 +61,7 @@ O() { xcrun simctl openurl $SIM "notizbuch://debug/$1"; sleep 1.5; }
 Z() { (cd $N && BASE=$B KEY=testkey $NODEBIN/node test/sprache/szenario.mjs "$@"); }
 shot() { xcrun simctl io $SIM screenshot $W/shots/$1.png > /dev/null 2>&1 && echo "screenshot $1.png"; }
 # the newest lines about this feature (field, lists, asks of the open document, countdown)
-LOG() { grep -E "Sprache|Liste ohne Striche|spot:|spotlasso:|menu:|Stand:|Countdown-Debug|lassoall:" $W/app.log | tail -${1:-3} | sed -E 's/^.*(Sprache|InkCanvasView|Asks-Debug|Countdown-Debug)/\1/'; }
+LOG() { grep -E "Sprache|Liste ohne Striche|spot:|spotlasso:|menu:|Stand:|Countdown-Debug|lassoall:" $W/app.log | tail -${1:-3} | sed -E 's/^.*Notizbuch\[[^]]*\] //'; }
 ENVEOF
 . /tmp/bn-sprache-env.sh
 mkdir -p $OUT $W/shots $W/bilder
@@ -139,7 +139,7 @@ newest n lines about the feature; report them verbatim. The simulator must be in
 - 3c Ask without words on an empty notebook spot (must refuse):
   `. /tmp/bn-sprache-env.sh; xcrun simctl openurl $SIM "notizbuch://debug/spot?choose=Ask"; sleep 0.5; shot s02-nichts-drin; sleep 3; LOG 2; Z stand`
   → `spot: Ask gewählt`; the screenshot shows the hint "There is nothing in the lasso – tap Speak and say what you
-  mean"; the list and the outline are gone; `Server: 0 Fragen`.
+  mean" (since 398: "tap the microphone"); the list and the outline are gone; `Server: 0 Fragen`.
 - 3d The voice field (scripted, no microphone):
   `. /tmp/bn-sprache-env.sh; O "voice?script=1"; O "spotlasso?x=120&y=300&w=260&h=110"; sleep 2; O "spot?choose=Speak"; sleep 1; shot s03-feld; LOG 4`
   → `Sprache: Feld auf, Feld bei …, Status „Listening – just talk“, Text „“, Sprache de, Phase listening, Einträge

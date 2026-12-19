@@ -182,8 +182,7 @@ final class AnalyzerEngine: SpeechEngine, @unchecked Sendable {
     /// `status`: Hinweis fürs Feld, solange das Sprachmodell lädt (nil: fertig)
     static func make(_ language: SpeechLanguage, status: @escaping @Sendable (String?) -> Void,
                      update: @escaping SpeechUpdate, failed: @escaping SpeechFailure) async -> AnalyzerEngine? {
-        // `await` zur Sicherheit: In manchen SDKs ist die Abfrage asynchron (sonst nur eine Warnung)
-        guard await SpeechTranscriber.isAvailable else { return nil }
+        guard SpeechTranscriber.isAvailable else { return nil }
         var locale: Locale?
         for wanted in language.locales {
             if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) {

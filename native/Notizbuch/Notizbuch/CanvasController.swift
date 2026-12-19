@@ -3698,7 +3698,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
         if said == nil {
             let spotArea = spot.offsetBy(dx: frame.minX, dy: frame.minY).applying(toCanvas)
             guard pdf != nil || strokes.contains(where: { $0.renderBounds.intersects(spotArea) }) else {
-                onFlashTimed("There is nothing in the lasso – tap Speak and say what you mean", 3)
+                onFlashTimed("There is nothing in the lasso – tap the microphone and say what you mean", 3)
                 return
             }
         }
