@@ -331,6 +331,8 @@ struct TabStrip: View {
     @ObservedObject var tabs: TabsModel
     /// Titel kommen aus der Dokumentliste (umbenannt, auch auf einem anderen Gerät): bei Änderungen neu zeichnen
     @EnvironmentObject private var store: DocumentStore
+    /// Zuletzt gemessene Breite der rollbaren Reihe (rollt zum aktiven Tab, wenn sie schmaler wird)
+    @State private var stripWidth: CGFloat = 0
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -348,11 +350,15 @@ struct TabStrip: View {
                     withAnimation { proxy.scrollTo(id, anchor: .center) }
                 }
                 // Wird die Reihe schmaler (etwa weil daneben der Countdown für die Fragen an Claude erscheint oder
-                // „Mac offline“ steht), bliebe der aktive Tab sonst zum Teil verdeckt, samt seinem ✕
+                // „Mac offline“ steht), bliebe der aktive Tab sonst zum Teil verdeckt, samt seinem ✕. Nur dann: Wird sie
+                // breiter, bleibt er ohnehin ganz zu sehen, und ein Rollen in diesem Moment schob ihn zu weit nach
+                // rechts (Simulator-Runde 2, 19.12.: um die doppelte Verbreiterung, bis zu 10 Punkte abgeschnitten)
                 .onGeometryChange(for: CGFloat.self) { geometry in
                     geometry.size.width
-                } action: { _ in
-                    guard let id = tabs.active else { return }
+                } action: { width in
+                    let narrower = width < stripWidth - 0.5
+                    stripWidth = width
+                    guard narrower, let id = tabs.active else { return }
                     withAnimation { proxy.scrollTo(id, anchor: .center) }
                 }
             }
