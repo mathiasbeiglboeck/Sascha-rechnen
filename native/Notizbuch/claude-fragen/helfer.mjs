@@ -539,6 +539,7 @@ let prognoseLaeuft = false, prognoseNochmal = false;
 let prognoseGemeldet = null; // Map Kennung → Zeitpunkt (ms), wie zuletzt gemeldet
 let prognoseAus = 0; // Server ohne Prognose (404): bis dahin nicht melden
 let prognoseAltGemeldet = false;
+let prognose404 = 0; // 404 nacheinander: bald wieder versuchen, dann immer seltener
 const prognoseRouten = new Map(); // Kennung → {route, t}: Spur einer wartenden Frage (eine Minute gemerkt)
 
 /// Wann der Helfer eine Frage spätestens abbricht (Sekunden ab Beginn), wie in answer (LaTeX +10, Themenordner +5 Minuten)
@@ -656,12 +657,19 @@ async function prognoseEinmal() {
       prognoseGemeldet = neu;
       if (prognoseAltGemeldet) log("Server kennt die Prognose jetzt");
       prognoseAltGemeldet = false;
+      prognose404 = 0;
     } catch (e) {
       if (e.status !== 404) throw e;
-      // Ein Server von vor dem 19.12.: in 10 Minuten wieder versuchen, einmal ins Protokoll
+      // Ein Server von vor dem 19.12., oder gerade erst deployt: Das Durable Object läuft dann noch 1–3 Minuten mit dem
+      // alten Code, und der Helfer startet mit einrichten.sh gleich danach (19.12. 17:09: 404 sechs Sekunden nach dem
+      // Deploy, dann 10 Minuten keine Prognose). Darum bald wieder versuchen, dann immer seltener, bis alle 10 Minuten;
+      // einmal ins Protokoll
       if (!prognoseAltGemeldet) log("Der Server kennt die Prognose noch nicht (Server-Update nötig)");
       prognoseAltGemeldet = true;
-      prognoseAus = Date.now() + 600000;
+      const warte = [15, 30, 60, 120, 300, 600][Math.min(prognose404++, 5)] * 1000;
+      prognoseAus = Date.now() + warte;
+      clearTimeout(prognoseWecker);
+      prognoseWecker = setTimeout(() => prognoseBald(0), warte + 500);
       return;
     }
   }
