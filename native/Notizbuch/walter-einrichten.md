@@ -89,8 +89,11 @@ Drücken › „Make iCloud Project“ zum Projekt).
 ## Was Walters Ausgabe anders macht
 
 Gebaut mit `BN_EDITION=walter BN_URL_SCHEME=notizbuch-walter` (Edition.swift): Lasso-Menü Typeset, + Space, Edit,
-Edit+, Annotate, Annotate+, Ask, Ask+ und Cut, Copy, Delete (keine Suggestions, kein Duplicate; Annotate seit Mathias'
-Wahl am 6.12. abends überall, wie bei ihm); Live-Teilen per Link ja (seit 6.12. abends); kein „Send to
+Edit+, Undo Edit (nur wenn es etwas zurückzunehmen gibt), Ask, Ask+ und Cut, Copy, Delete (keine Suggestions, keine
+Stufe −, kein Duplicate; Annotate hatte er vom 6.12. bis 19.12., seitdem nicht mehr: Mathias wollte sein nächstes
+Update wie die eigene App, ohne was Walter nicht braucht oder zu kompliziert ist). Auch nicht bei ihm: Ask per Sprache,
+Countdown, Vortragsmodus (seine Kamera ist für Papierzettel), Ausblenden des Menüs per Akku, privates Grau. Live-Teilen
+per Link ja (seit 6.12. abends); kein „Send to
 Claude/ChatGPT“, kein Zeigestift, keine Lernwörter; die Leiste bleibt immer eingeblendet (seit 9.12.: Drücken am Pencil Pro
 und Antippen des Datums blenden nichts aus, kein Einklappen); jeder neue Ordner ist ein Projekt am Mac in seinem iCloud-Ordner. Er sieht nur seine
 eigenen Ordner und die, die Mathias mit ihm teilt; der Nutzungszähler zeigt ihm nur seine eigene Woche, Mathias

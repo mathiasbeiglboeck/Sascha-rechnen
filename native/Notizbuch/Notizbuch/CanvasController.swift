@@ -2859,7 +2859,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
     ///   daneben und Edit, verwirft ihn mit einem X und Edit (bis 245 eigene Einträge CLA „approve“ und CLX „discard“;
     ///   Server und Helfer kennen sie noch)
     /// - überall Annotate, Annotate+ (früher CS, „Claude schreiben lassen“: Die markierte Schrift ist ein Auftrag, Claude
-    ///   schreibt ins Dokument; in LaTeX-Dokumenten als „annotate“, weil „write“ dort Edit ist) und Ask, Ask+ (fragen)
+    ///   schreibt ins Dokument; in LaTeX-Dokumenten als „annotate“, weil „write“ dort Edit ist; seit 19.12. nicht mehr in
+    ///   Walters App) und Ask, Ask+ (fragen)
     /// - zu jedem Eintrag mit „+“ einer mit „−“ davor (Wunsch 9.12.: „zusätzlich zu den + Versionen auch − Versionen, die
     ///   schneller gehen“): Edit−, Suggestion−, Annotate−, Ask− (effort "fast"; was der Mac daraus macht, steht in
     ///   helfer.mjs bei DEFAULTS.fast). Ein Server ohne "fast" nimmt sie wie die Einträge ohne Zeichen
@@ -2888,8 +2889,10 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// Die Einträge von askMenuItems, in Gruppen und in ihrer Reihenfolge: Ask−, Ask, Ask+ immer zuletzt, direkt vor
     /// der Schere. In LaTeX-Dokumenten vorn Typeset (die markierte Handschrift an dieser Stelle in die .tex setzen) und
     /// + Space (Platz unter der Auswahl schaffen; sonst zieht man dafür eine gerade Linie mit dem Lasso), Wunsch 6.12.
-    /// Walters App (Edition.isWalter): Typeset, + Space, Edit, Edit+, Annotate, Annotate+, Ask, Ask+ (keine Suggestions
-    /// und keine Stufe −; Annotate seit Mathias' Wahl am 6.12. abends überall, wie in seiner App)
+    /// Walters App (Edition.isWalter): Typeset, + Space, Edit, Edit+, Undo Edit, Ask, Ask+ (keine Suggestions und keine
+    /// Stufe −). Annotate hatte er vom 6.12. (Mathias' Wahl „Überall, wie bei dir“) bis 19.12.: Dann wollte Mathias
+    /// Walters nächstes Update wie seine App, nur ohne Funktionen, die er nicht braucht und die zu kompliziert sind („like
+    /// the annotating feature“). Claudes Tinte von früher bleibt und lässt sich weiter mit „Remove Claude's Notes“ löschen
     private func askGroups() -> [[AskMenuEntry]] {
         let latex = isLaTeXDocument
         let walter = Edition.isWalter
@@ -2915,17 +2918,20 @@ extension CanvasController: UIGestureRecognizerDelegate {
             ])
             groups.append(levels("write", "Edit LaTeX", "Edit", "doc.text", "doc.text.magnifyingglass"))
             // „Undo Edit“ (Wunsch 18.12.: „im Menü auch eine Edit rückgängig machen, Taste einfügen“): nimmt den Auftrag
-            // an dieser Stelle zurück (sonst den letzten im Dokument). Nur, wenn es einen gibt; vorerst nicht in Walters
-            // App (seine Anleitung beschreibt das Menü; in der Sprechblase hat auch er ↶)
-            if !walter, undoCandidate(near: nil) != nil {
+            // an dieser Stelle zurück (sonst den letzten im Dokument). Nur, wenn es einen gibt. Seit 19.12. auch in
+            // Walters App (dort ging zuerst nur ↶ in der Sprechblase)
+            if undoCandidate(near: nil) != nil {
                 groups.append([("quick", "undo", "Undo Last Edit", "Undo Edit", "arrow.uturn.backward")])
             }
             if !walter {
                 groups.append(levels("suggest", "Write LaTeX Suggestion", "Suggestion", "text.badge.plus", "doc.richtext"))
             }
         }
-        groups.append(levels(latex ? "annotate" : "write", "Let Claude Annotate", "Annotate", "pencil.line",
-                             "square.and.pencil"))
+        // Annotate nicht in Walters App (seit 19.12., siehe oben)
+        if !walter {
+            groups.append(levels(latex ? "annotate" : "write", "Let Claude Annotate", "Annotate", "pencil.line",
+                                 "square.and.pencil"))
+        }
         groups.append(levels(nil, "Ask Claude", "Ask", "questionmark.bubble", "text.bubble"))
         return groups
     }

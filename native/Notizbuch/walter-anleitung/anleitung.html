@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>Notizbuch – Anleitung für Walter</title>
-<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 16.12.2026, rev 21).
+<!-- Druckfassung des Claude Docs „Notizbuch – Anleitung für Walter“ (Stand 19.12.2026: ohne Annotate, mit Undo Edit
+     und Remove Claude's Marks).
      PDF: node native/Notizbuch/walter-anleitung/pdf.mjs -->
 <style>
   @page { size: A4; margin: 18mm 18mm 20mm 18mm; }
@@ -35,7 +36,7 @@
 <body>
 
 <h1>Notizbuch – Anleitung für Walter</h1>
-<p class="byline">16. Dezember 2026 · Mathias Beiglböck</p>
+<p class="byline">19. Dezember 2026 · Mathias Beiglböck</p>
 
 <h2>Was das Notizbuch für dich tut</h2>
 <p>Du schreibst mit dem Apple Pencil direkt in dein Paper, und Claude setzt deine Handschrift als LaTeX-Text an genau diese Stelle. Jedes Dokument ist eine LaTeX-Datei, die das Notizbuch als A4-Seiten untereinander zeigt. Die Arbeit im Hintergrund macht ein Mac von Mathias: Er setzt die Dateien, und dort arbeitet auch Claude.</p>
@@ -43,7 +44,7 @@
   <li><strong>Platz schaffen:</strong> zwischen zwei Zeilen eine Lücke öffnen und hineinschreiben, auch während Claude gerade arbeitet.</li>
   <li><strong>Typeset:</strong> deine Handschrift wird an dieser Stelle zu LaTeX-Text.</li>
   <li><strong>Edit:</strong> Claude ändert den Text nach deiner handschriftlichen Anweisung.</li>
-  <li><strong>Annotate:</strong> Claude schreibt Anmerkungen in Handschrift auf die Seite, im Paper an den Rand.</li>
+  <li><strong>Undo Edit:</strong> eine Änderung von Claude wieder zurücknehmen.</li>
   <li><strong>Ask:</strong> Claude beantwortet eine Frage, die du an den Rand schreibst.</li>
   <li><strong>Fotos von Zetteln:</strong> Claude tippt handgeschriebene Zettel ab, die du mit dem iPad fotografierst.</li>
   <li><strong>Teilen:</strong> einen Ordner mit Mathias teilen, dann schreibt ihr beide darin.</li>
@@ -124,12 +125,23 @@
     <tr><td><span class="ui">Typeset</span></td><td>Die eingekreiste Handschrift wird an dieser Stelle zu LaTeX-Text.</td></tr>
     <tr><td><span class="ui">+ Space</span></td><td>Unter der eingekreisten Handschrift entsteht Platz.</td></tr>
     <tr><td><span class="ui">Edit</span>, <span class="ui">Edit+</span></td><td>Claude ändert die .tex-Datei nach deiner handschriftlichen Anweisung.</td></tr>
-    <tr><td><span class="ui">Annotate</span>, <span class="ui">Annotate+</span></td><td>Claude schreibt Anmerkungen zur eingekreisten Stelle in Handschrift auf die Seite, im Paper an den Rand. Die .tex-Datei bleibt, wie sie ist. Die Anmerkungen kannst du radieren oder mit dem Lasso verschieben.</td></tr>
+    <tr><td><span class="ui">Undo Edit</span></td><td>Nimmt Claudes Änderung an dieser Stelle zurück, sonst die letzte im Dokument. Steht nur im Menü, wenn es etwas zurückzunehmen gibt.</td></tr>
     <tr><td><span class="ui">Ask</span>, <span class="ui">Ask+</span></td><td>Claude beantwortet deine Frage. Die Antwort erscheint als Sprechblase, Antippen öffnet sie.</td></tr>
     <tr><td>Symbole Schere, zwei Blätter, Papierkorb</td><td>Handschrift ausschneiden, kopieren oder löschen.</td></tr>
   </tbody>
 </table>
 <p>Für <span class="ui">Edit</span> schreibst du die Anweisung neben die Stelle, etwa „diesen Absatz kürzen“, und kreist beides ein. Anweisungen und Fragen darfst du auf Deutsch schreiben. In die .tex-Datei schreibt Claude in der Sprache deines Dokuments.</p>
+</div>
+
+<div class="keep">
+<h2>Eine Änderung zurücknehmen</h2>
+<p>Hat Claude etwas anders geändert, als du wolltest, nimmst du die Änderung zurück. Das geht bei <span class="ui">Edit</span>, <span class="ui">Typeset</span> und Text von Fotos.</p>
+<ul>
+  <li><strong>In der Sprechblase:</strong> Nach jeder Änderung steht an der Stelle eine Sprechblase. Antippen, oben in der Antwort auf den Pfeil <span class="ui">↶</span> tippen, dann <span class="ui">Undo This Edit</span>.</li>
+  <li><strong>Im Menü:</strong> Kreist du Handschrift mit dem Lasso ein, steht im Menü auch <span class="ui">Undo Edit</span>. Es nimmt die Änderung an dieser Stelle zurück, sonst die letzte im Dokument.</li>
+</ul>
+<p>Der Mac stellt die .tex-Datei an dieser Stelle wieder her, wie sie vorher war, und deine Handschrift kommt zurück. Spätere Änderungen an anderen Stellen bleiben.</p>
+<p><strong>Sprechblasen aufräumen:</strong> lange auf den Radierer drücken, dann <span class="ui">Remove Claude's Marks</span>. Das entfernt alle Sprechblasen des Dokuments mitsamt den Antworten; gleich danach holt der Pfeil <span class="ui">↶</span> in der Werkzeugleiste sie zurück. <span class="ui">Remove Claude's Notes</span> im selben Menü entfernt Claudes handschriftliche Anmerkungen von früher.</p>
 </div>
 
 <div class="keep">
@@ -205,6 +217,7 @@
     <tr><td>Die Kamera fehlt in der Werkzeugleiste</td><td>Sie gibt es nur in LaTeX-Dokumenten, nicht in PDFs wie dieser Anleitung. Ein neues Dokument aus Fotos legst du im Ordner an: <span class="ui">Kamera</span> oben rechts.</td></tr>
     <tr><td>Die Kamera geht nicht auf oder bleibt schwarz</td><td>Die Kamera ist für das Notizbuch wohl nicht erlaubt. In den iPad-Einstellungen unter Apps › Notizbuch die Kamera einschalten.</td></tr>
     <tr><td>Photos Not Sent</td><td>Die Verbindung war kurz weg. <span class="ui">Try Again</span> tippen.</td></tr>
+    <tr><td>Undo didn't work: Later changes touched the same lines …</td><td>Eine spätere Änderung betrifft dieselben Zeilen, darum hat der Mac nichts zurückgenommen. Erst die spätere Änderung zurücknehmen, dann diese. Oder die Stelle einkreisen und mit <span class="ui">Edit</span> sagen, was wieder hin soll.</td></tr>
     <tr><td>Etwas anderes</td><td>Mathias schreiben, am besten mit einem Bildschirmfoto.</td></tr>
   </tbody>
 </table>
