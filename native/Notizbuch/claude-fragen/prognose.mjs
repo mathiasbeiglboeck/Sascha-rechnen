@@ -30,19 +30,21 @@ import { fileURLToPath } from "node:url";
 export const ARTEN = ["ask", "edit", "notes", "annotate", "suggest", "typeset", "fotos", "undo", "neu", "approve", "discard"];
 export const STUFEN = ["quick", "thorough", "fast"];
 
-/// Vorgaben in Sekunden, solange es zu einer Art und Stufe keine drei Messungen gibt (grob, aus den ersten Wochen)
+/// Vorgaben in Sekunden, solange es zu einer Art und Stufe keine drei Messungen gibt. Gemessen am Protokoll des Pro
+/// (396 Antworten, 12.–19.12.2026, Mediane): Ask schnell 26 / gründlich 65 / eilig 18, Edit 28 / 155 / 23, Typeset 34,
+/// Text aus Fotos 55, Undo 7, Suggestion gründlich 138. Die übrigen (Notizen, Annotate, neues Dokument) geschätzt
 export const VORGABEN = {
-  ask: { quick: 60, thorough: 300, fast: 25 },
-  edit: { quick: 150, thorough: 600, fast: 70 },
-  notes: { quick: 90, thorough: 400, fast: 45 },
-  annotate: { quick: 120, thorough: 500, fast: 60 },
-  suggest: { quick: 120, thorough: 500, fast: 60 },
-  typeset: { quick: 60, thorough: 150, fast: 40 },
-  fotos: { quick: 150, thorough: 400, fast: 90 },
-  undo: { quick: 30, thorough: 30, fast: 30 },
-  neu: { quick: 300, thorough: 600, fast: 200 },
-  approve: { quick: 60, thorough: 120, fast: 40 },
-  discard: { quick: 30, thorough: 60, fast: 30 },
+  ask: { quick: 30, thorough: 90, fast: 20 },
+  edit: { quick: 30, thorough: 160, fast: 25 },
+  notes: { quick: 40, thorough: 150, fast: 25 },
+  annotate: { quick: 45, thorough: 160, fast: 30 },
+  suggest: { quick: 45, thorough: 140, fast: 30 },
+  typeset: { quick: 35, thorough: 60, fast: 25 },
+  fotos: { quick: 55, thorough: 120, fast: 40 },
+  undo: { quick: 10, thorough: 10, fast: 10 },
+  neu: { quick: 150, thorough: 300, fast: 100 },
+  approve: { quick: 30, thorough: 60, fast: 25 },
+  discard: { quick: 15, thorough: 30, fast: 15 },
 };
 
 /// So viele Messungen behält der Helfer je Schlüssel (die jüngsten), so viele braucht ein Median mindestens

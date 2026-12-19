@@ -283,7 +283,9 @@ struct EditorView: View {
                             if ownStatusLine {
                                 StatusLine(tabs: tabs, showTabs: tabsShown, menuToggle: tools.hidesWholeMenu,
                                            minimal: tools.onlyClockAndBattery, onClock: { tapClock() },
-                                           onDate: Edition.isWalter ? nil : { tapDate() }, onDevice: { tapDevice() })
+                                           onDate: Edition.isWalter ? nil : { tapDate() }, onDevice: { tapDevice() },
+                                           countdown: ClaudeCountdown.enabled ? sync.countdown : nil,
+                                           onCountdown: { tools.show($0, seconds: 3) })
                             } else if tabsShown {
                                 TabStrip(tabs: tabs)
                                     .transition(.opacity)
@@ -362,7 +364,10 @@ struct EditorView: View {
                 VStack(spacing: 0) {
                     // Die Uhrzeit führt auch von hier zu den Notizbüchern; Datum und Akku tun hier nichts (keine Leiste,
                     // kein Stift)
-                    if ownStatusLine { StatusLine(tabs: tabs, showTabs: false, onClock: { tapClock() }) }
+                    if ownStatusLine {
+                        StatusLine(tabs: tabs, showTabs: false, onClock: { tapClock() },
+                                   countdown: ClaudeCountdown.enabled ? sync.countdown : nil)
+                    }
                     PageOverview(controller: canvas) { tools.overviewShown = false }
                 }
                 .background(Color(white: 0.92).ignoresSafeArea())
@@ -458,6 +463,17 @@ struct EditorView: View {
                 let page = value("hits").flatMap { Int($0) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                     NSLog("Find-Debug: %@", tools.canvas?.debugFindState(hitsOf: page) ?? "keine Leinwand")
+                }
+                return
+            }
+            // debug/countdown[?refresh][&tap]: Countdown für die offenen Fragen an Claude neu holen bzw. antippen; eine
+            // Sekunde danach steht der Stand im Protokoll („Countdown-Debug: …“, mit dem Hinweis)
+            if url.path == "/countdown" {
+                let countdown = sync.countdown, tools = self.tools
+                if items.contains(where: { $0.name == "refresh" }) { countdown.refresh(force: true) }
+                if items.contains(where: { $0.name == "tap" }) { tools.show(countdown.summary(at: Date()), seconds: 3) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    NSLog("Countdown-Debug: %@, Hinweis %@", countdown.debugDescription, tools.flash ?? "-")
                 }
                 return
             }

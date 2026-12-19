@@ -66,6 +66,8 @@ cp "$HERE/pdf-werkzeug.mjs" "$DEST/pdf-werkzeug.mjs"
 # Durchgestrichenes klar treffen (markierung.mjs, Wunsch 17.12.): welche gedruckten Wörter die Striche einer Markierung
 # treffen, samt Quellzeile; fehlt es, bekommt Claude die Markierung wie bisher (Protokoll „Markierung aus“)
 cp "$HERE/markierung.mjs" "$DEST/markierung.mjs"
+# Prognose für den Countdown in der App (prognose.mjs, Wunsch 19.12.): wann die offenen Fragen voraussichtlich fertig sind
+cp "$HERE/prognose.mjs" "$DEST/prognose.mjs"
 cp "$HERE/helfer.mjs" "$DEST/helfer.mjs"
 
 # macOS schützt Dokumente, Schreibtisch und Downloads: Ein Dienst im Hintergrund (launchd) darf dort ohne eigene

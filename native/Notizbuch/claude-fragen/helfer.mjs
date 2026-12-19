@@ -208,6 +208,9 @@ let PJ = null;
 let INK = null;
 // Was seine Striche in einer Markierung treffen (markierung.mjs, Wunsch 17.12.); null, wenn es fehlt (dann wie bisher)
 let MK = null;
+// Prognose (prognose.mjs, Wunsch 19.12.): wann die offenen Fragen voraussichtlich fertig sind, für den Countdown in der
+// App. PGM das Modul, PG sein Teil mit den Messungen (dauer.json); null, wenn es fehlt (dann meldet der Helfer keine)
+let PGM = null, PG = null;
 
 // ---------- Server ----------
 
@@ -447,6 +450,7 @@ async function scan(why) {
   pollBy(Date.now() + (typeof WebSocket === "undefined" ? 30 : config.pollSeconds) * 1000);
   if (Date.now() < pausedUntil) {
     pollBy(pausedUntil + 500);
+    prognoseBald();
     return;
   }
   let open;
@@ -467,11 +471,13 @@ async function scan(why) {
     throw e;
   }
   if (open.next != null) pollBy(Date.now() + (open.next + 1) * 1000);
+  prognoseListe = { t: Date.now(), open };
   // Eine Frage, die gerade beginnt, steht noch in der Liste, solange der Server ihre Übernahme nicht hat
   const asks = (open.asks || []).filter((a) => !jobs.has(a.id));
   for (const ask of asks) {
     if (Date.now() < pausedUntil) {
       pollBy(pausedUntil + 500);
+      prognoseBald();
       return;
     }
     const kid = isKid(ask);
@@ -496,6 +502,8 @@ async function scan(why) {
     }
     start(ask, route);
   }
+  // Die Prognose neu rechnen (mit den eben begonnenen Aufträgen); auch, wenn nichts mehr offen ist (dann leer)
+  prognoseBald();
   if (asks.length || jobs.size) return;
   waitLogged.clear();
   if (Date.now() - prune.last > 86400000) prune();
@@ -512,6 +520,158 @@ async function scan(why) {
       warmStop = null;
     }
   }
+}
+
+// ---------- Prognose (Countdown in der App, Mathias' Wunsch 19.12.) ----------
+//
+// „Does Claude come with rough measurements about the expected future thinking time? … a small countdown … displaying
+// the expected time until the last question is resolved.“ Claude selbst sagt nicht voraus, wie lange es brauchen wird.
+// Der Helfer schätzt es (prognose.mjs): die übliche Dauer derselben Art von Frage aus früheren Antworten (dauer.json), für
+// laufende die übliche Restdauer nach so langer Zeit, und spielt seine Warteschlange durch wie scan (Spuren, Grenzen,
+// Fragen nebenher, Pause am Nutzungslimit). Das Ergebnis geht an den Server (PUT /api/asks/prognose: je Frage Sekunden bis
+// fertig), die Apps holen es von dort. Neu gerechnet nach jedem Nachsehen und wenn eine laufende Frage länger braucht als
+// geschätzt; gemeldet nur, wenn es sich sichtbar ändert. Lernwörter und Vokabelfotos zählen nicht (eigene Grenze)
+
+let prognoseListe = null; // {t, open}: die offene Liste vom letzten Nachsehen
+let prognoseTimer = null; // gleich rechnen (prognoseBald)
+let prognoseWecker = null; // neu rechnen, wenn eine laufende Frage ihre Schätzung überzieht
+let prognoseLaeuft = false, prognoseNochmal = false;
+let prognoseGemeldet = null; // Map Kennung → Zeitpunkt (ms), wie zuletzt gemeldet
+let prognoseAus = 0; // Server ohne Prognose (404): bis dahin nicht melden
+let prognoseAltGemeldet = false;
+const prognoseRouten = new Map(); // Kennung → {route, t}: Spur einer wartenden Frage (eine Minute gemerkt)
+
+/// Wann der Helfer eine Frage spätestens abbricht (Sekunden ab Beginn), wie in answer (LaTeX +10, Themenordner +5 Minuten)
+function fristOf(ask, route) {
+  const level = config[effortOf(ask)] || DEFAULTS.quick;
+  const min = Number(level.minutes) || DEFAULTS.quick.minutes;
+  return (min + (route?.lx ? 10 : route?.topic ? 5 : 0)) * 60;
+}
+
+/// Eine Frage ist fertig: ihre Dauer merken (ab der Übernahme)
+function prognoseMerken(job, t0) {
+  if (!PG || !job?.m) return;
+  try {
+    PG.merken(job.m, (Date.now() - t0) / 1000);
+  } catch (e) {
+    log("Prognose:", e.message);
+  }
+}
+
+/// Bald neu rechnen (mehrere Anlässe kurz nacheinander: einmal)
+function prognoseBald(ms = 500) {
+  if (!PG) return;
+  clearTimeout(prognoseTimer);
+  prognoseTimer = setTimeout(() => jobCtx.exit(() => prognoseRechnen()), ms);
+}
+
+async function prognoseRechnen() {
+  if (prognoseLaeuft) {
+    prognoseNochmal = true;
+    return;
+  }
+  prognoseLaeuft = true;
+  try {
+    do {
+      prognoseNochmal = false;
+      await prognoseEinmal();
+    } while (prognoseNochmal);
+  } catch (e) {
+    log("Prognose:", e.message);
+  } finally {
+    prognoseLaeuft = false;
+  }
+}
+
+/// Die Spur einer wartenden Frage (wie routeOf, eine Minute gemerkt; geht das nicht: ihr Dokument)
+async function prognoseRoute(a) {
+  const c = prognoseRouten.get(a.id);
+  if (c && Date.now() - c.t < 60000) return c.route;
+  let route;
+  try {
+    route = await routeOf(a);
+  } catch {
+    route = null;
+  }
+  if (!route?.lanes) {
+    const lane = `dokument:${String(a.doc).toUpperCase()}`;
+    route = { lane, lanes: [lane] };
+  }
+  if (prognoseRouten.size > 500) prognoseRouten.clear();
+  prognoseRouten.set(a.id, { route, t: Date.now() });
+  return route;
+}
+
+/// Hat sich die Prognose so geändert, dass man es sieht? Andere Fragen, eine überzogene Schätzung, oder ein Zeitpunkt um
+/// mehr als 10 s bzw. ein Zehntel der Restzeit anders
+function prognoseAnders(alt, neu, jetzt) {
+  if (!alt || alt.size !== neu.size) return true;
+  for (const [id, t] of neu) {
+    if (!alt.has(id)) return true;
+    const vorher = alt.get(id);
+    if (vorher <= jetzt + 1000 && t > jetzt + 1000) return true;
+    if (Math.abs(vorher - t) > Math.max(10000, Math.max(0, t - jetzt) * 0.1)) return true;
+  }
+  return false;
+}
+
+async function prognoseEinmal() {
+  if (!PG || Date.now() < prognoseAus) return;
+  let open = prognoseListe && Date.now() - prognoseListe.t < 5000 ? prognoseListe.open : null;
+  if (!open) {
+    open = (await api("GET", "/api/asks/open?kann=undo", { timeout: 20000 })).data || {};
+    prognoseListe = { t: Date.now(), open };
+  }
+  const jetzt = Date.now();
+  // Die laufenden: übliche Restdauer nach so langer Zeit
+  const laufend = [];
+  for (const j of jobs.values()) {
+    if (j.kid || !j.m) continue;
+    const rest = PG.rest(j.m, (jetzt - j.t0) / 1000, j.frist);
+    laufend.push({ id: j.id, lanes: j.held || [], lane: j.lane, side: j.side, ende: jetzt + rest * 1000 });
+  }
+  // Die wartenden: offene, dazu zurückgestellte und anderswo übernommene (later, Server seit 19.12.) ab ihrer Frist
+  const warten = [];
+  const gesehen = new Set();
+  const offen = [...(open.asks || []).map((a) => ({ ...a, ab: 0 })), ...(Array.isArray(open.later) ? open.later : [])];
+  for (const a of offen) {
+    if (!a || typeof a.id !== "string" || gesehen.has(a.id) || jobs.has(a.id) || isKid(a)) continue;
+    gesehen.add(a.id);
+    const route = await prognoseRoute(a);
+    warten.push({
+      id: a.id, created: Number(a.created) || 0, ab: (Number(a.ab) || 0) * 1000, lanes: route.lanes, lane: route.lane,
+      // Eine Frage (Ask) darf nebenher laufen, ein Auftrag wartet auf den Claude seiner Spur (wie sideCheck)
+      frage: (a.mode ?? null) === null && !a.undo && !needsMain.has(a.id),
+      dauer: (nebenher) => PG.dauer(PGM.merkmale(a, route, nebenher, NEU_DOC)),
+    });
+  }
+  const ende = PGM.planen({ jetzt, laufend, warten, pauseBis: pausedUntil, parallel: parallelMax(), nebenherMax: sideMax() });
+  const neu = new Map([...ende].filter(([, t]) => Number.isFinite(t)));
+  if (prognoseAnders(prognoseGemeldet, neu, jetzt)) {
+    // Sekunden ab dem Senden (die Spuren zu bestimmen kann eine Weile gedauert haben)
+    const asks = {}, ab = Date.now();
+    for (const [id, t] of neu) asks[id] = Math.min(7 * 86400, Math.max(0, Math.ceil((t - ab) / 1000)));
+    try {
+      await api("PUT", "/api/asks/prognose", { json: { asks }, timeout: 20000 });
+      prognoseGemeldet = neu;
+      if (prognoseAltGemeldet) log("Server kennt die Prognose jetzt");
+      prognoseAltGemeldet = false;
+    } catch (e) {
+      if (e.status !== 404) throw e;
+      // Ein Server von vor dem 19.12.: in 10 Minuten wieder versuchen, einmal ins Protokoll
+      if (!prognoseAltGemeldet) log("Der Server kennt die Prognose noch nicht (Server-Update nötig)");
+      prognoseAltGemeldet = true;
+      prognoseAus = Date.now() + 600000;
+      return;
+    }
+  }
+  // Neu rechnen, sobald eine laufende Frage länger braucht als geschätzt (sonst zählte die App auf 0 und bliebe dort
+  // stehen), und sonst alle 5 Minuten, solange etwas offen ist
+  clearTimeout(prognoseWecker);
+  prognoseWecker = null;
+  const naechste = laufend.map((j) => j.ende).filter((t) => t > jetzt);
+  const bis = naechste.length ? Math.min(...naechste) - jetzt + 2000 : neu.size ? 300000 : null;
+  if (bis != null) prognoseWecker = setTimeout(() => prognoseBald(0), Math.min(Math.max(bis, 2000), 300000));
 }
 
 /// Eine Frage wartet auf ihren Claude bzw. einen freien Platz: einmal je Frage ins Protokoll
@@ -609,6 +769,12 @@ function start(ask, route) {
   const side = route.side === true;
   const job = { id: ask.id, lane: route.lane, kid: isKid(ask), side, claim: null, child: null, cancelled: false, konto: "haupt" };
   const held = side ? [] : route.lanes;
+  // Für die Prognose (Countdown in der App): seit wann er läuft, welche Spuren er belegt, welche Art von Frage er ist
+  // (prognose.mjs merkmale) und wann der Helfer ihn spätestens abbricht
+  job.t0 = Date.now();
+  job.held = held;
+  job.m = PGM && !job.kid ? PGM.merkmale(ask, route, side, NEU_DOC) : null;
+  job.frist = fristOf(ask, route);
   jobs.set(ask.id, job);
   for (const l of held) lanes.set(l, job);
   waitLogged.delete(ask.id);
@@ -880,6 +1046,8 @@ async function answer(ask, route = {}) {
         (inked ? `, als Tinte (${inked} Striche)` : plan && !res.data?.ink ? ", gedruckt (Seiten geändert oder Server ohne Tinte)" : "") +
         (side ? `, nebenher${result.forked === false ? " (ohne den Chat, neu begonnen)" : ""}` : "") +
         (result.denied?.length ? `, abgelehnt: ${result.denied.join(", ")}` : ""));
+      // Für die Prognose: wie lange diese Art von Frage dauerte
+      if (sent === "ok") prognoseMerken(me, t0);
       // Nebenher beantwortet: Der Chat der Spur erfährt es mit seiner nächsten Nachricht
       if (side && sent === "ok") {
         sideRemember(route.lane, {
@@ -1024,6 +1192,7 @@ async function undoAnswer(ask, job, route, me) {
       (r.files.length ? ` zurück in ${r.files.join(", ")}` : ", war schon zurück") + (r.commit ? ` (git ${r.commit})` : "") +
       `, ${r.strokes} Striche zurückgeholt` + (r.legacy ? ", älterer Auftrag (an seiner Antwort gefunden)" : "") +
       (r.built ? "" : ", LaTeX-Fehler beim Setzen"));
+    if (sent === "ok") prognoseMerken(me, t0);
   } catch (e) {
     if (me.cancelled) return true;
     log(ask.id, "Rückgängig: Fehler:", e.message);
@@ -4298,6 +4467,15 @@ try {
 } catch (e) {
   PJ = null;
   log("Projekt-Ordner aus:", e.message);
+}
+
+// Prognose (prognose.mjs): fehlt das Modul oder geht es nicht, meldet der Helfer keine, alles andere wie bisher
+try {
+  PGM = await import(new URL("./prognose.mjs", import.meta.url));
+  PG = PGM.create({ HOME, log });
+} catch (e) {
+  PGM = PG = null;
+  log("Prognose aus:", e.message);
 }
 
 prune();

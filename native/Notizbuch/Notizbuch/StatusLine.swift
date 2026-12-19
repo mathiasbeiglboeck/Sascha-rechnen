@@ -8,6 +8,8 @@ import UIKit
 /// führt ein Tippen auf die Uhrzeit zu den Notizbüchern, auf das Datum blendet es die Leiste aus und ein, auf WLAN und
 /// Akku wechselt es zwischen Stift und Radierer (siehe EditorView). Mit Pencil Pro blenden WLAN und Akku stattdessen das
 /// Menü ganz aus und wieder ein (Wunsch 15.12., `menuToggle`): Ausgeblendet stehen nur Uhrzeit und Akku (`minimal`).
+/// Links von WLAN und Akku steht, solange Fragen an Claude offen sind, ein Countdown bis zur voraussichtlich letzten
+/// Antwort (Wunsch 19.12., ClaudeCountdown), auch mit ausgeblendetem Menü.
 struct StatusLine: View {
     /// Höhe der Zeile: Die Statusleiste des Systems ist am iPad 24 Punkte hoch, die Tabs brauchen 26
     static let height: CGFloat = 28
@@ -25,7 +27,12 @@ struct StatusLine: View {
     var onClock: (() -> Void)? = nil
     var onDate: (() -> Void)? = nil
     var onDevice: (() -> Void)? = nil
+    /// Countdown für die offenen Fragen an Claude (nil: keiner, etwa in Walters App)
+    var countdown: ClaudeCountdown? = nil
+    /// Antippen des Countdowns: der ganze Satz („2 questions open · last answer in about 4 min“) als Hinweis
+    var onCountdown: ((String) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     /// Abstand zum Rand links und rechts
     private static let edge: CGFloat = 20
@@ -35,6 +42,17 @@ struct StatusLine: View {
             .font(.system(size: 14))
             .padding(.horizontal, Self.edge)
             .frame(height: Self.height)
+            // Der Countdown sieht nach, solange die Zeile zu sehen ist, und gleich, wenn die App nach vorn kommt
+            .task(id: countdown.map(ObjectIdentifier.init)) { await countdown?.watch() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { countdown?.refresh(force: true) }
+            }
+    }
+
+    @ViewBuilder private var countdownArea: some View {
+        if let countdown {
+            CountdownSlot(countdown: countdown, onTap: onCountdown)
+        }
     }
 
     /// Vor iPadOS 26: frei gelassene Mitte der Zeile, dort liegt der Knopf fürs Multitasking („•••“)
@@ -53,6 +71,7 @@ struct StatusLine: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                countdownArea
                 deviceArea
             }
             // Im Fenster sitzen links oben die Fensterknöpfe von iPadOS: Die Zeile beginnt dann rechts davon und wird
@@ -76,8 +95,11 @@ struct StatusLine: View {
                 }
                 .frame(maxWidth: .infinity)
                 Color.clear.frame(width: Self.multitaskingGap)
-                deviceArea
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                HStack(spacing: 12) {
+                    countdownArea
+                    deviceArea
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
@@ -144,6 +166,37 @@ struct StatusLine: View {
             }
         }
         .fontWeight(.semibold)
+    }
+}
+
+/// Countdown für die offenen Fragen an Claude (ClaudeCountdown): Sanduhr und Zeit bis zur voraussichtlich letzten
+/// Antwort, ruhig in Grau, ohne Sekunden außer in der letzten Minute; nichts, solange keine Frage offen ist
+private struct CountdownSlot: View {
+    @ObservedObject var countdown: ClaudeCountdown
+    var onTap: ((String) -> Void)?
+
+    var body: some View {
+        if countdown.count > 0 {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                HStack(spacing: 4) {
+                    Image(systemName: countdown.macOffline ? "desktopcomputer" : "hourglass")
+                    Text(countdown.label(at: context.date))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(countdown.summary(at: context.date))
+            }
+            .fixedSize()
+            .tappable(tapAction, hint: "Show what Claude is working on")
+            .transition(.opacity)
+        }
+    }
+
+    private var tapAction: (() -> Void)? {
+        guard let onTap else { return nil }
+        let countdown = self.countdown
+        return { onTap(countdown.summary(at: Date())) }
     }
 }
 
