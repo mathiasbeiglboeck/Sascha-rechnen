@@ -881,6 +881,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
                         // Ebenso die Fragen an Claude (Antworten, die ohne Verbindung kamen) und die Lücken
                         self.sync.asks.refresh(self.doc.id)
                         self.refreshGaps()
+                        // und der Countdown für die offenen Fragen (Prognosen, die ohne Verbindung kamen)
+                        self.sync.countdown.refresh(force: true)
                     }
                     if case .string(let text) = message { self.handleLive(text) }
                     self.receive(task)
@@ -932,6 +934,12 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         case "asks":
             // Fragen an Claude haben sich geändert (neue Antwort, gelöscht, verschoben): Liste holen
             sync.asks.hint(doc.id, v: (obj["v"] as? NSNumber)?.intValue)
+            // Auch der Countdown (etwa eine Frage gelöscht, an der Claude noch arbeitete)
+            sync.countdown.refresh(force: true)
+        case "prognose":
+            // Der Mac hat neu geschätzt, wann die offenen Fragen fertig sind, oder er ist gekommen oder gegangen
+            // (Countdown in der eigenen Zeile, Wunsch 19.12.); der Hinweis kommt in jedem offenen Dokument
+            sync.countdown.refresh(force: true)
         case "luecken":
             // Lücken oder Aufträge dafür haben sich geändert (der Mac hat gesetzt, ein anderes Gerät schickte einen Auftrag)
             if let v = (obj["v"] as? NSNumber)?.intValue, let known = gapState?.v, v <= known { return }

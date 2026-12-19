@@ -1109,6 +1109,14 @@ final class SyncEngine: ObservableObject {
         try JSONDecoder().decode(AskList.self, from: try await request("GET", Self.askPath(doc)))
     }
 
+    /// Countdown in der eigenen Zeile am iPad (Wunsch 19.12.): wann die offenen Fragen voraussichtlich fertig sind
+    lazy var countdown = ClaudeCountdown(sync: self)
+
+    /// Die Prognose des Helfers für die offenen Fragen dieses Kontos (Server seit 19.12.; ältere antworten 404)
+    func fetchPrognose() async throws -> ClaudeCountdown.Response {
+        try JSONDecoder().decode(ClaudeCountdown.Response.self, from: try await request("GET", "/api/asks/prognose"))
+    }
+
     /// Die Seiten um eine Frage zum Hochladen: Bereich und Seiten (AskContext), das PDF nur bei Tinte auf ihnen
     struct AskPages {
         var info: AskContext

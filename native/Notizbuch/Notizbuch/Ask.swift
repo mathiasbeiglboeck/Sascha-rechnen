@@ -934,13 +934,17 @@ final class AskStore: ObservableObject {
     /// Eine neue Frage hinauf; ist ihr Dokument noch nicht am Server, erst die Bibliothek abgleichen
     private func upload(_ doc: UUID, _ ask: Ask, question: Data, page: Data,
                         context: SyncEngine.AskPages?, fotos: [Data]) async throws -> SyncEngine.AskList {
+        let list: SyncEngine.AskList
         do {
-            return try await sync.uploadAsk(doc, ask, question: question, page: page, context: context, fotos: fotos)
+            list = try await sync.uploadAsk(doc, ask, question: question, page: page, context: context, fotos: fotos)
         } catch {
             guard case .noDoc = Self.classify(error) else { throw error }
             await sync.syncLibrary()
-            return try await sync.uploadAsk(doc, ask, question: question, page: page, context: context, fotos: fotos)
+            list = try await sync.uploadAsk(doc, ask, question: question, page: page, context: context, fotos: fotos)
         }
+        // Der Countdown in der eigenen Zeile zählt die neue Frage gleich mit (der Mac schätzt sie gleich darauf)
+        sync.countdown.refresh(force: true)
+        return list
     }
 
     /// Übernimmt die Liste des Servers. Er bestimmt, welche Fragen es gibt und was mit ihnen ist; von hier bleiben

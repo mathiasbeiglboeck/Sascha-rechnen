@@ -243,6 +243,7 @@ export class Store extends DurableObject {
                                              removed REAL);
       CREATE TABLE IF NOT EXISTS lern_log (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS lern_log_seq ON lern_log (seq);
+      CREATE TABLE IF NOT EXISTS prognose (k TEXT PRIMARY KEY, data TEXT NOT NULL, t REAL NOT NULL);
     `);
     setupListen(this.sql);
     setupProjekte(this.sql);
@@ -306,6 +307,10 @@ export class Store extends DurableObject {
       if (area === "asks") {
         if (id === "ws" && !sub) return this.acceptHelper(request);
         if (id === "open" && !sub && method === "GET") return json(this.openAsks(url));
+        // Countdown in der App (Wunsch 19.12.): Der Helfer meldet, wann jede offene Frage voraussichtlich fertig ist, die
+        // App holt es für die Fragen ihres Kontos
+        if (id === "prognose" && !sub && method === "PUT") return this.putPrognose(await bodyJSON(request));
+        if (id === "prognose" && !sub && method === "GET") return json(this.prognose(who));
         if (id && sub === "claim" && method === "POST") return await this.claimAsk(id, request);
         if (id && (sub === "question" || sub === "page" || sub === "pages" || /^foto-\d{1,2}$/.test(sub || "")) &&
             method === "GET") {
@@ -795,8 +800,17 @@ export class Store extends DurableObject {
   }
 
   webSocketClose(ws) {
-    const tag = this.ctx.getTags(ws).find((t) => t.startsWith("guest:"));
+    const tags = this.ctx.getTags(ws);
+    const tag = tags.find((t) => t.startsWith("guest:"));
     if (tag) this.presence(tag.slice(6), ws);
+    // Der Helfer ist weg: Apps mit offenen Fragen zeigen „Mac offline“ (Countdown)
+    if (tags.includes("helper") && this.prognoseOffen()) this.appsHint({ type: "prognose" });
+  }
+
+  /// Gibt es offene Fragen des Hauptkontos, die ein Countdown zeigt?
+  prognoseOffen() {
+    return this.sql.exec("SELECT doc, info FROM asks WHERE status IN ('open', 'claimed')").toArray()
+      .some((r) => r.doc !== LERN_DOC && r.doc !== KARTEN_DOC && !infoOfAsk(r).konto);
   }
 
   webSocketError(ws) {
@@ -1264,7 +1278,8 @@ export class Store extends DurableObject {
       .toArray()
       .filter((r) => kann.has("undo") || !infoOf(r).undo);
     const modeOf = (r) => infoOf(r).mode || null;
-    const later = rows.filter((r) => r.lease > now).map((r) => r.lease - now);
+    const waits = rows.filter((r) => r.lease > now);
+    const later = waits.map((r) => r.lease - now);
     return {
       asks: rows
         .filter((r) => r.lease <= now)
@@ -1277,7 +1292,96 @@ export class Store extends DurableObject {
           // Neues Dokument aus Fotos: in welchem Projekt-Ordner (der Helfer gibt es dessen Claude)
           ...(r.doc === NEU_DOC ? { ordner: infoOf(r).ordner || null } : {}) })),
       next: later.length ? Math.ceil(Math.min(...later)) : null,
+      // Zurückgestellte und übernommene Fragen mit ihrer Frist (ab, Sekunden seit 1970): Für die Prognose des Helfers
+      // (Countdown, 19.12.) zählen auch sie; übernommene, die er nicht selbst bearbeitet, nimmt er nach der Frist neu
+      later: waits.map((r) => ({ id: r.id, doc: r.doc, effort: r.effort, created: r.created, mode: modeOf(r), ab: r.lease,
+        ...(r.status === "claimed" ? { claimed: true } : {}), ...(infoOf(r).undo ? { undo: true } : {}),
+        ...(r.doc === NEU_DOC ? { ordner: infoOf(r).ordner || null } : {}) })),
     };
+  }
+
+  // ---------- Prognose: wann die offenen Fragen fertig sind (Countdown in der App, Wunsch 19.12.) ----------
+  // Claude selbst sagt nicht voraus, wie lange es braucht. Der Helfer schätzt es aus den Dauern früherer Antworten und
+  // seiner Warteschlange (claude-fragen/prognose.mjs) und meldet nach jeder Änderung {asks: {Kennung: Sekunden ab jetzt}}.
+  // Der Server rechnet das in Zeitpunkte um (seine Uhr) und sagt allen Apps des Hauptkontos {type: "prognose"}.
+
+  putPrognose(body) {
+    const now = Date.now() / 1000;
+    const input = body && typeof body.asks === "object" && !Array.isArray(body.asks) ? body.asks : null;
+    if (!input) return fail("asks fehlt", "prognose", 400);
+    const entries = Object.entries(input);
+    if (entries.length > 500) return fail("Zu viele Fragen", "prognose", 400);
+    const asks = {};
+    for (const [id, sec] of entries) {
+      const s = Number(sec);
+      if (!/^[0-9A-Za-z-]{1,64}$/.test(id) || !Number.isFinite(s) || s < 0 || s > 7 * 86400) {
+        return fail("Ungültiger Eintrag", "prognose", 400);
+      }
+      asks[id] = Math.round((now + s) * 10) / 10;
+    }
+    const old = this.prognoseStand().asks;
+    this.sql.exec("INSERT INTO prognose (k, data, t) VALUES ('helfer', ?, ?) ON CONFLICT(k) DO UPDATE SET data = excluded.data, t = excluded.t",
+      JSON.stringify({ asks }), now);
+    // Apps nur bei einer Änderung, die man sieht (andere Fragen oder mehr als 2 s anders)
+    const ids = new Set([...Object.keys(old), ...Object.keys(asks)]);
+    const changed = [...ids].some((id) => !(id in old) || !(id in asks) || Math.abs(old[id] - asks[id]) > 2);
+    if (changed) this.appsHint({ type: "prognose" });
+    return json({ ok: true, changed });
+  }
+
+  prognoseStand() {
+    const row = this.sql.exec("SELECT data, t FROM prognose WHERE k = 'helfer'").toArray()[0];
+    try {
+      const data = JSON.parse(row?.data || "{}");
+      return { asks: data && typeof data.asks === "object" && data.asks ? data.asks : {}, t: row?.t ?? null };
+    } catch {
+      return { asks: {}, t: null };
+    }
+  }
+
+  /// GET /api/asks/prognose: die offenen Fragen des Kontos (ohne Lernwörter und Vokabelfotos), je mit eta (Sekunden seit
+  /// 1970, Uhr des Servers; null, solange der Helfer sie nicht geschätzt hat), dazu now (Uhr des Servers) und helper: ob
+  /// der Helfer am Mac verbunden ist
+  prognose(who) {
+    const now = Date.now() / 1000;
+    const stand = this.prognoseStand();
+    const infoOf = infoOfAsk;
+    const asks = this.sql
+      .exec("SELECT id, doc, status, effort, created, info FROM asks WHERE status IN ('open', 'claimed')")
+      .toArray()
+      .filter((r) => r.doc !== LERN_DOC && r.doc !== KARTEN_DOC && (infoOf(r).konto || HAUPT) === who.id)
+      .sort((a, b) => a.created - b.created)
+      .map((r) => {
+        const eta = Number(stand.asks[r.id]);
+        return { id: r.id, doc: r.doc, status: r.status, effort: r.effort, mode: infoOf(r).mode || null, created: r.created,
+          eta: Number.isFinite(eta) ? eta : null };
+      });
+    return { now, helper: this.helperOnline(now), t: stand.t, asks };
+  }
+
+  /// Ist der Helfer am Mac verbunden? Sein Socket antwortet alle 30 s auf "ping" (Auto-Antwort, ohne das Objekt zu
+  /// wecken); schläft der Mac, bleibt der Socket am Server oft noch eine Weile offen, das letzte Ping verrät es
+  helperOnline(now = Date.now() / 1000) {
+    for (const ws of this.ctx.getWebSockets("helper")) {
+      let t = null;
+      try {
+        t = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+      } catch {
+        return true;
+      }
+      if (!t || now - t.getTime() / 1000 < 120) return true;
+    }
+    return false;
+  }
+
+  /// Ein Hinweis an alle Apps des Hauptkontos (gleich welches Dokument offen ist), nie an Gäste und andere Konten
+  appsHint(msg) {
+    const text = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets()) {
+      const tags = this.ctx.getTags(ws);
+      if (!tags.some((t) => t.startsWith("app:")) || tags.some((t) => t.startsWith("konto:"))) continue;
+      try { ws.send(text); } catch {}
+    }
   }
 
   /// Der Helfer übernimmt eine Frage: body {lease} in Sekunden (60 bis 3600). Mit {claim} seines laufenden Auftrags
@@ -1486,6 +1590,8 @@ export class Store extends DurableObject {
     if (request.headers.get("upgrade") !== "websocket") return json({ error: "WebSocket erwartet" }, 426);
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], ["helper"]);
+    // Der Helfer ist (wieder) da: Apps mit offenen Fragen zeigen nicht mehr „Mac offline“
+    if (this.prognoseOffen()) this.appsHint({ type: "prognose" });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -1906,6 +2012,15 @@ function cleanLernEvent(e) {
 }
 
 /// Was die Apps von einer Frage sehen (ohne den claim des Helfers)
+/// Die Zusatzangaben einer Frage (Spalte info, JSON); {} wenn leer oder kaputt
+function infoOfAsk(r) {
+  try {
+    return JSON.parse(r.info || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
 function publicAsk(r) {
   const info = JSON.parse(r.info || "{}");
   return {
