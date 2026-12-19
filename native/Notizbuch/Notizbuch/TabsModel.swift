@@ -347,6 +347,14 @@ struct TabStrip: View {
                     guard let id else { return }
                     withAnimation { proxy.scrollTo(id, anchor: .center) }
                 }
+                // Wird die Reihe schmaler (etwa weil daneben der Countdown für die Fragen an Claude erscheint oder
+                // „Mac offline“ steht), bliebe der aktive Tab sonst zum Teil verdeckt, samt seinem ✕
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.size.width
+                } action: { _ in
+                    guard let id = tabs.active else { return }
+                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                }
             }
         }
     }
