@@ -77,13 +77,17 @@ final class ToolState: ObservableObject {
     var onlyClockAndBattery: Bool { hidesWholeMenu && barHidden && !menusHidden }
     /// Kurzer Hinweis, wenn bei ausgeblendeten Menüs das Werkzeug wechselt
     @Published var flash: String?
-    /// Walters App (Wunsch 15.12.): Das Dokument auf der Leinwand ist aus LaTeX gesetzt, die Leiste zeigt die Kamera für
-    /// Text von Fotos von Papierzetteln (PaperPhotos.swift)
+    /// Das Dokument auf der Leinwand ist aus LaTeX gesetzt, die Leiste zeigt die Kamera (Walters Wunsch 15.12.: Text von
+    /// Fotos von Papierzetteln, PaperPhotos.swift; Mathias' Vortragsmodus)
     @Published var photoText = false
     /// Nach den Fotos: die Bitte, auf die Stelle zu tippen, an die ihr Text soll (mit „Cancel“); nil: keine
     @Published var photoPrompt: String?
-    /// Vortragsmodus in Mathias' App (Wunsch 15.12.): Fotos von Tafel oder Folien gehen ohne Nachfrage nach der Stelle
-    /// gleich ans Ende, in den Abschnitt „Talk notes“ („Talk Mode“ im Menü der Kamera). Bleibt auf dem Gerät gespeichert
+    /// Neben der Bitte auch „At the End“: Die Fotos sind aus einem Vortrag (in Walters App nur aus dem Abschnitt „Board or
+    /// Slides in a Talk“, Fotos von Zetteln brauchen eine Stelle)
+    @Published var photoPromptAtEnd = false
+    /// Vortragsmodus (Mathias' Wunsch 15.12., in Walters App seit 19.12. abends): Fotos von Tafel oder Folien gehen ohne
+    /// Nachfrage nach der Stelle gleich ans Ende, in den Abschnitt „Talk notes“ („Talk Mode“ im Menü der Kamera). Bleibt
+    /// auf dem Gerät gespeichert
     @Published var talkMode = UserDefaults.standard.bool(forKey: "talkMode") {
         didSet { UserDefaults.standard.set(talkMode, forKey: "talkMode") }
     }
@@ -124,6 +128,7 @@ final class ToolState: ObservableObject {
         guests = nil
         photoText = false
         photoPrompt = nil
+        photoPromptAtEnd = false
         photoQueue = 0
         if UIDevice.current.userInterfaceIdiom == .phone { viewOnly = true }
     }
@@ -487,9 +492,9 @@ struct EditorView: View {
         #endif
     }
 
-    /// Vortragsmodus (nur Mathias' App): „At the End“ neben der Bitte, auf die Stelle zu tippen
+    /// Vortragsmodus: „At the End“ neben der Bitte, auf die Stelle zu tippen (nur bei Fotos aus einem Vortrag)
     private var photoEnd: (() -> Void)? {
-        guard !Edition.isWalter else { return nil }
+        guard tools.photoPromptAtEnd else { return nil }
         let tools = self.tools
         return { tools.canvas?.placePendingPhotosAtEnd() }
     }
@@ -528,9 +533,11 @@ struct CanvasRepresentable: UIViewControllerRepresentable {
             guard let tools, tools.canvas?.doc.id == id, tools.photoText != latex else { return }
             tools.photoText = latex
         }
-        controller.onPhotoPrompt = { [weak tools] prompt in
-            guard let tools, tools.canvas?.doc.id == id || prompt == nil, tools.photoPrompt != prompt else { return }
+        controller.onPhotoPrompt = { [weak tools] prompt, atEnd in
+            guard let tools, tools.canvas?.doc.id == id || prompt == nil,
+                  tools.photoPrompt != prompt || tools.photoPromptAtEnd != atEnd else { return }
             tools.photoPrompt = prompt
+            tools.photoPromptAtEnd = atEnd && prompt != nil
         }
         controller.onPhotoQueue = { [weak tools] queue in
             guard let tools, tools.canvas?.doc.id == id, tools.photoQueue != queue else { return }
@@ -709,68 +716,85 @@ struct ToolBar: View {
         }
     }
 
-    /// Kamera: in Walters App für Papierzettel, in Mathias' App für den Vortragsmodus (talkPhotoButton)
-    @ViewBuilder
+    /// Kamera: in Walters App für Papierzettel und (seit 19.12. abends) den Vortragsmodus, in Mathias' App für den
+    /// Vortragsmodus (talkPhotoButton). Daneben die Zahl der Fotoaufträge, an denen Claude noch arbeitet
     private func photoButton(_ wide: Bool) -> some View {
-        if Edition.isWalter {
-            paperPhotoButton(wide)
-        } else {
-            talkPhotoButton(wide)
-        }
-    }
-
-    /// Walters App: Antippen öffnet den Scanner für Papierzettel, lange drücken bietet auch Fotos aus der Mediathek an.
-    /// Danach tippt er auf die Stelle, an die der Text soll (CanvasController.startPhotoText)
-    private func paperPhotoButton(_ wide: Bool) -> some View {
-        Menu {
-            Button { tools.canvas?.startPhotoText() } label: {
-                Label("Scan Paper Notes", systemImage: "doc.viewfinder")
-            }
-            Button { tools.canvas?.startPhotoText(library: true) } label: {
-                Label("Choose Photos", systemImage: "photo.on.rectangle")
-            }
-        } label: {
-            Image(systemName: "camera").cell(wide)
-        } primaryAction: {
-            tools.canvas?.startPhotoText()
-        }
-        .accessibilityLabel("Text from Photos")
-    }
-
-    /// Mathias' App, Vortragsmodus (Wunsch 15.12.): Antippen öffnet die Kamera ohne Blitz (ein Foto, das ganze Bild; der
-    /// Blitz des Scanners war im Vortrag zu auffällig, Wunsch 15.12. abends). Lange drücken: auch der Scanner (Tafel oder
-    /// Folien, mehrere Fotos nacheinander, gerade gerückt; sein Blitz steht auf Automatik, abschalten nur in ihm selbst),
-    /// Fotos aus der Mediathek und „Talk Mode“ (die Fotos gehen ohne Nachfrage ans Ende, gefüllte Kamera). Ohne Talk Mode
-    /// tippt er danach auf die Stelle oder auf „At the End“. Daneben die Zahl der Fotoaufträge, an denen Claude noch
-    /// arbeitet
-    private func talkPhotoButton(_ wide: Bool) -> some View {
         HStack(spacing: 4) {
-            Menu {
-                Button { tools.canvas?.startPhotoText(camera: true, atEnd: tools.talkMode) } label: {
-                    Label("Take Photo (No Flash)", systemImage: "camera")
-                }
-                Button { tools.canvas?.startPhotoText(atEnd: tools.talkMode) } label: {
-                    Label("Scan Board or Slides (May Flash)", systemImage: "doc.viewfinder")
-                }
-                Button { tools.canvas?.startPhotoText(library: true, atEnd: tools.talkMode) } label: {
-                    Label("Choose Photos", systemImage: "photo.on.rectangle")
-                }
-                Divider()
-                Toggle(isOn: $tools.talkMode) {
-                    Label("Talk Mode: Always at the End", systemImage: "text.append")
-                }
-            } label: {
-                Image(systemName: tools.talkMode ? "camera.fill" : "camera").cell(wide)
-            } primaryAction: {
-                tools.canvas?.startPhotoText(camera: true, atEnd: tools.talkMode)
+            if Edition.isWalter {
+                paperPhotoButton(wide)
+            } else {
+                talkPhotoButton(wide)
             }
-            .accessibilityLabel("Photos from a Talk")
             // Außerhalb des Menüs: dessen Beschriftung zeigt nur Symbole (wie die Zahl der Gäste beim Teilen)
             if tools.photoQueue > 0 {
                 Text("\(tools.photoQueue)").font(.caption.weight(.semibold)).monospacedDigit()
                     .accessibilityLabel("\(tools.photoQueue) photo jobs in progress")
             }
         }
+    }
+
+    /// Walters App: Antippen öffnet den Scanner für Papierzettel, lange drücken bietet auch Fotos aus der Mediathek an.
+    /// Danach tippt er auf die Stelle, an die der Text soll (CanvasController.startPhotoText). Seit 19.12. abends
+    /// (Mathias: „I would not leave out … the talk mode for him“) darunter ein zweiter Abschnitt wie Mathias' Kamera
+    /// (talkPhotoItems): Fotos von Tafel oder Folien in einem Vortrag. Mit Talk Mode ist das Symbol gefüllt, und Antippen
+    /// nimmt ein Foto ohne Blitz, das ans Ende geht (wie bei Mathias)
+    private func paperPhotoButton(_ wide: Bool) -> some View {
+        Menu {
+            Section("Paper Notes") {
+                Button { tools.canvas?.startPhotoText(talk: false) } label: {
+                    Label("Scan Paper Notes", systemImage: "doc.viewfinder")
+                }
+                Button { tools.canvas?.startPhotoText(library: true, talk: false) } label: {
+                    Label("Choose Photos", systemImage: "photo.on.rectangle")
+                }
+            }
+            Section("Board or Slides in a Talk") {
+                talkPhotoItems
+            }
+        } label: {
+            Image(systemName: tools.talkMode ? "camera.fill" : "camera").cell(wide)
+        } primaryAction: {
+            if tools.talkMode {
+                tools.canvas?.startPhotoText(camera: true, atEnd: true, talk: true)
+            } else {
+                tools.canvas?.startPhotoText(talk: false)
+            }
+        }
+        .accessibilityLabel("Photos")
+    }
+
+    /// Die Einträge des Vortragsmodus (Mathias' Kamera; in Walters App der zweite Abschnitt): Kamera ohne Blitz, Scanner,
+    /// Mediathek, und der Schalter Talk Mode (die Fotos gehen ohne Nachfrage ans Ende)
+    @ViewBuilder private var talkPhotoItems: some View {
+        Button { tools.canvas?.startPhotoText(camera: true, atEnd: tools.talkMode, talk: true) } label: {
+            Label("Take Photo (No Flash)", systemImage: "camera")
+        }
+        Button { tools.canvas?.startPhotoText(atEnd: tools.talkMode, talk: true) } label: {
+            Label("Scan Board or Slides (May Flash)", systemImage: "doc.viewfinder")
+        }
+        Button { tools.canvas?.startPhotoText(library: true, atEnd: tools.talkMode, talk: true) } label: {
+            Label(Edition.isWalter ? "Choose Photos from a Talk" : "Choose Photos", systemImage: "photo.on.rectangle")
+        }
+        Divider()
+        Toggle(isOn: $tools.talkMode) {
+            Label("Talk Mode: Always at the End", systemImage: "text.append")
+        }
+    }
+
+    /// Mathias' App, Vortragsmodus (Wunsch 15.12.): Antippen öffnet die Kamera ohne Blitz (ein Foto, das ganze Bild; der
+    /// Blitz des Scanners war im Vortrag zu auffällig, Wunsch 15.12. abends). Lange drücken: auch der Scanner (Tafel oder
+    /// Folien, mehrere Fotos nacheinander, gerade gerückt; sein Blitz steht auf Automatik, abschalten nur in ihm selbst),
+    /// Fotos aus der Mediathek und „Talk Mode“ (die Fotos gehen ohne Nachfrage ans Ende, gefüllte Kamera). Ohne Talk Mode
+    /// tippt er danach auf die Stelle oder auf „At the End“
+    private func talkPhotoButton(_ wide: Bool) -> some View {
+        Menu {
+            talkPhotoItems
+        } label: {
+            Image(systemName: tools.talkMode ? "camera.fill" : "camera").cell(wide)
+        } primaryAction: {
+            tools.canvas?.startPhotoText(camera: true, atEnd: tools.talkMode, talk: true)
+        }
+        .accessibilityLabel("Photos from a Talk")
     }
 
     private func shareMenu(_ wide: Bool) -> some View {

@@ -126,6 +126,8 @@ export const kontenMethods = {
       return null;
     }
     if (["library", "ich", "freigaben", "nutzung", "projekte"].includes(area)) return null;
+    // Countdown (Wunsch 19.12. abends, Walters App): die Prognose der eigenen Fragen lesen (prognose filtert nach Konto)
+    if (area === "asks" && id === "prognose" && !sub && method === "GET") return null;
     return fail("Nicht erlaubt", "forbidden", 403);
   },
 

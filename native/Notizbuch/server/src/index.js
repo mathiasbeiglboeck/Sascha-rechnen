@@ -804,13 +804,30 @@ export class Store extends DurableObject {
     const tag = tags.find((t) => t.startsWith("guest:"));
     if (tag) this.presence(tag.slice(6), ws);
     // Der Helfer ist weg: Apps mit offenen Fragen zeigen „Mac offline“ (Countdown)
-    if (tags.includes("helper") && this.prognoseOffen()) this.appsHint({ type: "prognose" });
+    if (tags.includes("helper")) this.prognoseHint(this.prognoseKonten());
   }
 
-  /// Gibt es offene Fragen des Hauptkontos, die ein Countdown zeigt?
-  prognoseOffen() {
-    return this.sql.exec("SELECT doc, info FROM asks WHERE status IN ('open', 'claimed')").toArray()
-      .some((r) => r.doc !== LERN_DOC && r.doc !== KARTEN_DOC && !infoOfAsk(r).konto);
+  /// Die Konten (HAUPT für das Hauptkonto) mit offenen Fragen, die ein Countdown zeigt (ohne Lernwörter und
+  /// Vokabelfotos); mit `ids` nur die dieser Fragen (auch schon beantwortete; eine gelöschte zählt fürs Hauptkonto)
+  prognoseKonten(ids = null) {
+    const konten = new Set();
+    if (ids) {
+      for (const id of ids) {
+        const row = this.sql.exec("SELECT doc, info FROM asks WHERE id = ?", id).toArray()[0];
+        if (!row) konten.add(HAUPT);
+        else if (row.doc !== LERN_DOC && row.doc !== KARTEN_DOC) konten.add(infoOfAsk(row).konto || HAUPT);
+      }
+      return konten;
+    }
+    for (const r of this.sql.exec("SELECT doc, info FROM asks WHERE status IN ('open', 'claimed')").toArray()) {
+      if (r.doc !== LERN_DOC && r.doc !== KARTEN_DOC) konten.add(infoOfAsk(r).konto || HAUPT);
+    }
+    return konten;
+  }
+
+  /// {type: "prognose"} an die Apps dieser Konten
+  prognoseHint(konten) {
+    if (konten.size) this.appsHint({ type: "prognose" }, konten);
   }
 
   webSocketError(ws) {
@@ -1303,7 +1320,9 @@ export class Store extends DurableObject {
   // ---------- Prognose: wann die offenen Fragen fertig sind (Countdown in der App, Wunsch 19.12.) ----------
   // Claude selbst sagt nicht voraus, wie lange es braucht. Der Helfer schätzt es aus den Dauern früherer Antworten und
   // seiner Warteschlange (claude-fragen/prognose.mjs) und meldet nach jeder Änderung {asks: {Kennung: Sekunden ab jetzt}}.
-  // Der Server rechnet das in Zeitpunkte um (seine Uhr) und sagt allen Apps des Hauptkontos {type: "prognose"}.
+  // Der Server rechnet das in Zeitpunkte um (seine Uhr) und sagt den Apps der Konten, deren Fragen sich geändert haben,
+  // {type: "prognose"}: dem Hauptkonto und seit 19.12. abends auch anderen Konten (Walters App hat den Countdown auch);
+  // jedes holt nur die Prognose seiner eigenen Fragen.
 
   putPrognose(body) {
     const now = Date.now() / 1000;
@@ -1322,10 +1341,12 @@ export class Store extends DurableObject {
     const old = this.prognoseStand().asks;
     this.sql.exec("INSERT INTO prognose (k, data, t) VALUES ('helfer', ?, ?) ON CONFLICT(k) DO UPDATE SET data = excluded.data, t = excluded.t",
       JSON.stringify({ asks }), now);
-    // Apps nur bei einer Änderung, die man sieht (andere Fragen oder mehr als 2 s anders)
+    // Apps nur bei einer Änderung, die man sieht (andere Fragen oder mehr als 2 s anders), und nur die Apps der Konten,
+    // deren Fragen es betrifft
     const ids = new Set([...Object.keys(old), ...Object.keys(asks)]);
-    const changed = [...ids].some((id) => !(id in old) || !(id in asks) || Math.abs(old[id] - asks[id]) > 2);
-    if (changed) this.appsHint({ type: "prognose" });
+    const geaendert = [...ids].filter((id) => !(id in old) || !(id in asks) || Math.abs(old[id] - asks[id]) > 2);
+    const changed = geaendert.length > 0;
+    if (changed) this.prognoseHint(this.prognoseKonten(geaendert));
     return json({ ok: true, changed });
   }
 
@@ -1374,12 +1395,15 @@ export class Store extends DurableObject {
     return false;
   }
 
-  /// Ein Hinweis an alle Apps des Hauptkontos (gleich welches Dokument offen ist), nie an Gäste und andere Konten
-  appsHint(msg) {
+  /// Ein Hinweis an alle Apps der Konten `konten` (HAUPT: das Hauptkonto), gleich welches Dokument offen ist; nie an
+  /// Gäste
+  appsHint(msg, konten = new Set([HAUPT])) {
     const text = JSON.stringify(msg);
     for (const ws of this.ctx.getWebSockets()) {
       const tags = this.ctx.getTags(ws);
-      if (!tags.some((t) => t.startsWith("app:")) || tags.some((t) => t.startsWith("konto:"))) continue;
+      if (!tags.some((t) => t.startsWith("app:"))) continue;
+      const konto = tags.find((t) => t.startsWith("konto:"))?.slice(6) || HAUPT;
+      if (!konten.has(konto)) continue;
       try { ws.send(text); } catch {}
     }
   }
@@ -1591,7 +1615,7 @@ export class Store extends DurableObject {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], ["helper"]);
     // Der Helfer ist (wieder) da: Apps mit offenen Fragen zeigen nicht mehr „Mac offline“
-    if (this.prognoseOffen()) this.appsHint({ type: "prognose" });
+    this.prognoseHint(this.prognoseKonten());
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 

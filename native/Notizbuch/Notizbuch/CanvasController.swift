@@ -19,13 +19,14 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// Hinweis mit eigener Anzeigedauer; leerer Text blendet ihn aus
     var onFlashTimed: (String, Double) -> Void = { _, _ in }
     var onGuests: (Int?) -> Void = { _ in }
-    /// Walters App (Wunsch 15.12.): Ist das Dokument aus LaTeX gesetzt? Dann zeigt die Leiste die Kamera (Text von
-    /// Fotos von Papierzetteln, PaperPhotos.swift); gemeldet mit jedem neuen PDF
+    /// Ist das Dokument aus LaTeX gesetzt? Dann zeigt die Leiste die Kamera (Walters Wunsch 15.12.: Text von Fotos von
+    /// Papierzetteln, PaperPhotos.swift; Mathias' Vortragsmodus); gemeldet mit jedem neuen PDF
     var onLaTeX: (Bool) -> Void = { _ in }
-    /// Text von Fotos: die Bitte, auf die Stelle zu tippen (nil: keine mehr)
-    var onPhotoPrompt: (String?) -> Void = { _ in }
-    /// Vortragsmodus (Mathias' App, Wunsch 15.12.): Zahl der Fotoaufträge dieses Dokuments, an denen Claude noch
-    /// arbeitet (oder die noch hinauf müssen); die Leiste zeigt sie neben der Kamera
+    /// Text von Fotos: die Bitte, auf die Stelle zu tippen (nil: keine mehr); dazu, ob daneben „At the End“ steht (Fotos
+    /// aus einem Vortrag)
+    var onPhotoPrompt: (String?, Bool) -> Void = { _, _ in }
+    /// Zahl der Fotoaufträge dieses Dokuments, an denen Claude noch arbeitet (oder die noch hinauf müssen); die Leiste
+    /// zeigt sie neben der Kamera (Vortragsmodus, Wunsch 15.12.; seit 19.12. abends in beiden Ausgaben)
     var onPhotoQueue: (Int) -> Void = { _ in }
     /// Für die offene Seitenübersicht: fremde Striche oder Seitenänderungen sind angekommen
     var onPagesChanged: (() -> Void)?
@@ -118,6 +119,9 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     /// Text von Fotos (Walters Wunsch 15.12.): die Fotos der Zettel (JPEG), bis er auf die Stelle getippt hat, an die
     /// ihr Text soll (nil: keine). Solange zeichnet nichts, und Antippen mit Pencil oder Finger wählt die Stelle
     private var photoPlacement: [Data]?
+    /// Die wartenden Fotos (photoPlacement) sind aus einem Vortrag (Tafel, Folien: Vortragsmodus), nicht von Papierzetteln.
+    /// In Mathias' App immer; Walters App kennt seit 19.12. abends beides (Kamera-Menü mit zwei Abschnitten)
+    private var photoTalk = false
     private let photoTap = UITapGestureRecognizer()
     /// Zuletzt gemeldete Zahl offener Fotoaufträge (onPhotoQueue; −1: noch keine)
     private var photoQueueShown = -1
@@ -1130,7 +1134,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         // ist (siehe redrawInkSoon)
         if erasing, mode != .eraser, !usingTool, !inkSettling, !pencilNear, redrawWork != nil { redrawInkNow() }
         // Ein anderes Werkzeug (Leiste, Pencil), während er die Stelle für den Text von Fotos wählt: Er will doch
-        // schreiben, die Fotos fallen weg (Walters App) bzw. gehen ans Ende (Vortragsmodus in Mathias' App)
+        // schreiben, Fotos von Zetteln fallen weg, Fotos aus einem Vortrag gehen ans Ende
         if photoPlacement != nil {
             let before: ToolMode = erasing ? .eraser : lasso ? .lasso : pointing ? .pointer : .pen
             if mode != before || viewOnly != self.viewOnly { photoPlacementInterrupted(apply: false) }
@@ -1845,8 +1849,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
         saveNow()
         persistSyncStateNow()
         // Vortragsmodus: Fotos ohne gewählte Stelle (etwa das iPad gesperrt, während die Bitte stand) gehen ans Ende,
-        // statt im Speicher zu warten
-        if !Edition.isWalter { photoPlacementInterrupted() }
+        // statt im Speicher zu warten (Fotos von Zetteln warten weiter auf die Stelle)
+        if photoTalk { photoPlacementInterrupted() }
     }
 
     /// Im Hintergrund holt Rückgängig nichts mehr zurück (wie beim Löschen in der Bibliothek): Mit „Remove Claude's
@@ -2889,10 +2893,12 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// Die Einträge von askMenuItems, in Gruppen und in ihrer Reihenfolge: Ask−, Ask, Ask+ immer zuletzt, direkt vor
     /// der Schere. In LaTeX-Dokumenten vorn Typeset (die markierte Handschrift an dieser Stelle in die .tex setzen) und
     /// + Space (Platz unter der Auswahl schaffen; sonst zieht man dafür eine gerade Linie mit dem Lasso), Wunsch 6.12.
-    /// Walters App (Edition.isWalter): Typeset, + Space, Edit, Edit+, Undo Edit, Ask, Ask+ (keine Suggestions und keine
-    /// Stufe −). Annotate hatte er vom 6.12. (Mathias' Wahl „Überall, wie bei dir“) bis 19.12.: Dann wollte Mathias
+    /// Walters App (Edition.isWalter): Speak, Typeset, + Space, Edit, Edit+, Undo Edit, Ask, Ask+ (keine Suggestions und
+    /// keine Stufe −). Annotate hatte er vom 6.12. (Mathias' Wahl „Überall, wie bei dir“) bis 19.12.: Dann wollte Mathias
     /// Walters nächstes Update wie seine App, nur ohne Funktionen, die er nicht braucht und die zu kompliziert sind („like
-    /// the annotating feature“). Claudes Tinte von früher bleibt und lässt sich weiter mit „Remove Claude's Notes“ löschen
+    /// the annotating feature“), und dann genauer: „I would not leave out voice, the countdown, and the talk mode for him.
+    /// Just leave out the gray ink privacy and a note and a note plus and the minus versions.“ Claudes Tinte von früher
+    /// bleibt und lässt sich weiter mit „Remove Claude's Notes“ löschen
     private func askGroups() -> [[AskMenuEntry]] {
         let latex = isLaTeXDocument
         let walter = Edition.isWalter
@@ -2906,11 +2912,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
             return list
         }
         var groups: [[AskMenuEntry]] = []
-        // Ask per Sprache (Wunsch 19.12.): das Mikrofon zuerst; es öffnet das Feld zum Sprechen (beginVoice). Nicht in
-        // Walters App
-        if !walter {
-            groups.append([("quick", "voice", "Ask Claude by Voice", InkCanvasView.voiceShortTitle, "mic.fill")])
-        }
+        // Ask per Sprache (Wunsch 19.12.): das Mikrofon zuerst; es öffnet das Feld zum Sprechen (beginVoice). Seit
+        // 19.12. abends auch in Walters App
+        groups.append([("quick", "voice", "Ask Claude by Voice", InkCanvasView.voiceShortTitle, "mic.fill")])
         if latex {
             groups.append([
                 ("quick", "typeset", "Typeset Handwriting into LaTeX", "Typeset", "text.badge.checkmark"),
@@ -3549,9 +3553,10 @@ extension CanvasController: UIGestureRecognizerDelegate {
 
     /// Wunsch 19.12. („is there a way to also lasso an empty spot (or with just the pdf's text)“): Ein Lasso ohne
     /// Striche öffnet eine kurze Liste: Speak (das Feld zum Sprechen) und Ask−, Ask, Ask+ (Claude erklärt die Stelle wie
-    /// beim ∞). Die Stelle bleibt umrandet, solange die Liste offen ist. Nur in Mathias' App
+    /// beim ∞; in Walters App ohne Ask−). Die Stelle bleibt umrandet, solange die Liste offen ist. Seit 19.12. abends auch
+    /// in Walters App
     private func showSpotList(_ lasso: LassoPath) {
-        guard !Edition.isWalter, voice == nil, k > 0, !layout.frames.isEmpty else { return }
+        guard voice == nil, k > 0, !layout.frames.isEmpty else { return }
         let frame = layout.frames[layout.page(at: lasso.bounds.midY)]
         guard InfinityGesture.spot(lasso.bounds, frame: frame) != nil else { return }
         let speak = UIAction(title: InkCanvasView.voiceShortTitle, image: UIImage(systemName: "mic.fill"),
@@ -3575,7 +3580,7 @@ extension CanvasController: UIGestureRecognizerDelegate {
     /// Das Feld zum Sprechen neben `lasso` (Seitenpunkte): Mikrofon an, das Gesagte erscheint, ein Eintrag sendet es mit
     /// der Stelle (sendVoice). Solange es offen ist, geht kein Menü auf, und ein neues Lasso wird die Stelle
     private func beginVoice(_ lasso: LassoPath) {
-        guard k > 0, !viewOnly, !Edition.isWalter else { return }
+        guard k > 0, !viewOnly else { return }
         if let session = voice { return retargetVoice(session, lasso) }
         guard sync.isConfigured else {
             onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
@@ -3583,8 +3588,10 @@ extension CanvasController: UIGestureRecognizerDelegate {
         }
         canvas.dismissSelectionMenu("Sprechen")
         let input = VoiceInput()
+        // Walters App kennt kein Annotate: in anderen Dokumenten nur Ask
         let hint = isLaTeXDocument
             ? "Say your question, or what Claude should change here. Then tap Ask or Edit below."
+            : Edition.isWalter ? "Say your question about this spot. Then tap Ask below."
             : "Say your question, or what Claude should write here. Then tap Ask or Annotate below."
         let panel = VoicePanel(input: input, sections: voiceSections(), placeholder: hint,
                                maxWidth: canvas.widestPanel, scale: view.traitCollection.displayScale,
@@ -3800,14 +3807,13 @@ extension CanvasController: UIGestureRecognizerDelegate {
         let undone = Set(list.filter { $0.undone != nil && $0.isVisible }.map(\.id))
         if let known = knownUndone, !undone.subtracting(known).isEmpty { onFlash("Edit undone") }
         knownUndone = (knownUndone ?? []).union(undone)
-        // Vortragsmodus (Mathias' App): wie viele Fotoaufträge noch warten oder in Arbeit sind (neben der Kamera)
-        if !Edition.isWalter {
-            let queue = list.filter { $0.mode == "fotos" && $0.isWaiting && !$0.isUndoing && $0.deleting != true }.count
-            if queue != photoQueueShown {
-                photoQueueShown = queue
-                let report = onPhotoQueue
-                DispatchQueue.main.async { report(queue) }
-            }
+        // Wie viele Fotoaufträge (Vortrag oder Zettel) noch warten oder in Arbeit sind (neben der Kamera; in Walters App
+        // seit 19.12. abends auch)
+        let queue = list.filter { $0.mode == "fotos" && $0.isWaiting && !$0.isUndoing && $0.deleting != true }.count
+        if queue != photoQueueShown {
+            photoQueueShown = queue
+            let report = onPhotoQueue
+            DispatchQueue.main.async { report(queue) }
         }
         // Die Seite für die Antworten schon laden, damit die erste Karte gleich etwas zeigt
         if !list.isEmpty, !Self.answerPageWarm {
@@ -5174,22 +5180,24 @@ extension CanvasController {
             log("infinity: Seite \(n), Mitte \(Int(cx - frame.minX)), \(Int(cy - frame.minY)), Breite \(Int(2 * half))")
         case "/photos":
             // Text von Fotos ohne Kamera (Simulator): &n=2 Zettel mit Schreibschrift, dann wie nach dem Scanner die
-            // Bitte, auf die Stelle zu tippen; &cancel bricht ab (wie „Cancel“). Vortragsmodus (Mathias' App): &board
-            // Fotos einer Tafel statt Zettel, &end gleich ans Ende (wie mit Talk Mode)
+            // Bitte, auf die Stelle zu tippen; &cancel bricht ab (wie „Cancel“). Vortragsmodus: &board Fotos einer Tafel
+            // statt Zettel (in Walters App wie der Abschnitt „Board or Slides in a Talk“; in Mathias' App sind alle Fotos
+            // aus einem Vortrag), &end gleich ans Ende (wie mit Talk Mode)
             if has("cancel") {
                 cancelPhotoPlacement()
                 return log("photos: abgebrochen")
             }
             let n = value("n").flatMap { Int($0) } ?? 2
-            let end = has("end") && !Edition.isWalter
+            let talk = !Edition.isWalter || has("board")
+            let end = has("end") && talk
             // &stalepv: Die Frage trägt einen älteren Seitenstand (der Server lehnt sie dann zuerst ab)
             if has("stalepv") { debugStalePhotoPV = true }
-            photosTaken(has("board") ? PaperPhotos.boardSamples(n) : PaperPhotos.samples(n), atEnd: end)
-            log("photos: \(n) \(has("board") ? "Tafelfotos" : "Zettel")\(end ? ", ans Ende" : "")")
+            photosTaken(has("board") ? PaperPhotos.boardSamples(n) : PaperPhotos.samples(n), atEnd: end, talk: talk)
+            log("photos: \(n) \(has("board") ? "Tafelfotos" : "Zettel")\(talk ? " (Vortrag)" : "")\(end ? ", ans Ende" : "")")
         case "/photoend":
             // Vortragsmodus: wie „At the End“ neben der Bitte
             guard photoPlacement != nil else { return log("photoend: keine Fotos") }
-            guard !Edition.isWalter else { return log("photoend: nicht in Walters App") }
+            guard photoTalk else { return log("photoend: Fotos von Zetteln, kein „At the End“") }
             placePendingPhotosAtEnd()
             log("photoend: ans Ende")
         case "/phototap":
@@ -5202,8 +5210,8 @@ extension CanvasController {
             let x = frame.minX + CGFloat(value("x").flatMap { Double($0) } ?? 100)
             let y = frame.minY + CGFloat(value("y").flatMap { Double($0) } ?? 200)
             if has("stalepv") { debugStalePhotoPV = true }
-            placePhotoText(photos, at: CGPoint(x: x, y: y), vortrag: Edition.isWalter ? nil : "stelle")
-            log("phototap: Seite \(n), \(Int(x - frame.minX)), \(Int(y - frame.minY))")
+            placePhotoText(photos, at: CGPoint(x: x, y: y), vortrag: photoTalk ? "stelle" : nil)
+            log("phototap: Seite \(n), \(Int(x - frame.minX)), \(Int(y - frame.minY))\(photoTalk ? " (Vortrag)" : "")")
         case "/card":
             guard let id = pick() else { return log("card: keine Frage") }
             showAnswer(id)
@@ -5895,18 +5903,21 @@ extension CanvasController {
     /// ein gewöhnliches Foto ohne Blitz), dann auf die Stelle tippen, an die ihr Inhalt soll. Der Claude des Projekts
     /// schreibt ihn dort in die .tex (Frage mit mode "fotos"), der Mac setzt neu; was auf der Seite steht, bleibt.
     ///
-    /// Vortragsmodus (Mathias' App): Neben der Bitte steht „At the End“ (Abschnitt „Talk notes“ am Ende), mit `atEnd`
-    /// (Talk Mode) gehen die Fotos ohne Nachfrage gleich dorthin. Er fotografiert weiter, während Claude arbeitet: Die
-    /// Aufträge warten am Server und kommen der Reihe nach dran. Fotos, für die er noch keine Stelle gewählt hat, gehen
-    /// mit den nächsten Fotos ans Ende (in Walters App fallen sie weg)
-    func startPhotoText(library: Bool = false, camera: Bool = false, atEnd: Bool = false) {
+    /// Vortragsmodus (`talk`, Mathias' Wunsch 15.12.; in Walters App seit 19.12. abends der zweite Abschnitt des
+    /// Kamera-Menüs): Neben der Bitte steht „At the End“ (Abschnitt „Talk notes“ am Ende), mit `atEnd` (Talk Mode) gehen
+    /// die Fotos ohne Nachfrage gleich dorthin. Er fotografiert weiter, während Claude arbeitet: Die Aufträge warten am
+    /// Server und kommen der Reihe nach dran. Fotos, für die er noch keine Stelle gewählt hat, gehen mit den nächsten
+    /// Fotos ans Ende. Ohne `talk` (Papierzettel, nur Walters App): Claude tippt den Text ab, an die Stelle, auf die er
+    /// tippt; Fotos ohne Stelle fallen weg
+    func startPhotoText(library: Bool = false, camera: Bool = false, atEnd: Bool = false,
+                        talk: Bool = !Edition.isWalter) {
         guard sync.isConfigured else {
             onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
             return
         }
         guard doc.kind == .pdf, isLaTeXDocument else {
-            onFlashTimed(Edition.isWalter ? "Text from photos goes into LaTeX documents only"
-                : "Photos go into LaTeX documents only", 2.5)
+            onFlashTimed(talk ? "Photos go into LaTeX documents only"
+                : "Text from photos goes into LaTeX documents only", 2.5)
             return
         }
         guard !viewOnly else {
@@ -5914,14 +5925,15 @@ extension CanvasController {
             return
         }
         photoPlacementInterrupted()
-        let end = atEnd && !Edition.isWalter
+        let end = atEnd && talk
         PaperScanner.present(from: self, library: library, camera: camera) { [weak self] images in
-            self?.photosTaken(images, atEnd: end)
+            self?.photosTaken(images, atEnd: end, talk: talk)
         }
     }
 
-    /// Die Fotos sind da (leer: abgebrochen): verkleinern, dann auf die Stelle warten; mit `atEnd` gleich ans Ende
-    fileprivate func photosTaken(_ images: [UIImage], atEnd: Bool = false) {
+    /// Die Fotos sind da (leer: abgebrochen): verkleinern, dann auf die Stelle warten; mit `atEnd` gleich ans Ende.
+    /// talk: aus einem Vortrag (sonst Papierzettel)
+    fileprivate func photosTaken(_ images: [UIImage], atEnd: Bool = false, talk: Bool = !Edition.isWalter) {
         guard !images.isEmpty, !left else { return }
         onFlashTimed("Preparing \(PaperPhotos.named(images.count)) …", 8)
         Task { [weak self] in
@@ -5932,18 +5944,19 @@ extension CanvasController {
                 return
             }
             self.onFlashTimed("", 0)
-            // Vortragsmodus: Warten von zuvor noch Fotos ohne Stelle (zweimal schnell hintereinander), gehen sie zuerst
-            // ans Ende (in Walters App ersetzen die neuen sie, wie bisher)
-            if !Edition.isWalter { self.placePendingPhotosAtEnd() }
+            // Warten von zuvor noch Fotos ohne Stelle (zweimal schnell hintereinander): Fotos aus einem Vortrag gehen
+            // zuerst ans Ende, Fotos von Zetteln werden wie bisher durch die neuen ersetzt (unten)
+            if self.photoTalk { self.placePendingPhotosAtEnd() }
             if atEnd {
                 self.placePhotoTextAtEnd(jpegs)
                 return
             }
             self.photoPlacement = jpegs
+            self.photoTalk = talk
             self.applyTool()
             let named = PaperPhotos.named(jpegs.count)
-            self.showPhotoPrompt(Edition.isWalter ? "Tap where the text from \(named) should go"
-                : "Tap where the content of \(named) should go")
+            self.showPhotoPrompt(talk ? "Tap where the content of \(named) should go"
+                : "Tap where the text from \(named) should go", atEnd: talk)
             #if DEBUG
             NSLog("Fotos-Debug: %d Fotos bereit (%d KB), warte auf die Stelle", jpegs.count,
                   jpegs.reduce(0) { $0 + $1.count } / 1024)
@@ -5951,8 +5964,8 @@ extension CanvasController {
         }
     }
 
-    /// „Cancel“ neben der Bitte (in Walters App auch ein anderes Werkzeug oder die Leinwand geht zu): Die Fotos fallen
-    /// weg
+    /// „Cancel“ neben der Bitte (bei Fotos von Zetteln auch ein anderes Werkzeug oder die Leinwand geht zu): Die Fotos
+    /// fallen weg
     func cancelPhotoPlacement(apply: Bool = true) {
         guard photoPlacement != nil else { return }
         photoPlacement = nil
@@ -5967,12 +5980,12 @@ extension CanvasController {
     }
 
     /// Er wählt keine Stelle (neue Fotos, ein anderes Werkzeug, die Leinwand geht zu, die App geht in den Hintergrund):
-    /// In Mathias' App gehen die Fotos ans Ende (wer nicht tippt, bekommt sie dort), in Walters fallen sie weg wie bisher
+    /// Fotos aus einem Vortrag gehen ans Ende (wer nicht tippt, bekommt sie dort), Fotos von Zetteln fallen weg wie bisher
     fileprivate func photoPlacementInterrupted(apply: Bool = true) {
-        if Edition.isWalter {
-            cancelPhotoPlacement(apply: apply)
-        } else {
+        if photoTalk {
             placePendingPhotosAtEnd(apply: apply)
+        } else {
+            cancelPhotoPlacement(apply: apply)
         }
     }
 
@@ -5987,10 +6000,11 @@ extension CanvasController {
         placePhotoText(photos, at: CGPoint(x: frame.minX + 60, y: frame.maxY - 40), vortrag: "ende", apply: apply)
     }
 
-    /// Nie mitten in einer Änderung der Ansicht (apply kommt aus SwiftUI); auch, wenn die Leinwand inzwischen zu ist
-    private func showPhotoPrompt(_ text: String?) {
+    /// Nie mitten in einer Änderung der Ansicht (apply kommt aus SwiftUI); auch, wenn die Leinwand inzwischen zu ist.
+    /// atEnd: neben der Bitte auch „At the End“ (Fotos aus einem Vortrag)
+    private func showPhotoPrompt(_ text: String?, atEnd: Bool = false) {
         let prompt = onPhotoPrompt
-        DispatchQueue.main.async { prompt(text) }
+        DispatchQueue.main.async { prompt(text, atEnd) }
     }
 
     @objc fileprivate func handlePhotoTap(_ g: UITapGestureRecognizer) {
@@ -5998,12 +6012,12 @@ extension CanvasController {
         let s = k * canvas.zoomScale
         guard s > 0, !layout.frames.isEmpty else { return }
         let p = g.location(in: canvas)
-        placePhotoText(photos, at: CGPoint(x: p.x / s, y: p.y / s), vortrag: Edition.isWalter ? nil : "stelle")
+        placePhotoText(photos, at: CGPoint(x: p.x / s, y: p.y / s), vortrag: photoTalk ? "stelle" : nil)
     }
 
     /// Die Stelle für den Text: `point` in Seitenpunkten (alle Seiten untereinander). Die Frage geht wie Ask an den
     /// Claude des Projekts, mit den Fotos daneben (foto-1.jpg …), dem Bild der Stelle (pink umrandet) und der Seite.
-    /// `vortrag`: Fotos aus einem Vortrag (Mathias' App), "stelle" oder "ende"; nil: Walters Zettel
+    /// `vortrag`: Fotos aus einem Vortrag, "stelle" oder "ende"; nil: Fotos von Zetteln (Walters App)
     fileprivate func placePhotoText(_ photos: [Data], at point: CGPoint, vortrag: String? = nil, apply: Bool = true) {
         guard k > 0, !layout.frames.isEmpty else { return }
         let page = layout.page(at: point.y)

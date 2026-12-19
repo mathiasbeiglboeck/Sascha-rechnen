@@ -1,5 +1,7 @@
 // Test der Prognose (Countdown in der App, Wunsch 19.12.): PUT/GET /api/asks/prognose, `later` in /api/asks/open, Hinweise
-// an die Apps. Gegen einen lokalen Server mit Wegwerf-Schlüssel, nie gegen den echten:
+// an die Apps. Seit 19.12. abends auch für Konten (Walters App): jedes Konto sieht nur seine Fragen, Hinweise gehen nur an
+// die Apps der Konten, deren Fragen sich geändert haben. Gegen einen lokalen Server mit Wegwerf-Schlüssel, nie gegen den
+// echten:
 //   cd native/Notizbuch/server && npx wrangler dev --ip 127.0.0.1 --port 8793 --var SECRET:testkey --persist-to <leerer Ordner>
 //   BASE=http://127.0.0.1:8793 KEY=testkey node test/prognose.mjs
 const BASE = process.env.BASE || "http://127.0.0.1:8793";
@@ -93,7 +95,8 @@ r = await api("GET", "/api/asks/prognose");
 ok(!r.data.asks.some((a) => a.id === lern || a.id === aw) && r.data.asks.length === leer + 2,
   "Hauptkonto sieht weder das Lernwort noch Walters Frage", r.data.asks.map((a) => a.id));
 r = await api("GET", "/api/asks/prognose", { key: WK });
-ok(r.status === 403, "ein Konto bekommt (noch) keine Prognose", r);
+ok(r.status === 200 && r.data.asks.length === 1 && r.data.asks[0].id === aw && r.data.asks[0].eta === null &&
+  r.data.asks[0].doc === docW, "Walters Konto bekommt die Prognose, nur mit seiner Frage", r.data);
 const appW = socket(`/api/doc/${docW}/ws`, WK);
 const share = (await api("POST", `/api/share/${docA}`)).data.token;
 const guest = socket(`/s/${share}/ws`, null);
@@ -106,22 +109,42 @@ await sleep(400);
 r = await api("GET", "/api/asks/prognose");
 ok(r.data.helper === true, "helper true, sobald der Helfer verbunden ist", r.data);
 ok(appA.hints() >= 1 && appB.hints() >= 1, "Apps hören davon (offene Fragen)", [appA.msgs, appB.msgs]);
+ok(appW.hints() >= 1, "Walters App auch (seine Frage ist offen)", appW.msgs);
+ok(guest.hints() === 0, "Gäste nicht", guest.msgs);
 
 console.log("== Prognose melden");
+const w0 = appW.hints();
 r = await api("PUT", "/api/asks/prognose", { json: { asks: { [a1]: 30, [a2]: 95.5, [aw]: 200 } } });
 ok(r.status === 200 && r.data.changed === true, "PUT angenommen, geändert", r.data);
 await sleep(400);
-const nA = appA.hints(), nB = appB.hints();
+let nA = appA.hints(), nB = appB.hints(), nW = appW.hints();
 ok(nA >= 2 && nB >= 2, "jede App des Hauptkontos bekommt {type: prognose}, gleich welches Dokument offen ist", [appA.msgs, appB.msgs]);
-ok(appW.hints() === 0, "Walters App nicht", appW.msgs);
+ok(nW === w0 + 1, "Walters App auch (seine Frage hat jetzt eine Prognose)", appW.msgs);
 ok(guest.hints() === 0, "Gäste nicht", guest.msgs);
+r = await api("GET", "/api/asks/prognose", { key: WK });
+ok(r.data.asks.length === 1 && Math.abs(r.data.asks[0].eta - (r.data.now + 200)) < 3, "Walter: eta seiner Frage", r.data);
 r = await api("GET", "/api/asks/prognose");
 const e1 = r.data.asks.find((a) => a.id === a1)?.eta, e2 = r.data.asks.find((a) => a.id === a2)?.eta;
 ok(Math.abs(e1 - (r.data.now + 30)) < 3 && Math.abs(e2 - (r.data.now + 95.5)) < 3, "eta = Uhr des Servers + Sekunden", { e1, e2, now: r.data.now });
 ok(typeof r.data.t === "number" && Math.abs(r.data.t - r.data.now) < 5, "t: wann der Helfer zuletzt meldete", r.data.t);
 r = await api("PUT", "/api/asks/prognose", { json: { asks: { [a1]: 30, [a2]: 95, [aw]: 200 } } });
 await sleep(400);
-ok(r.status === 200 && r.data.changed === false && appA.hints() === nA, "dieselbe Prognose: kein neuer Hinweis", [r.data, appA.msgs]);
+ok(r.status === 200 && r.data.changed === false && appA.hints() === nA && appW.hints() === nW,
+  "dieselbe Prognose: kein neuer Hinweis", [r.data, appA.msgs, appW.msgs]);
+r = await api("PUT", "/api/asks/prognose", { json: { asks: { [a1]: 30, [a2]: 95, [aw]: 260 } } });
+await sleep(400);
+ok(r.data.changed === true && appW.hints() === nW + 1 && appA.hints() === nA && appB.hints() === nB,
+  "nur Walters Frage anders: nur seine App hört davon", [appA.msgs.length, appW.msgs.length]);
+nW = appW.hints();
+r = await api("PUT", "/api/asks/prognose", { json: { asks: { [a1]: 45, [a2]: 95, [aw]: 260 } } });
+await sleep(400);
+ok(r.data.changed === true && appA.hints() === nA + 1 && appB.hints() === nB + 1 && appW.hints() === nW,
+  "nur eine Frage des Hauptkontos anders: nur seine Apps", [appA.msgs.length, appW.msgs.length]);
+nA = appA.hints(), nB = appB.hints();
+r = await api("PUT", "/api/asks/prognose", { json: { asks: { [a1]: 30, [a2]: 95, [aw]: 200 } } });
+await sleep(400);
+ok(appA.hints() === nA + 1 && appW.hints() === nW + 1, "beide anders: beide", [appA.msgs.length, appW.msgs.length]);
+nA = appA.hints(), nB = appB.hints(), nW = appW.hints();
 
 console.log("== ungültige Meldungen");
 for (const [what, body] of [["ohne asks", {}], ["Liste statt Objekt", { asks: [1, 2] }], ["negativ", { asks: { [a1]: -5 } }],
@@ -155,16 +178,29 @@ r = await api("GET", "/api/asks/prognose");
 ok(!r.data.asks.some((a) => a.id === a2) && r.data.asks.some((a) => a.id === a1), "fertig: nicht mehr dabei, die andere schon", r.data.asks);
 
 console.log("== der Helfer geht");
-const before = appA.hints();
+const before = appA.hints(), beforeW = appW.hints();
 helper.ws.close();
 await sleep(600);
 r = await api("GET", "/api/asks/prognose");
 ok(r.data.helper === false, "helper false, sobald er weg ist", r.data);
 ok(appA.hints() > before, "Apps hören davon", appA.msgs);
+ok(appW.hints() > beforeW, "Walters App auch (seine Frage ist offen)", appW.msgs);
+r = await api("GET", "/api/asks/prognose", { key: WK });
+ok(r.status === 200 && r.data.helper === false && r.data.asks.length === 1, "Walter sieht: Mac offline", r.data);
+
+console.log("== Walters Frage fertig: nur noch Fragen des Hauptkontos offen");
+r = await api("DELETE", `/api/doc/${docW}/asks/${aw}`, { key: WK });
+ok(r.status === 200, "Walters Frage gelöscht", r);
+const h2 = socket("/api/asks/ws");
+await h2.opened;
+await sleep(500);
+ok(appW.hints() === beforeW + 1, "der Helfer kommt wieder: Walters App ohne offene Frage hört nichts", appW.msgs);
+ok(appA.hints() > before + 1, "die des Hauptkontos schon", appA.msgs);
+h2.ws.close();
+await sleep(300);
 
 // Aufräumen: die eigenen Fragen löschen, Konto weg
 for (const [d, id] of [[docA, a1], [docB, a2], ["lernwoerter", lern]]) await api("DELETE", `/api/doc/${d}/asks/${id}`);
-await api("DELETE", `/api/doc/${docW}/asks/${aw}`, { key: WK });
 await api("DELETE", `/api/konten/${W}`);
 for (const s of [appA, appB, appW, guest]) s.ws.close();
 console.log(`\n${passes} ok, ${failures} FAIL`);

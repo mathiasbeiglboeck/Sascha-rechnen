@@ -6,7 +6,9 @@ import Foundation
 /// Der Helfer am Mac schätzt es aus den Dauern früherer Antworten derselben Art und seiner Warteschlange
 /// (claude-fragen/prognose.mjs) und meldet es dem Server; die App holt es (GET /api/asks/prognose) für alle offenen
 /// Fragen dieses Kontos, gleich in welchem Dokument (ohne Lernwörter und Vokabelfotos). Die eigene Zeile am iPad zeigt
-/// links von WLAN und Akku, wann die letzte voraussichtlich fertig ist (StatusLine). Nur in Mathias' App
+/// links von WLAN und Akku, wann die letzte voraussichtlich fertig ist (StatusLine). Seit 19.12. abends auch in Walters
+/// App (Mathias: „I would not leave out voice, the countdown, and the talk mode for him“): Sein Konto bekommt die
+/// Prognose seiner eigenen Fragen, ein Server von davor antwortet ihm 403
 @MainActor
 final class ClaudeCountdown: ObservableObject {
     struct Entry: Decodable {
@@ -36,15 +38,15 @@ final class ClaudeCountdown: ObservableObject {
     private var task: Task<Void, Never>?
     private var again = false
     private var lastFetch = Date.distantPast
-    /// Server ohne Prognose (vor dem 19.12.) oder ein Konto ohne: bis dahin nicht fragen
+    /// Server ohne Prognose (vor dem 19.12.; für Konten wie Walters vor dem 20.12.): bis dahin nicht fragen
     private var unsupportedUntil = Date.distantPast
 
     init(sync: SyncEngine) {
         self.sync = sync
     }
 
-    /// Nicht in Walters App (sein Konto bekommt keine Prognose)
-    static var enabled: Bool { !Edition.isWalter }
+    /// In beiden Ausgaben (Walters seit 19.12. abends)
+    static var enabled: Bool { true }
 
     /// Den Stand holen. force: auf einen Hinweis hin (neue Prognose, Fragen geändert, eigene Frage hochgeladen, die
     /// App kommt nach vorn); sonst höchstens alle 10 s (mehrere Zeilen sehen regelmäßig nach)
@@ -75,9 +77,10 @@ final class ClaudeCountdown: ObservableObject {
             let mid = sent.addingTimeInterval(received.timeIntervalSince(sent) / 2).timeIntervalSince1970
             apply(r, skew: r.now - mid)
         } catch SyncError.http(let code, _) where code == 404 || code == 403 {
-            // Ein Server ohne Prognose (404) oder ein Konto ohne (403): nichts zeigen, später wieder fragen
+            // Ein Server ohne Prognose (404) oder einer, der sie Konten noch nicht gibt (403): nichts zeigen, in 10 Minuten
+            // wieder fragen (nach einem Server-Update kommt sie so bald von selbst)
             lastFetch = Date()
-            unsupportedUntil = Date().addingTimeInterval(code == 404 ? 600 : 3600)
+            unsupportedUntil = Date().addingTimeInterval(600)
             apply(Response(now: 0, helper: true, asks: []), skew: 0)
         } catch {
             // Kein Netz: den Stand behalten, er zählt weiter herunter

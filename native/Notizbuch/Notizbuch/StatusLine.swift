@@ -27,7 +27,7 @@ struct StatusLine: View {
     var onClock: (() -> Void)? = nil
     var onDate: (() -> Void)? = nil
     var onDevice: (() -> Void)? = nil
-    /// Countdown für die offenen Fragen an Claude (nil: keiner, etwa in Walters App)
+    /// Countdown für die offenen Fragen an Claude (nil: keiner)
     var countdown: ClaudeCountdown? = nil
     /// Antippen des Countdowns: der ganze Satz („2 questions open · last answer in about 4 min“) als Hinweis
     var onCountdown: ((String) -> Void)? = nil
