@@ -164,6 +164,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = BetterNotes;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "The camera photographs paper notes so that Claude can type their text into your documents.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To ask Claude by voice: the microphone hears what you say about the spot you circled.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Turns what you say about the circled spot into text, so that it can go to Claude with the spot.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -196,6 +198,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = BetterNotes;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "The camera photographs paper notes so that Claude can type their text into your documents.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To ask Claude by voice: the microphone hears what you say about the spot you circled.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Turns what you say about the circled spot into text, so that it can go to Claude with the spot.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

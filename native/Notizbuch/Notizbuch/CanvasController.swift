@@ -89,6 +89,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private let lassoTracker = LassoTracker()
     /// Der zuletzt gezogene Weg des Lassos (Seitenpunkte)
     private var lassoPath: LassoPath?
+    /// Ask per Sprache (Wunsch 19.12.): das offene Feld zum Sprechen, seine Stelle und die Aufnahme
+    private var voice: VoiceSession?
     /// Rechteck des vorigen Lassos (Seitenpunkte), wenn ein gerader Zug danach seine Auswahl verschob (lassoEnded):
     /// Seine Größe taugt noch, um die Liste neben die verschobene Auswahl zu legen; sonst nichts
     private var movedLasso: CGRect?
@@ -436,6 +438,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             warmUpIDs()
         }
         applyTool()
+        // Das Feld zum Sprechen wieder neben seine Stelle
+        if voice != nil { placeVoicePanel() }
     }
 
     /// PencilKit behält beim Drehen die alten Kacheln der Tinte; nach der Animation neu aufbauen lassen
@@ -555,6 +559,8 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
     private func detach() {
         guard !detached else { return }
         detached = true
+        // Ask per Sprache: Feld zu, Mikrofon aus (was schon gewählt ist, geht trotzdem hinaus)
+        endVoice()
         syncTimer?.invalidate()
         syncTimer = nil
         socket?.cancel(with: .goingAway, reason: nil)
@@ -1130,6 +1136,7 @@ final class CanvasController: UIViewController, PKCanvasViewDelegate, UIPencilIn
             if mode != before || viewOnly != self.viewOnly { photoPlacementInterrupted(apply: false) }
         }
         self.viewOnly = viewOnly
+        if viewOnly { endVoice() }
         inkColor = color
         inkWidth = width
         inkFine = fine
@@ -2820,6 +2827,23 @@ extension CanvasController {
 /// (UIKits Menü)
 fileprivate typealias AskMenuEntry = (effort: String, mode: String?, title: String, short: String, symbol: String)
 
+/// Ask per Sprache (Wunsch 19.12.): die umkreiste Stelle, die Aufnahme und das Feld dazu, solange es offen ist
+@MainActor
+fileprivate final class VoiceSession {
+    /// Das Lasso (Seitenpunkte); ein neues, während das Feld offen ist, wird die Stelle
+    var lasso: LassoPath
+    let input: VoiceInput
+    let panel: VoicePanel
+    /// Er hat gewählt: Das Letzte wird noch erkannt, dann geht es hinaus
+    var sending = false
+
+    init(lasso: LassoPath, input: VoiceInput, panel: VoicePanel) {
+        self.lasso = lasso
+        self.input = input
+        self.panel = panel
+    }
+}
+
 extension CanvasController: UIGestureRecognizerDelegate {
     /// Seitenstand dieses Dokuments jetzt (ms; 0 = nie Seiten geändert)
     private var currentPagesVersion: Int { store.documents.first { $0.id == doc.id }?.pagesVersion ?? 0 }
@@ -2851,6 +2875,8 @@ extension CanvasController: UIGestureRecognizerDelegate {
                         self?.spaceBelowSelection(from: context)
                     } else if entry.mode == "undo" {
                         self?.undoLastEdit()
+                    } else if entry.mode == "voice" {
+                        self?.startVoice(from: context)
                     } else {
                         self?.askClaude(effort: entry.effort, mode: entry.mode, from: context)
                     }
@@ -2877,6 +2903,11 @@ extension CanvasController: UIGestureRecognizerDelegate {
             return list
         }
         var groups: [[AskMenuEntry]] = []
+        // Ask per Sprache (Wunsch 19.12.): das Mikrofon zuerst; es öffnet das Feld zum Sprechen (beginVoice). Nicht in
+        // Walters App
+        if !walter {
+            groups.append([("quick", "voice", "Ask Claude by Voice", InkCanvasView.voiceShortTitle, "mic.fill")])
+        }
         if latex {
             groups.append([
                 ("quick", "typeset", "Typeset Handwriting into LaTeX", "Typeset", "text.badge.checkmark"),
@@ -3012,8 +3043,9 @@ extension CanvasController: UIGestureRecognizerDelegate {
         #endif
         guard points.count >= 8 else { return }
         lassoPaths += 1
-        // ∞: vor der Flächenprüfung, denn die beiden Schleifen eines ∞ heben sich dort auf
-        if let match = InfinityGesture.detect(raw, scale: s) {
+        // ∞: vor der Flächenprüfung, denn die beiden Schleifen eines ∞ heben sich dort auf. Nicht, solange das Feld zum
+        // Sprechen offen ist (dort zeigt ein Lasso nur die Stelle)
+        if voice == nil, let match = InfinityGesture.detect(raw, scale: s) {
             lassoPath = nil
             lastInfinity = lassoPaths
             infinitiesWaiting.insert(lassoPaths)
@@ -3052,12 +3084,15 @@ extension CanvasController: UIGestureRecognizerDelegate {
             return
         }
         let box = LassoGeometry.bounds(points)
-        lassoPath = LassoPath(points: points, bounds: box, inkPrint: inkPrint(near: box))
+        let newLasso = LassoPath(points: points, bounds: box, inkPrint: inkPrint(near: box))
+        lassoPath = newLasso
         lassoDrawing = (canvas.drawing, k)
         movedLasso = nil
         // Die Liste einer früheren Auswahl taugt nicht mehr als Schätzung, wo die Auswahl liegt (außer der Weg begann auf
         // ihr und hat sie nur verschoben)
         canvas.forgetSelection(unlessStartingAt: pagesView.convert(points[0], to: canvas))
+        // Das Feld zum Sprechen ist offen: Das neue Lasso ist jetzt die Stelle (kein Menü)
+        if let session = voice { return retargetVoice(session, newLasso) }
         // Gleich das Menü der neuen Auswahl, ohne Antippen (Wunsch 9.12.)
         openMenuAfterLasso(path: lassoPaths, start: start)
     }
@@ -3099,8 +3134,10 @@ extension CanvasController: UIGestureRecognizerDelegate {
             }
             guard !self.strokesInLasso(lasso, self.canvas.drawing.strokes).isEmpty else {
                 #if DEBUG
-                NSLog("Asks-Debug: Menü nach dem Lasso: keins, keine Striche im Lasso")
+                NSLog("Asks-Debug: Menü nach dem Lasso: keine Striche im Lasso, Liste ohne Striche")
                 #endif
+                // Wunsch 19.12.: um eine leere Stelle oder nur gedruckten Text eine kurze Liste (Sprechen, Ask)
+                self.showSpotList(lasso)
                 return
             }
             // Mitte oben des Lassos: Dort zeigt PencilKit das Menü der Auswahl auch nach dem Antippen
@@ -3483,6 +3520,240 @@ extension CanvasController: UIGestureRecognizerDelegate {
             }
             e.notes = await spanNotes()
             await PageExport.writeContext(e, span: span, question: page, pv: ask.pv, effort: "quick", to: folder)
+            asks.prepared(id, ask.id)
+        }
+    }
+
+    // MARK: Ask per Sprache (Wunsch 19.12.)
+
+    /// Die Frage an eine umkreiste Stelle ohne Worte (Ask in der Liste ohne Striche), wie beim ∞ für das ganze Lasso
+    private static let spotQuestion = "Was bedeutet die Stelle im pinken Rahmen? Erkläre sie im Zusammenhang der Seite."
+
+    /// „Speak“ in der Liste einer Auswahl: das Feld zum Sprechen für das Lasso dieser Auswahl
+    private func startVoice(from menu: SelectionMenuContext) {
+        let source = menu.space.map { pagesView.convert(menu.sourcePoint, from: $0) }
+        guard let lasso = lassoPath, inkPrint(near: lasso.bounds) == lasso.inkPrint,
+              source.map({ lasso.bounds.insetBy(dx: -120, dy: -120).contains($0) }) ?? true
+        else {
+            onFlashTimed("Please circle the spot with the lasso again", 2.5)
+            return
+        }
+        beginVoice(lasso)
+    }
+
+    /// Wunsch 19.12. („is there a way to also lasso an empty spot (or with just the pdf's text)“): Ein Lasso ohne
+    /// Striche öffnet eine kurze Liste: Speak (das Feld zum Sprechen) und Ask−, Ask, Ask+ (Claude erklärt die Stelle wie
+    /// beim ∞). Die Stelle bleibt umrandet, solange die Liste offen ist. Nur in Mathias' App
+    private func showSpotList(_ lasso: LassoPath) {
+        guard !Edition.isWalter, voice == nil, k > 0, !layout.frames.isEmpty else { return }
+        let frame = layout.frames[layout.page(at: lasso.bounds.midY)]
+        guard InfinityGesture.spot(lasso.bounds, frame: frame) != nil else { return }
+        let speak = UIAction(title: InkCanvasView.voiceShortTitle, image: UIImage(systemName: "mic.fill"),
+                             identifier: InkCanvasView.shortTitleIdentifier(InkCanvasView.voiceShortTitle),
+                             discoverabilityTitle: "Ask Claude by Voice") { [weak self] _ in self?.beginVoice(lasso) }
+        let ask = (askGroups().last ?? []).filter { $0.mode == nil }.map { entry in
+            UIAction(title: entry.short, image: UIImage(systemName: entry.symbol),
+                     identifier: InkCanvasView.shortTitleIdentifier(entry.short),
+                     discoverabilityTitle: entry.title) { [weak self] _ in
+                self?.sendSpotAsk(lasso, said: nil, effort: entry.effort, mode: nil)
+            }
+        }
+        let area = pagesView.convert(lasso.bounds, to: canvas)
+        let shown = canvas.presentSpotPanel([[speak], ask], area: area) { [weak self] in
+            guard let self, self.voice == nil else { return }
+            self.askOverlay.showSpokenSpot(nil)
+        }
+        if shown { askOverlay.showSpokenSpot(lasso.points) }
+    }
+
+    /// Das Feld zum Sprechen neben `lasso` (Seitenpunkte): Mikrofon an, das Gesagte erscheint, ein Eintrag sendet es mit
+    /// der Stelle (sendVoice). Solange es offen ist, geht kein Menü auf, und ein neues Lasso wird die Stelle
+    private func beginVoice(_ lasso: LassoPath) {
+        guard k > 0, !viewOnly, !Edition.isWalter else { return }
+        if let session = voice { return retargetVoice(session, lasso) }
+        guard sync.isConfigured else {
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
+            return
+        }
+        canvas.dismissSelectionMenu("Sprechen")
+        let input = VoiceInput()
+        let hint = isLaTeXDocument
+            ? "Say your question, or what Claude should change here. Then tap Ask or Edit below."
+            : "Say your question, or what Claude should write here. Then tap Ask or Annotate below."
+        let panel = VoicePanel(input: input, sections: voiceSections(), placeholder: hint,
+                               maxWidth: canvas.widestPanel, scale: view.traitCollection.displayScale,
+                               palmGuard: canvas.drawingPolicy == .pencilOnly)
+        panel.onClose = { [weak self] in self?.endVoice() }
+        voice = VoiceSession(lasso: lasso, input: input, panel: panel)
+        canvas.menusPaused = true
+        askOverlay.showSpokenSpot(lasso.points)
+        guard placeVoicePanel() else {
+            endVoice()
+            onFlashTimed("No room for the voice field here", 2.5)
+            return
+        }
+        input.start()
+        #if DEBUG
+        NSLog("Sprache: Feld auf, %@", panel.debugSummary)
+        #endif
+    }
+
+    /// Das Feld neben seine Stelle legen (auch nach dem Drehen oder einem neuen Lasso). false: kein Platz
+    @discardableResult
+    private func placeVoicePanel(animated: Bool = false) -> Bool {
+        guard let session = voice else { return false }
+        return canvas.placeBeside(session.panel, area: pagesView.convert(session.lasso.bounds, to: canvas),
+                                  animated: animated)
+    }
+
+    /// Ein neues Lasso, während das Feld offen ist: Das ist jetzt die Stelle (das Gesagte bleibt)
+    private func retargetVoice(_ session: VoiceSession, _ lasso: LassoPath) {
+        guard !session.sending else { return }
+        session.lasso = lasso
+        askOverlay.showSpokenSpot(lasso.points)
+        placeVoicePanel(animated: true)
+        #if DEBUG
+        NSLog("Sprache: neue Stelle %@", "\(lasso.bounds)")
+        #endif
+    }
+
+    /// Claudes Einträge im Feld: wie in der Liste einer Auswahl (Edit, Suggestion, Annotate, Ask je mit −, +), ohne
+    /// Speak, Typeset, + Space und Undo Edit
+    private func voiceSections() -> [[UIAction]] {
+        askGroups().compactMap { group -> [UIAction]? in
+            let usable = group.filter { !["voice", "typeset", "space", "undo"].contains($0.mode ?? "") }
+            guard !usable.isEmpty else { return nil }
+            return usable.map { entry in
+                UIAction(title: entry.short, image: UIImage(systemName: entry.symbol),
+                         identifier: InkCanvasView.shortTitleIdentifier(entry.short),
+                         discoverabilityTitle: entry.title) { [weak self] _ in
+                    self?.sendVoice(effort: entry.effort, mode: entry.mode)
+                }
+            }
+        }
+    }
+
+    /// Ein Eintrag im Feld: das Letzte fertig erkennen, dann geht das Gesagte mit der Stelle hinaus, auch wenn der Tab
+    /// inzwischen wechselt (ohne weak, wie beim ∞; höchstens gut 4 s). Ohne Worte geht nichts hinaus
+    private func sendVoice(effort: String, mode: String?) {
+        guard let session = voice, !session.sending else { return }
+        session.sending = true
+        session.panel.setBusy(true)
+        Task { @MainActor in
+            let said = await session.input.finish()
+            self.voiceFinished(session, said: said, effort: effort, mode: mode)
+        }
+    }
+
+    private func voiceFinished(_ session: VoiceSession, said: String, effort: String, mode: String?) {
+        let open = voice === session
+        #if DEBUG
+        NSLog("Sprache: fertig erkannt, %ld Zeichen, %@ %@", said.count, mode ?? "ask", effort)
+        #endif
+        guard !said.isEmpty else {
+            // Nichts verstanden: nicht senden. Ist das Feld noch offen, hört es wieder zu
+            guard open else { return }
+            session.sending = false
+            session.panel.setBusy(false)
+            session.input.startOver()
+            onFlashTimed("Nothing was understood – please say it again", 2.5)
+            return
+        }
+        if open { endVoice() }
+        sendSpotAsk(session.lasso, said: said, effort: effort, mode: mode)
+    }
+
+    /// Das Feld zu (✕, gesendet, Tab weg, Nur-Sehen): Mikrofon aus (außer das Letzte wird gerade für das Senden
+    /// erkannt), Menüs wieder wie sonst, PencilKits Auswahl weg
+    private func endVoice() {
+        guard let session = voice else { return }
+        voice = nil
+        if !session.sending { session.input.cancel() }
+        session.panel.dismiss()
+        askOverlay.showSpokenSpot(nil)
+        canvas.menusPaused = false
+        endLassoSelection()
+    }
+
+    /// Frage oder Auftrag zu einer umkreisten Stelle: gesprochen (`said`: steht oben im Bild der Stelle und geht als Text
+    /// mit, Ask.gesprochen) oder ohne Worte Ask aus der Liste ohne Striche (dann wie beim ∞: Claude erklärt die Stelle).
+    /// Die Stelle ist das Lasso (die Markierung steht dort); ihr Bild zeigt sie samt Umgebung mit allem, was dort gedruckt
+    /// oder geschrieben ist, das Bild der Seite das Lasso selbst. JPEG wie beim ∞ (mit Scan oder Foto als Hintergrund
+    /// wäre ein PNG zu groß)
+    private func sendSpotAsk(_ lasso: LassoPath, said: String?, effort: String, mode: String?) {
+        guard k > 0, !layout.frames.isEmpty else { return }
+        guard sync.isConfigured else {
+            onFlashTimed("Set up the server first (gear icon in the library)", 2.5)
+            return
+        }
+        let page = layout.page(at: lasso.bounds.midY)
+        let frame = layout.frames[page]
+        guard let spot = InfinityGesture.spot(lasso.bounds, frame: frame) else {
+            onFlashTimed("The lasso is not on a page", 2)
+            return
+        }
+        let toCanvas = CGAffineTransform(scaleX: k, y: k)
+        let strokes = canvas.drawing.strokes
+        // Ohne Worte muss dort etwas stehen: im PDF meist Gedrucktes, im Notizbuch Geschriebenes
+        if said == nil {
+            let spotArea = spot.offsetBy(dx: frame.minX, dy: frame.minY).applying(toCanvas)
+            guard pdf != nil || strokes.contains(where: { $0.renderBounds.intersects(spotArea) }) else {
+                onFlashTimed("There is nothing in the lasso – tap Speak and say what you mean", 3)
+                return
+            }
+        }
+        let context = InfinityGesture.context(around: spot, pageSize: frame.size)
+        let lassoOnPage = lasso.points.map { CGPoint(x: $0.x - frame.minX, y: $0.y - frame.minY) }
+        // Für die Bilder nur die Striche der Seite und der Seiten um sie (nicht die ganze Zeichnung umrechnen)
+        let span = PageExport.contextSpan(around: page, count: layout.frames.count, effort: effort)
+        let spanArea = layout.frames[span.lowerBound].union(layout.frames[span.upperBound]).applying(toCanvas)
+        let snap = PageExport(frames: layout.frames, pdf: pdf,
+                              ink: PKDrawing(strokes: strokes.filter { $0.renderBounds.intersects(spanArea) })
+                                  .transformed(using: toPage))
+        let pageNotes = settledNotes(pages: page...page), spanNotes = settledNotes(pages: span)
+        var made = Ask(id: UUID().uuidString, status: "local",
+                       anchor: AskAnchor(page: page, x: Double(spot.minX), y: Double(spot.minY),
+                                         w: Double(spot.width), h: Double(spot.height)),
+                       pv: currentPagesVersion, effort: effort, created: Date().timeIntervalSince1970,
+                       from: isPad ? "iPad" : "iPhone", mode: mode)
+        made.gesprochen = said
+        let ask = made
+        // Im Bild steht das Gesagte (sehr Langes gekürzt; ganz geht es als Text mit), sonst die feste Frage
+        let caption = said.map { "„" + ($0.count > 600 ? String($0.prefix(600)) + " …" : $0) + "“" } ?? Self.spotQuestion
+        lassoPath = nil
+        movedLasso = nil
+        // Auswahl aufheben, sobald das Menü weg ist
+        DispatchQueue.main.async { [weak self] in self?.endLassoSelection() }
+        let folder = sync.asks.imageFolder(doc.id, ask.id)
+        let asks = sync.asks, id = doc.id, latex = isLaTeXDocument
+        // Hinweise auch, wenn diese Leinwand inzwischen zu ist (Tab gewechselt)
+        let flash = onFlashTimed
+        Task {
+            let background = BackgroundWork("Frage an Claude vorbereiten")
+            defer { background.end() }
+            var e = snap
+            e.notes = await pageNotes()
+            let export = e
+            do {
+                try await PageExport.run {
+                    let question = export.meaningJPEG(page: page, spot: spot, context: context, caption: caption)
+                    let pageImage = export.askPageJPEG(page: page, lasso: lassoOnPage)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try question.write(to: folder.appendingPathComponent("question.jpg"), options: .atomic)
+                    try pageImage.write(to: folder.appendingPathComponent("page.jpg"), options: .atomic)
+                }
+                asks.add(id, ask, preparing: true)
+                let what = mode == "suggest" ? "Suggestion request"
+                    : mode == "write" && latex ? "Edit request"
+                    : mode == "write" || mode == "annotate" ? "Annotation request" : "Question"
+                let level = effort == "thorough" ? " (thorough)" : effort == "fast" ? " (fast)" : ""
+                flash("\(what) sent to Claude\(level)", 2)
+            } catch {
+                flash("Could not prepare the question: \(error.localizedDescription)", 3)
+                return
+            }
+            e.notes = await spanNotes()
+            await PageExport.writeContext(e, span: span, question: page, pv: ask.pv, effort: effort, to: folder)
             asks.prepared(id, ask.id)
         }
     }
@@ -4819,6 +5090,64 @@ extension CanvasController {
             askClaude(effort: value("effort") ?? "quick", mode: value("mode"),
                       from: SelectionMenuContext(space: nil, sourcePoint: .zero))
             log("ask: Seite \(n), \(onPage.count) Striche")
+        case "/spotlasso":
+            // Ask per Sprache (19.12.): ein Lasso als Rechteck, wie mit dem Pencil gezogen; vorher debug/tool?mode=lasso&edit.
+            // &page= (ab 0, Vorgabe 0), &x=, &y=, &w=, &h= in Seitenpunkten (Vorgabe 120, 160, 220×90). Ohne Striche darin geht
+            // die Liste ohne Striche auf (Speak | Ask− Ask Ask+), mit Strichen die Liste der Auswahl; bei offenem Feld zum
+            // Sprechen wird es die neue Stelle
+            let n = value("page").flatMap { Int($0) } ?? 0
+            guard k > 0, layout.frames.indices.contains(n) else { return log("spotlasso: keine solche Seite") }
+            let frame = layout.frames[n]
+            func number(_ name: String, _ fallback: Double) -> CGFloat { CGFloat(value(name).flatMap { Double($0) } ?? fallback) }
+            let x = frame.minX + number("x", 120), y = frame.minY + number("y", 160)
+            let w = number("w", 220), h = number("h", 90)
+            let corners = [CGPoint(x: x, y: y), CGPoint(x: x + w, y: y), CGPoint(x: x + w, y: y + h), CGPoint(x: x, y: y + h),
+                           CGPoint(x: x, y: y)]
+            var path: [CGPoint] = []
+            for (a, b) in zip(corners, corners.dropFirst()) {
+                for i in 0..<24 {
+                    let t = CGFloat(i) / 24
+                    path.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                }
+            }
+            path.append(corners[0])
+            lassoBegan()
+            lassoEnded(path)
+            log("spotlasso: Seite \(n), \(Int(x - frame.minX)), \(Int(y - frame.minY)), \(Int(w))×\(Int(h)), "
+                + "\(strokesInLasso(LassoPath(points: path, bounds: LassoGeometry.bounds(path), inkPrint: 0), canvas.drawing.strokes).count) Striche darin")
+        case "/spot":
+            // Die offene Liste (auch die ohne Striche): &choose= wählt einen Eintrag (Kürzel wie „Speak“, „Ask+“); ohne: wo
+            // sie liegt und was sie zeigt
+            if let title = value("choose") {
+                return log("spot: \(title) " + (canvas.debugChooseInPanel(title) ? "gewählt" : "nicht in der Liste"))
+            }
+            return log("spot: " + (canvas.debugPanelSummary ?? "keine Liste offen"))
+        case "/voice":
+            // Ask per Sprache (19.12.), ohne Mikrofon prüfen: &script=1 (vor dem Öffnen: kein Mikrofon, der Text kommt von
+            // &say=), &start (Feld für das letzte Lasso), &say=…[&pending=…] (als hätte er das gesagt), &lang=de|en,
+            // &pause, &resume, &again (neu anfangen), &choose=Ask (ein Eintrag im Feld), &cancel (✕). Danach immer:
+            // wo das Feld liegt und was es zeigt
+            let vlog: (String) -> Void = { NSLog("Sprache-Debug: %@", $0) }
+            if let script = value("script") { VoiceInput.debugScripted = script != "0" }
+            if has("start") {
+                guard let lasso = lassoPath else { return vlog("start: kein Lasso (erst debug/spotlasso)") }
+                beginVoice(lasso)
+            }
+            if let said = value("say") { voice?.input.debugSay(said, pending: value("pending") ?? "") }
+            if let lang = value("lang") { voice?.input.setLanguage(lang == "en" ? .english : .german) }
+            if has("pause") { voice?.input.pause() }
+            if has("resume") { voice?.input.resume() }
+            if has("again") { voice?.input.startOver() }
+            if let title = value("choose") {
+                vlog("choose: \(title) " + ((voice?.panel.debugChoose(title) ?? false) ? "gewählt" : "nicht im Feld"))
+            }
+            if has("cancel") { endVoice() }
+            // Nach dieser Runde (das Feld legt sich, der Text erscheint)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                vlog("state: " + (self.voice.map { $0.panel.debugSummary + ($0.sending ? ", sendet" : "") } ?? "kein Feld")
+                     + ", Skript \(VoiceInput.debugScripted ? "an" : "aus")")
+            }
         case "/infinity":
             guard k > 0, let n = value("page").flatMap({ Int($0) }), layout.frames.indices.contains(n) else {
                 return log("infinity: keine solche Seite")

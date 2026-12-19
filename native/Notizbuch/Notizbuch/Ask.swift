@@ -80,6 +80,9 @@ struct Ask: Codable, Identifiable, Equatable {
     var undo: String?
     var undone: Double?
     var undoError: String?
+    /// Ask per Sprache (Wunsch 19.12.): was er zur Stelle gesagt hat, am Gerät in Text umgewandelt. Geht als Text an
+    /// Claude (ein Server ohne das Feld übergeht es; der Text steht auch oben im Bild der Stelle)
+    var gesprochen: String?
 
     // Nur auf diesem Gerät
     /// Die Antwort wurde hier schon angesehen
@@ -970,6 +973,8 @@ final class AskStore: ObservableObject {
                 if r.isAnswered, l.isAnswered, l.answer == r.answer { r.seen = l.seen }
                 // Wohin die Sprechblase hier gezogen wurde, weiß nur dieses Gerät
                 r.markAt = l.markAt
+                // Was er gesagt hat: Ein Server ohne das Feld schickt es nicht zurück
+                if r.gesprochen == nil { r.gesprochen = l.gesprochen }
                 // Mit „Remove Claude's Marks“ weggeräumt, auch. Nicht, wenn sie inzwischen wieder wartet (etwa „Undo
                 // Edit“ auf einem anderen Gerät): Dann ist sie wieder da und wird nicht gelöscht
                 if l.cleared == true, !r.isWaiting { r.cleared = true }

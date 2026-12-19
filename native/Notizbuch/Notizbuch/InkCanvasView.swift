@@ -56,6 +56,9 @@ final class InkCanvasView: PKCanvasView {
     var onPanelHover: ((Bool) -> Void)?
     /// Bis dahin kein Menü: Gleich nach einem ∞ mit dem Lasso fragt CanvasController Claude selbst
     var menuBlockedUntil = Date.distantPast
+    /// Kein Menü, solange das Feld zum Sprechen offen ist (Ask per Sprache, CanvasController): Ein neues Lasso zeigt dann
+    /// nur, worum es geht
+    var menusPaused = false
 
     /// Das Menü einer Auswahl mit allen Einträgen, solange es offen ist (siehe presentSelectionPanel)
     private var panel: SelectionMenuPanel?
@@ -67,6 +70,8 @@ final class InkCanvasView: PKCanvasView {
     private var panelAnchor: (point: CGPoint, area: CGRect, touchArea: CGRect)?
     /// Zählt jedes Öffnen und Schließen: Eine Liste, die noch auf ihre Runde wartet, geht danach nicht mehr auf
     private var panelRequest = 0
+    /// Wenn die offene Liste zugeht (Liste ohne Striche, presentSpotPanel): ihr Umriss der Stelle verschwindet dann
+    private var panelClosed: (() -> Void)?
     /// Eine Berührung auf der Auswahl hat die Liste geschlossen: wann, an welcher Auswahl (Quelle in PencilKits innerer
     /// Fläche) und wo eine Berührung als auf ihr zählte (Koordinaten dieser Fläche), siehe presentSelectionPanel
     private var panelClosedByTouch: (time: Date, source: CGPoint, area: CGRect)?
@@ -260,6 +265,94 @@ final class InkCanvasView: PKCanvasView {
 
     /// Ist die Liste einer Auswahl gerade offen?
     var isShowingSelectionPanel: Bool { panel != nil }
+
+    // MARK: Ask per Sprache (Wunsch 19.12.)
+
+    /// Die Liste für ein Lasso ohne Striche (eine leere Stelle oder nur gedruckter Text, Wunsch 19.12.: „is there a way to
+    /// also lasso an empty spot … so that one doesn't need to paint something“): Sprechen und Ask. PencilKit hat dann
+    /// keine Auswahl und kein Menü; die Liste geht neben dem Lasso auf (`area`, Koordinaten dieser Fläche) und schließt
+    /// wie die Liste einer Auswahl (Berührung daneben, Scrollen, anderes Werkzeug). `onClose`: sobald sie zu ist, gleich
+    /// warum (auch nach einer Wahl, vor deren Handler). false: Sie geht nicht auf (passt nicht, Menüs gesperrt, Nur-Sehen)
+    func presentSpotPanel(_ sections: [[UIAction]], area: CGRect, onClose: @escaping () -> Void) -> Bool {
+        guard let window, let host = superview, editingAllowed, panel == nil, !menusPaused,
+              Date() >= menuBlockedUntil, !sections.isEmpty else { return false }
+        let region = visibleRegion(in: host)
+        let widest: CGFloat = host.traitCollection.userInterfaceIdiom == .pad ? 720 : 520
+        let list = SelectionMenuPanel(sections: sections, maxWidth: min(widest, max(region.width, 0)),
+                                      scale: host.traitCollection.displayScale)
+        guard list.bounds.width <= region.width, list.bounds.height <= region.height else {
+            Self.debugLog("Liste ohne Striche passt nicht (\(list.bounds.size) in \(region.size))")
+            return false
+        }
+        closePanel(animated: false, reason: "Stelle ohne Striche")
+        panelRequest += 1
+        let point = CGPoint(x: area.midX, y: area.minY)
+        list.frame = Self.onPixels(Self.place(list.bounds.size, near: convert(point, to: host),
+                                              avoiding: convert(area, to: host), within: region),
+                                   scale: host.traitCollection.displayScale)
+        list.onChoose = { [weak self, weak list] action in
+            guard let self, let list, self.panel === list else { return }
+            self.closePanel(animated: true, reason: "gewählt: \(action.title)")
+            DispatchQueue.main.async { action.performWithSender(nil, target: nil) }
+        }
+        list.onHover = { [weak self] hovering in self?.onPanelHover?(hovering) }
+        list.onEscape = { [weak self] in self?.dismissSelectionMenu("VoiceOver") }
+        list.palmGuard = drawingPolicy == .pencilOnly
+        host.addSubview(list)
+        panel = list
+        // Keine Quelle von PencilKit: Eine Berührung auf der Stelle schließt die Liste und hält danach nichts zu
+        panelSource = nil
+        panelAnchor = (point, area, area)
+        panelClosed = onClose
+        watchTouches(in: window)
+        list.alpha = 0
+        UIView.animate(withDuration: 0.12) { list.alpha = 1 }
+        UIAccessibility.post(notification: .layoutChanged, argument: list.firstButton)
+        Self.debugLog("Liste ohne Striche bei \(list.frame): "
+                      + sections.map { $0.map { Self.shortTitle(of: $0) ?? $0.title }.joined(separator: " | ") }
+                          .joined(separator: " ‖ "))
+        return true
+    }
+
+    /// Legt `view` (das Feld zum Sprechen) neben die Stelle `area` (Koordinaten dieser Fläche), wie die Liste einer
+    /// Auswahl: darüber, sonst darunter oder daneben, ganz zu sehen. false: Es passt nicht auf den Bildschirm
+    func placeBeside(_ view: UIView, area: CGRect, animated: Bool = false) -> Bool {
+        guard let host = superview else { return false }
+        let region = visibleRegion(in: host)
+        guard view.bounds.width <= region.width, view.bounds.height <= region.height else { return false }
+        let point = CGPoint(x: area.midX, y: area.minY)
+        let frame = Self.onPixels(Self.place(view.bounds.size, near: convert(point, to: host),
+                                             avoiding: convert(area, to: host), within: region),
+                                  scale: host.traitCollection.displayScale)
+        if view.superview !== host {
+            host.addSubview(view)
+            view.frame = frame
+            view.alpha = 0
+            UIView.animate(withDuration: 0.12) { view.alpha = 1 }
+        } else if frame != view.frame {
+            if animated { UIView.animate(withDuration: 0.2) { view.frame = frame } } else { view.frame = frame }
+        }
+        return true
+    }
+
+    /// Wie breit das Feld zum Sprechen höchstens sein darf (der sichtbare Teil der Fläche, am iPad höchstens 720)
+    var widestPanel: CGFloat {
+        guard let host = superview else { return 0 }
+        let widest: CGFloat = host.traitCollection.userInterfaceIdiom == .pad ? 720 : 520
+        return min(widest, max(visibleRegion(in: host).width, 0))
+    }
+
+    #if DEBUG
+    /// debug/spot?choose=…: in der offenen Liste einen Eintrag wählen (sein Kürzel oder Titel)
+    func debugChooseInPanel(_ title: String) -> Bool {
+        panel?.debugChoose(title) ?? false
+    }
+
+    /// Fürs Protokoll: die offene Liste (wo, welche Einträge), nil: keine
+    var debugPanelSummary: String? {
+        panel.map { "Liste bei \($0.frame): \($0.debugTitles)" }
+    }
+    #endif
 
     /// Ein neues Lasso wurde gezogen (CanvasController): Die Auswahl der vorigen Liste taugt nicht mehr als Schätzung.
     /// Begann sein Weg auf ihr (`start`, Koordinaten dieser Fläche), hat er sie nur verschoben (ein Zug mit etwas Bogen
@@ -592,6 +685,9 @@ final class InkCanvasView: PKCanvasView {
         self.panel = nil
         panelSource = nil
         panelAnchor = nil
+        let closed = panelClosed
+        panelClosed = nil
+        closed?()
         panel.isUserInteractionEnabled = false
         panel.onHover = nil
         // Schwebte der Pencil eben über ihr, endet das mit ihr (sonst bliebe die Seite fest)
@@ -633,7 +729,7 @@ final class InkCanvasView: PKCanvasView {
     /// (siehe installMenuFilter). `point`: Mitte oben der Auswahl, Koordinaten dieser Fläche. `done` meldet genau einmal,
     /// ob ein Menü aufging; false auch, wenn gerade keins aufgehen darf (Nur-Sehen, kein Lasso, nach einem ∞, schon offen)
     func openSelectionMenu(at point: CGPoint, done: @escaping (Bool) -> Void) {
-        guard window != nil, editingAllowed, tool is PKLassoTool, panel == nil, Date() >= menuBlockedUntil,
+        guard window != nil, editingAllowed, tool is PKLassoTool, panel == nil, Date() >= menuBlockedUntil, !menusPaused,
               let menu = pencilKitEditMenu(), let space = menu.view
         else { return done(false) }
         let request = AutoMenuRequest(source: convert(point, to: space), space: space, done: done)
@@ -718,8 +814,8 @@ final class InkCanvasView: PKCanvasView {
             // Gleich nach einem ∞ auch nicht (PencilKit hat seines oben trotzdem gebaut, sein Zustand ist wie sonst). Das
             // leere Menü gleich schließen, sonst schlösse das nächste Tippen auf die Auswahl nur dieses (siehe
             // presentSelectionPanel)
-            if let ink = canvas as? InkCanvasView, Date() < ink.menuBlockedUntil {
-                auto?.finish(false, "gesperrt nach ∞")
+            if let ink = canvas as? InkCanvasView, ink.menusPaused || Date() < ink.menuBlockedUntil {
+                auto?.finish(false, ink.menusPaused ? "gesperrt beim Sprechen" : "gesperrt nach ∞")
                 dismissSoon(interaction as? UIEditMenuInteraction)
                 return UIMenu(children: [])
             }
@@ -913,6 +1009,12 @@ final class InkCanvasView: PKCanvasView {
 
     private static let shortTitlePrefix = "de.beiglboeck.notizbuch.kurz."
 
+    /// Ask per Sprache (Wunsch 19.12.): das Kürzel des Eintrags, der das Feld zum Sprechen öffnet
+    static let voiceShortTitle = "Speak"
+
+    /// Kürzel, die die Liste als Symbol zeigt statt als Text
+    static let shortSymbols: [String: String] = [voiceShortTitle: "mic.fill"]
+
     /// Das Symbol für einen von PencilKits Einträgen, an seinem Titel erkannt (sie tragen zufällige Kennungen):
     /// Ausschneiden, Kopieren, Löschen, Duplizieren, Einsetzen. nil für andere, die Liste zeigt dann den Titel
     fileprivate static func symbolName(for title: String) -> String? {
@@ -991,8 +1093,9 @@ private final class AutoMenuRequest {
 /// ihrem Titel; Bedienungshilfen lesen immer den vollen Titel. Zwischen zwei Abschnitten liegt ein breiterer Strich.
 /// Passt nicht alles in eine Reihe (`maxWidth`: große Schrift, schmales iPhone), beginnt ein Abschnitt, der nicht mehr
 /// daneben passt, eine neue Reihe, und ein Abschnitt, der allein zu breit ist, bricht um. Die Liste liegt in der Ansicht
-/// über der Fläche, nicht in ihr: PencilKits Gesten (Lasso, Schreiben, Scrollen) sehen keine Berührung darin
-private final class SelectionMenuPanel: UIView {
+/// über der Fläche, nicht in ihr: PencilKits Gesten (Lasso, Schreiben, Scrollen) sehen keine Berührung darin. Dieselben
+/// Reihen zeigt auch das Feld zum Sprechen (VoicePanel, `plain`: ohne eigenen Hintergrund)
+final class SelectionMenuPanel: UIView {
     /// Ein Eintrag wurde angetippt
     var onChoose: ((UIAction) -> Void)?
     /// Der Pencil schwebt über der Liste (true) oder nicht mehr (false); ein Zeiger zählt nicht
@@ -1010,6 +1113,8 @@ private final class SelectionMenuPanel: UIView {
     private(set) var isHovered = false
     private var hoverEnded = Date.distantPast
     private var buttons: [SelectionMenuButton] = []
+    /// Die Einträge in der Reihenfolge der Knöpfe
+    private var actions: [UIAction] = []
     /// Wird gerade ein Eintrag gedrückt?
     var isPressingButton: Bool { buttons.contains { $0.isTracking } }
 
@@ -1026,19 +1131,26 @@ private final class SelectionMenuPanel: UIView {
         var startsSection = true
     }
 
+    /// Ohne eigenen Hintergrund und Schatten (im Feld zum Sprechen)
+    private let plain: Bool
+
     /// `scale`: Bildpunkte je Punkt. Feine Striche sind einen Bildpunkt breit, und alles liegt auf ganzen Bildpunkten
-    /// (scharf)
-    init(sections: [[UIAction]], maxWidth: CGFloat, scale: CGFloat) {
+    /// (scharf). `plain`: ohne eigenen Hintergrund und Schatten (im Feld zum Sprechen, VoicePanel); `minWidth`: so breit
+    /// wird die Liste mindestens (die Einträge teilen sich den Rest)
+    init(sections: [[UIAction]], maxWidth: CGFloat, scale: CGFloat, plain: Bool = false, minWidth: CGFloat = 0) {
+        self.plain = plain
         super.init(frame: .zero)
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.2
-        layer.shadowRadius = 16
-        layer.shadowOffset = CGSize(width: 0, height: 4)
         let background = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
-        background.layer.cornerRadius = Self.cornerRadius
-        background.layer.cornerCurve = .continuous
-        background.clipsToBounds = true
-        addSubview(background)
+        if !plain {
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.2
+            layer.shadowRadius = 16
+            layer.shadowOffset = CGSize(width: 0, height: 4)
+            background.layer.cornerRadius = Self.cornerRadius
+            background.layer.cornerCurve = .continuous
+            background.clipsToBounds = true
+            addSubview(background)
+        }
 
         // Jeder Eintrag so schmal, wie sein Inhalt es erlaubt (gemessen, solange er noch für sich steht), mindestens 44,
         // alle so hoch wie der höchste. Einer, der allein breiter als die ganze Liste wäre (ein sehr langer Titel), wird
@@ -1063,14 +1175,15 @@ private final class SelectionMenuPanel: UIView {
             sectionButtons.append(row)
         }
         buttons = sectionButtons.flatMap { $0 }
+        actions = sections.filter { !$0.isEmpty }.flatMap { $0 }
         firstButton = buttons.first
 
         let pixel = 1 / max(scale, 1)
         let thin = pixel, wide: CGFloat = 6
         let lines = Self.arrange(widths, maxWidth: limit, thin: thin, wide: wide)
         lineCount = lines.count
-        let width = lines.map(\.width).max() ?? 0
-        let content = background.contentView
+        let width = max(lines.map(\.width).max() ?? 0, min(minWidth, limit))
+        let content = plain ? self : background.contentView
         func separator(_ frame: CGRect, wide isWide: Bool) {
             let line = UIView(frame: frame)
             line.backgroundColor = UIColor.label.withAlphaComponent(isWide ? 0.08 : 0.18)
@@ -1104,10 +1217,27 @@ private final class SelectionMenuPanel: UIView {
             y += height
         }
         frame = CGRect(x: 0, y: 0, width: width, height: y)
-        background.frame = bounds
-        background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if !plain {
+            background.frame = bounds
+            background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
     }
+
+    #if DEBUG
+    /// debug/voice?choose=…, debug/spot?choose=…: einen Eintrag wählen wie mit dem Pencil (sein Kürzel oder Titel)
+    func debugChoose(_ title: String) -> Bool {
+        guard let action = actions.first(where: { InkCanvasView.shortTitle(of: $0) == title || $0.title == title })
+        else { return false }
+        onChoose?(action)
+        return true
+    }
+
+    /// Die Kürzel (sonst Titel) der Einträge, je Abschnitt
+    var debugTitles: String {
+        actions.map { InkCanvasView.shortTitle(of: $0) ?? $0.title }.joined(separator: " ")
+    }
+    #endif
 
     required init?(coder: NSCoder) { fatalError("init(coder:) wird nicht verwendet") }
 
@@ -1181,7 +1311,7 @@ private final class SelectionMenuPanel: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: Self.cornerRadius).cgPath
+        if !plain { layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: Self.cornerRadius).cgPath }
     }
 }
 
@@ -1203,7 +1333,9 @@ private final class SelectionMenuButton: UIButton {
         // gemessen, bevor sie im Fenster liegt). Ohne seine Einzüge (alignmentRectInsets) rechnet Auto Layout mit dem
         // ganzen Bild: Mit ihnen ragte es bei sehr großer Schrift unten über den Rand der Leiste (27.11.)
         var symbol: UIImage?
-        if short == nil, let name = InkCanvasView.symbolName(for: action.title) {
+        // Ein Kürzel mit Symbol (Sprechen, Wunsch 19.12.) zeigt das Symbol in Blau
+        let shortSymbol = short.flatMap { InkCanvasView.shortSymbols[$0] }
+        if let name = shortSymbol ?? (short == nil ? InkCanvasView.symbolName(for: action.title) : nil) {
             let config = UIImage.SymbolConfiguration(font: body.scaledFont(for: UIFont.systemFont(ofSize: 17)),
                                                      scale: .large)
             symbol = UIImage(systemName: name, withConfiguration: config)?
@@ -1213,7 +1345,7 @@ private final class SelectionMenuButton: UIButton {
         var size: [NSLayoutConstraint] = []
         if let symbol {
             let icon = UIImageView(image: symbol)
-            icon.tintColor = color
+            icon.tintColor = shortSymbol != nil && enabled ? Palette.blue : color
             icon.contentMode = .center
             // Alle Symbole gleich breit: Die Reihe wirkt ruhiger
             let side = icon.widthAnchor.constraint(equalToConstant: ceil(body.scaledValue(for: 26)))

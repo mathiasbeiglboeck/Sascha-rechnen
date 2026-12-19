@@ -58,6 +58,11 @@ struct AnswerCard: View {
         VStack(alignment: .leading, spacing: 0) {
             header(ask)
             Divider()
+            // Ask per Sprache (Wunsch 19.12.): was er gesagt hat, so wie das Gerät es verstanden hat
+            if let said = ask?.gesprochen, !said.isEmpty {
+                spoken(said)
+                Divider()
+            }
             content(ask)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -186,6 +191,24 @@ struct AnswerCard: View {
         } else {
             message("This mark no longer exists.", hint: nil, color: .secondary)
         }
+    }
+
+    private func spoken(_ said: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "mic.fill")
+                .font(.callout)
+                .foregroundStyle(Color.paletteBlue)
+                .accessibilityHidden(true)
+            Text("„\(said)“")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(4)
+                .textSelection(.enabled)
+                .accessibilityLabel("You said: \(said)")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func waiting(_ title: String, note: String?, spinning: Bool) -> some View {

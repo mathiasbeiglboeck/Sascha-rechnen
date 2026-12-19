@@ -27,6 +27,9 @@ final class AskOverlay: UIView {
     private var scale: CGFloat = 0
     private var highlighted: String?
     private let highlight = CAShapeLayer()
+    /// Ask per Sprache (Wunsch 19.12.): das Lasso, um das er gerade spricht oder dessen Liste offen ist, in Seitenpunkten
+    private var spokenSpot: [CGPoint]?
+    private let spokenOutline = CAShapeLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -39,6 +42,14 @@ final class AskOverlay: UIView {
         highlight.lineDashPattern = [5, 4]
         highlight.isHidden = true
         layer.addSublayer(highlight)
+        // Pink wie die Stelle in den Bildern für Claude; gestrichelt, die Striche wandern, solange es zu sehen ist
+        spokenOutline.fillColor = UIColor(red: 1, green: 0.12, blue: 0.56, alpha: 0.05).cgColor
+        spokenOutline.strokeColor = UIColor(red: 1, green: 0.12, blue: 0.56, alpha: 0.85).cgColor
+        spokenOutline.lineWidth = 2
+        spokenOutline.lineJoin = .round
+        spokenOutline.lineDashPattern = [7, 5]
+        spokenOutline.isHidden = true
+        layer.addSublayer(spokenOutline)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) wird nicht verwendet") }
@@ -105,6 +116,40 @@ final class AskOverlay: UIView {
             placed.append(f)
         }
         updateHighlight()
+        updateSpokenSpot()
+    }
+
+    /// Ask per Sprache (Wunsch 19.12.): die umkreiste Stelle zeigen, solange ihre Liste oder das Feld zum Sprechen offen
+    /// ist (nach einem Lasso ohne Striche zeigt PencilKit nichts mehr davon). `points`: das Lasso in Seitenpunkten; nil:
+    /// nicht mehr zeigen
+    func showSpokenSpot(_ points: [CGPoint]?) {
+        spokenSpot = points
+        updateSpokenSpot()
+    }
+
+    private func updateSpokenSpot() {
+        guard let points = spokenSpot, points.count > 2, scale > 0 else {
+            spokenOutline.removeAnimation(forKey: "wandern")
+            spokenOutline.isHidden = true
+            return
+        }
+        let path = CGMutablePath()
+        path.addLines(between: points.map { CGPoint(x: $0.x * scale, y: $0.y * scale) })
+        path.closeSubpath()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spokenOutline.path = path
+        spokenOutline.isHidden = false
+        CATransaction.commit()
+        if spokenOutline.animation(forKey: "wandern") == nil {
+            let march = CABasicAnimation(keyPath: "lineDashPhase")
+            march.fromValue = 0
+            march.toValue = -24
+            march.duration = 0.9
+            march.repeatCount = .infinity
+            spokenOutline.add(march, forKey: "wandern")
+        }
+        if layer.sublayers?.last !== spokenOutline { layer.addSublayer(spokenOutline) }
     }
 
     // MARK: Ziehen (Wunsch 13.12.)
