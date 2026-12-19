@@ -263,8 +263,8 @@ plutil -extract NSCameraUsageDescription raw $A
 cp -R $X $OUT/ && cp $W/*.log $OUT/
 ```
 
-Expected: exit 0, the five values in the comments, and three English sentences (none missing). Keep `$W`: step 10
-uploads from `$N`.
+Expected: exit 0, the five values in the comments, and three English sentences (none missing; since build 403 the
+camera one names "paper notes, boards and slides"). Keep `$W`: step 10 uploads from `$N`.
 
 ## 7. Report
 
