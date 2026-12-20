@@ -126,7 +126,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             show("⏳", "Starting the Fotoschau helper …", button: nil, action: nil)
             HelperService.ensureRunning()
         } else if !status.trusted {
-            show("⚠️", "One step left: switch on “Fotoschau” under Privacy & Security → Accessibility.",
+            show("⚠️", "One step left: switch on “Fotoschau Helper” under Privacy & Security → Accessibility.",
                  button: "Open Settings") {
                 HelperService.openAccessibilitySettings()
             }

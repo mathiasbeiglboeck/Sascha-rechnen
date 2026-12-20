@@ -33,12 +33,11 @@ Während der Zuschneide-Rahmen offen ist, tut ⌫ nichts.
 ## Return im Finder
 
 Das erledigt ein kleiner Helfer ohne Fenster („Fotoschau Helper“, liegt in der App unter
-`Contents/Library/LoginItems`, startet bei der Anmeldung). macOS rechnet seine Anfragen
-Fotoschau selbst zu, darum heißen die Einträge in den Einstellungen „Fotoschau“. Einmalig
-braucht es zwei Erlaubnisse, die nur Mathias geben kann:
+`Contents/Library/LoginItems`, startet bei der Anmeldung). Einmalig braucht es zwei
+Erlaubnisse, die nur Mathias geben kann:
 
-1. **Bedienungshilfen** (Privacy & Security → Accessibility): „Fotoschau“ einschalten.
-   Damit sieht der Helfer die Return-Taste.
+1. **Bedienungshilfen** (Privacy & Security → Accessibility): „Fotoschau Helper“ einschalten
+   (der Eintrag gehört dem Helfer selbst). Damit sieht er die Return-Taste.
 2. **Automation**: Die Frage „“Fotoschau” wants access to control “Finder”“ mit „Allow“
    beantworten (später: Privacy & Security → Automation → Fotoschau → Finder). Damit fragt
    der Helfer den Finder, welche Dateien markiert sind. Dafür muss die Haupt-App
