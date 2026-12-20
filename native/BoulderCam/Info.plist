@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>BoulderCam verbindet zwei Geräte direkt miteinander: eines filmt, das andere zeigt das Bild.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_bouldercam._tcp</string>
+		<string>_bouldercam._udp</string>
+	</array>
+</dict>
+</plist>
