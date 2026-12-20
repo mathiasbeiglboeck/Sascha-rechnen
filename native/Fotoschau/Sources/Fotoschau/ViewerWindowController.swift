@@ -1,0 +1,456 @@
+import AppKit
+
+/// The viewer window: thumbnails on the left, the photo on the right.
+/// ⌘F (or the green button) switches to full screen with the photo alone, Esc goes back.
+final class ViewerWindowController: NSWindowController, NSWindowDelegate {
+    private let splitController = NSSplitViewController()
+    let sidebar = ThumbnailSidebarController()
+    let stage = StageViewController()
+    private var sidebarItem: NSSplitViewItem!
+    private var keyMonitor: Any?
+    private let pipeline = ImagePipeline.shared
+
+    private(set) var photos: [Photo] = []
+    private(set) var index = 0
+    private var generation = 0
+    /// Unedited preview and full image of the current photo.
+    private(set) var basePreview: CGImage?
+    private var baseFull: CGImage?
+    private var fullLoadWork: DispatchWorkItem?
+    private(set) var cropEditor: CropEditorView?
+    private var infoMode: InfoOverlayView.Mode {
+        get { InfoOverlayView.Mode(rawValue: UserDefaults.standard.integer(forKey: "infoMode")) ?? .off }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "infoMode") }
+    }
+
+    var onClose: (() -> Void)?
+
+    var current: Photo? {
+        photos.indices.contains(index) ? photos[index] : nil
+    }
+
+    var isFullScreen: Bool {
+        window?.styleMask.contains(.fullScreen) ?? false
+    }
+
+    init() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "Fotoschau"
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.tabbingMode = .disallowed
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.backgroundColor = .black
+        window.appearance = NSAppearance(named: .darkAqua)
+        super.init(window: window)
+        window.delegate = self
+
+        sidebarItem = NSSplitViewItem(viewController: sidebar)
+        sidebarItem.canCollapse = true
+        sidebarItem.minimumThickness = 120
+        sidebarItem.maximumThickness = 320
+        sidebarItem.holdingPriority = NSLayoutConstraint.Priority(rawValue: 260)
+        let stageItem = NSSplitViewItem(viewController: stage)
+        stageItem.minimumThickness = 560
+        splitController.addSplitViewItem(sidebarItem)
+        splitController.addSplitViewItem(stageItem)
+        splitController.splitView.dividerStyle = .thin
+        window.contentViewController = splitController
+
+        // Size after the content view controller is set (it resizes the window).
+        window.minSize = NSSize(width: 800, height: 520)
+        if !window.setFrameUsingName("FotoschauViewer") {
+            let visible = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+            let size = NSSize(width: visible.width * 0.88, height: visible.height * 0.9)
+            window.setFrame(NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
+                                   width: size.width, height: size.height), display: false)
+        }
+        _ = window.setFrameAutosaveName("FotoschauViewer")
+        splitController.splitView.setPosition(170, ofDividerAt: 0)
+
+        sidebar.onSelect = { [weak self] row in
+            self?.commitCropIfActive()
+            self?.show(index: row)
+        }
+        stage.info.mode = infoMode
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            return self.handleKey(event) ? nil : event
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
+
+    // MARK: - Loading
+
+    func load(_ urls: [URL]) {
+        cancelCrop()
+        photos = urls.map { Photo(url: $0) }
+        for photo in photos {
+            photo.edit = EditStore.shared.edit(for: photo.url)
+        }
+        index = 0
+        sidebar.photos = photos
+        sidebar.reload()
+        refreshAuswahlMarks()
+        show(index: 0)
+    }
+
+    private func refreshAuswahlMarks() {
+        guard Auswahl.shared.hasBeenUsed else { return }
+        Auswahl.shared.scan { [weak self] map in
+            guard let self else { return }
+            for (row, photo) in self.photos.enumerated() {
+                let copy = map[photo.url.path]
+                if copy != photo.auswahlURL {
+                    photo.auswahlURL = copy
+                    self.sidebar.reloadRow(row)
+                }
+            }
+            self.stage.setAuswahlBadge(self.current?.auswahlURL != nil)
+        }
+    }
+
+    func show(index newIndex: Int) {
+        guard !photos.isEmpty else { return }
+        index = max(0, min(newIndex, photos.count - 1))
+        generation += 1
+        let gen = generation
+        let photo = photos[index]
+        basePreview = nil
+        baseFull = nil
+        fullLoadWork?.cancel()
+        updateTitle()
+        sidebar.select(index)
+        stage.setAuswahlBadge(photo.auswahlURL != nil)
+        stage.info.setInfo(nil)
+        if isFullScreen {
+            stage.hud.show("\(index + 1) / \(photos.count)   ·   \(photo.name)")
+        }
+
+        if let cached = pipeline.cachedPreview(for: photo.url) {
+            photo.pixelSize = cached.size
+            present(preview: cached.image, for: photo, generation: gen)
+        } else {
+            if let thumb = pipeline.cachedThumbnail(for: photo.url), photo.edit == nil {
+                let size = photo.pixelSize != .zero ? photo.pixelSize : CGSize(width: thumb.width, height: thumb.height)
+                stage.show(image: thumb, contentSize: size, resetZoom: true)
+            }
+            pipeline.preview(for: photo.url) { [weak self] image, size in
+                guard let self, gen == self.generation else { return }
+                if let size { photo.pixelSize = size }
+                guard let image else {
+                    self.stage.showMessage("“\(photo.name)” can't be shown.")
+                    return
+                }
+                self.present(preview: image, for: photo, generation: gen)
+            }
+        }
+        updateInfo(for: photo, generation: gen)
+        prefetchNeighbours()
+    }
+
+    private func present(preview: CGImage, for photo: Photo, generation gen: Int) {
+        basePreview = preview
+        let shown = photo.edit.flatMap { pipeline.render(preview, edit: $0, fullSize: photo.pixelSize) } ?? preview
+        stage.show(image: shown, contentSize: photo.displaySize, resetZoom: true)
+        scheduleFullLoad(for: photo, generation: gen)
+    }
+
+    /// The full-resolution image is loaded shortly after a photo is shown (not while flipping through quickly).
+    private func scheduleFullLoad(for photo: Photo, generation gen: Int) {
+        if let preview = basePreview, photo.pixelSize != .zero,
+           CGFloat(preview.width) >= photo.pixelSize.width - 1 {
+            baseFull = preview      // the preview already has every pixel
+            stage.setFullImage(nil)
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.generation else { return }
+            self.pipeline.full(for: photo.url, size: photo.pixelSize) { [weak self] image in
+                guard let self, gen == self.generation, let image else { return }
+                self.baseFull = image
+                if let edit = photo.edit {
+                    self.pipeline.renderAsync(image, edit: edit, fullSize: photo.pixelSize) { [weak self] rendered in
+                        guard let self, gen == self.generation else { return }
+                        self.stage.setFullImage(rendered)
+                    }
+                } else {
+                    self.stage.setFullImage(image)
+                }
+            }
+        }
+        fullLoadWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    private func prefetchNeighbours() {
+        for offset in [1, 2, -1] {
+            let i = index + offset
+            if photos.indices.contains(i) { pipeline.prefetchPreview(for: photos[i].url) }
+        }
+    }
+
+    private func updateTitle() {
+        guard let window, let photo = current else { return }
+        window.title = photo.name
+        window.subtitle = "\(index + 1) of \(photos.count)"
+    }
+
+    private func updateInfo(for photo: Photo, generation gen: Int) {
+        pipeline.properties(for: photo.url) { [weak self] props in
+            guard let self, gen == self.generation else { return }
+            photo.ensurePixelSize()
+            self.stage.info.setInfo(ExifFormatter.info(for: photo, props: props))
+        }
+    }
+
+    // MARK: - Keys
+
+    /// Returns true when the key was used.
+    func handleKey(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers ?? ""
+
+        if mods == .command && chars.lowercased() == "f" {
+            toggleFullScreen()
+            return true
+        }
+        if let cropEditor {
+            return cropEditor.handleKey(event)
+        }
+        if mods == .command {
+            switch chars {
+            case "+", "=": stage.zoomIn(); return true
+            case "-": stage.zoomOut(); return true
+            case "0": stage.toggleActualSize(); return true
+            default: return false
+            }
+        }
+        if mods.contains(.command) || mods.contains(.control) || mods.contains(.option) {
+            return false
+        }
+
+        switch event.keyCode {
+        case 53:   // Esc
+            if isFullScreen { window?.toggleFullScreen(nil) }
+            return true
+        case 123, 126: // ← ↑
+            step(-1); return true
+        case 124, 125: // → ↓
+            step(1); return true
+        case 49:   // space
+            step(mods.contains(.shift) ? -1 : 1); return true
+        case 115:  // Home
+            show(index: 0); return true
+        case 119:  // End
+            show(index: photos.count - 1); return true
+        default:
+            break
+        }
+
+        switch chars {
+        case "+", "=":
+            stage.zoomIn()
+        case "-", "_":
+            stage.zoomOut()
+        case "o", "O", "0":
+            stage.toggleActualSize()
+        case "k", "K":
+            beginCrop()
+        case "a":
+            addToAuswahl()
+        case "A":
+            removeFromAuswahl()
+        case "e", "E":
+            cycleInfo()
+        default:
+            return false
+        }
+        return true
+    }
+
+    func step(_ delta: Int) {
+        guard !photos.isEmpty else { return }
+        let target = index + delta
+        if target < 0 || target >= photos.count {
+            stage.hud.show(target < 0 ? "First photo" : "Last photo")
+            return
+        }
+        NSCursor.setHiddenUntilMouseMoves(isFullScreen)
+        show(index: target)
+    }
+
+    func toggleFullScreen() {
+        cancelCrop()
+        window?.toggleFullScreen(nil)
+    }
+
+    func cycleInfo() {
+        let next = stage.info.mode.next
+        stage.info.mode = next
+        infoMode = next
+    }
+
+    // MARK: - Auswahl
+
+    func addToAuswahl() {
+        guard let photo = current else { return }
+        if let copy = photo.auswahlURL, FileManager.default.fileExists(atPath: copy.path) {
+            stage.hud.show("Already in Auswahl")
+            return
+        }
+        photo.ensurePixelSize()
+        stage.hud.show("Copying to Auswahl …", duration: 10)
+        let row = index
+        Auswahl.shared.add(photo) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let (copy, count)):
+                photo.auswahlURL = copy
+                Auswahl.shared.hasBeenUsed = true
+                self.sidebar.reloadRow(row)
+                if self.current === photo { self.stage.setAuswahlBadge(true) }
+                self.stage.hud.show("✓ Auswahl  (\(count) \(count == 1 ? "photo" : "photos"))")
+            case .failure(let error):
+                self.stage.hud.show("Could not copy: \(error.localizedDescription)", duration: 5)
+            }
+        }
+    }
+
+    func removeFromAuswahl() {
+        guard let photo = current, let copy = photo.auswahlURL else {
+            stage.hud.show("Not in Auswahl")
+            return
+        }
+        let row = index
+        Auswahl.shared.remove(copy) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let count):
+                photo.auswahlURL = nil
+                self.sidebar.reloadRow(row)
+                if self.current === photo { self.stage.setAuswahlBadge(false) }
+                self.stage.hud.show("Removed from Auswahl  (\(count) left)")
+            case .failure(let error):
+                self.stage.hud.show("Could not remove: \(error.localizedDescription)", duration: 5)
+            }
+        }
+    }
+
+    // MARK: - Crop
+
+    func beginCrop() {
+        guard cropEditor == nil, let photo = current, let base = basePreview else {
+            NSSound.beep()
+            return
+        }
+        guard photo.ensurePixelSize() != .zero else {
+            NSSound.beep()
+            return
+        }
+        let editor = CropEditorView(frame: stage.view.bounds)
+        editor.autoresizingMask = [.width, .height]
+        editor.configure(image: base, imageSize: photo.pixelSize, edit: photo.edit)
+        editor.onFinish = { [weak self] edit, committed in
+            self?.finishCrop(edit: edit, committed: committed)
+        }
+        stage.view.addSubview(editor)
+        cropEditor = editor
+        window?.makeFirstResponder(editor)
+    }
+
+    func commitCropIfActive() {
+        cropEditor?.commit()
+    }
+
+    func cancelCrop() {
+        cropEditor?.cancel()
+    }
+
+    private func finishCrop(edit: PhotoEdit?, committed: Bool) {
+        cropEditor?.removeFromSuperview()
+        cropEditor = nil
+        window?.makeFirstResponder(nil)
+        guard committed, let photo = current, photo.edit != edit else { return }
+        apply(edit: edit, to: photo)
+    }
+
+    func apply(edit: PhotoEdit?, to photo: Photo) {
+        photo.edit = edit
+        EditStore.shared.set(edit, for: photo.url)
+        if let base = basePreview {
+            let shown = edit.flatMap { pipeline.render(base, edit: $0, fullSize: photo.pixelSize) } ?? base
+            stage.show(image: shown, contentSize: photo.displaySize, resetZoom: true)
+        }
+        stage.setFullImage(nil)
+        let gen = generation
+        if let full = baseFull {
+            if let edit {
+                pipeline.renderAsync(full, edit: edit, fullSize: photo.pixelSize) { [weak self] rendered in
+                    guard let self, gen == self.generation else { return }
+                    self.stage.setFullImage(rendered)
+                }
+            } else if full !== basePreview {
+                stage.setFullImage(full)
+            }
+        }
+        sidebar.reloadRow(index)
+        stage.hud.show(edit == nil ? "Crop removed" : "Cropped")
+
+        if photo.auswahlURL != nil {
+            let row = index
+            Auswahl.shared.refresh(photo) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let copy):
+                    photo.auswahlURL = copy
+                    self.sidebar.reloadRow(row)
+                    self.stage.hud.show(edit == nil ? "Auswahl: original restored" : "Auswahl updated with the crop")
+                case .failure(let error):
+                    self.stage.hud.show("Auswahl not updated: \(error.localizedDescription)", duration: 5)
+                }
+            }
+        }
+    }
+
+    // MARK: - Window
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        cancelCrop()
+        sidebarItem.isCollapsed = true
+        stage.setFullScreen(true)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        NSCursor.setHiddenUntilMouseMoves(true)
+        if let photo = current {
+            stage.hud.show("\(index + 1) / \(photos.count)   ·   \(photo.name)")
+        }
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        cancelCrop()
+        sidebarItem.isCollapsed = false
+        stage.setFullScreen(false)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        sidebar.select(index)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        onClose?()
+    }
+}

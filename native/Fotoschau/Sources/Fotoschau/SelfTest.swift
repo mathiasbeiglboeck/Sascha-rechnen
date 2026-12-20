@@ -1,0 +1,233 @@
+import AppKit
+import ImageIO
+
+/// `Fotoschau --selftest <photos folder> <output folder>`
+///
+/// Opens the photos, drives the viewer with simulated keys and checks zoom, EXIF,
+/// crop and Auswahl. Writes report.json and PNG snapshots into the output folder.
+/// Auswahl and the crop store point into the output folder, not to the Desktop.
+enum SelfTest {
+    private static var entries: [[String: Any]] = []
+    private static var outDir = URL(fileURLWithPath: NSTemporaryDirectory())
+    private static weak var delegate: AppDelegate?
+    private static var failures = 0
+    private static var values: [String: Any] = [:]
+
+    static func start(delegate appDelegate: AppDelegate) {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--selftest"), args.count > i + 2 else {
+            print("usage: Fotoschau --selftest <photos folder> <output folder>")
+            exit(2)
+        }
+        let input = URL(fileURLWithPath: args[i + 1])
+        outDir = URL(fileURLWithPath: args[i + 2])
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        Auswahl.shared.folderURL = outDir.appendingPathComponent("Auswahl", isDirectory: true)
+        try? FileManager.default.removeItem(at: Auswahl.shared.folderURL)
+        try? FileManager.default.removeItem(at: outDir.appendingPathComponent("edits.json"))
+        EditStore.shared.useFile(outDir.appendingPathComponent("edits.json"))
+        delegate = appDelegate
+
+        let urls = PhotoCollector.collect([input])
+        check("photos found", urls.count >= 2, "\(urls.count) photos in \(input.path)")
+        guard !urls.isEmpty else {
+            finish()
+            return
+        }
+        appDelegate.showViewer(with: urls)
+        run(steps())
+    }
+
+    private static var viewer: ViewerWindowController? { delegate?.viewer }
+    private static var stage: StageViewController? { viewer?.stage }
+
+    private static func steps() -> [(TimeInterval, () -> Void)] {
+        [
+            (2.5, {
+                check("preview loaded", viewer?.basePreview != nil, "pixel size \(viewer?.current?.pixelSize ?? .zero)")
+                check("starts fitted", stage?.isFit == true, "zoom \(stage?.zoomPercent ?? -1) %")
+                snapshot("01-fit")
+            }),
+            (0.2, { press("+") }),
+            (0.6, { values["zoom1"] = stage?.zoomPercent ?? -1; press("+") }),
+            (0.6, { values["zoom2"] = stage?.zoomPercent ?? -1; press("+") }),
+            (0.6, { values["zoom3"] = stage?.zoomPercent ?? -1; press("+") }),
+            (1.2, {
+                let steps = "\(values["zoom1"] ?? "-") → \(values["zoom2"] ?? "-") → \(values["zoom3"] ?? "-") → \(stage?.zoomPercent ?? -1) %"
+                check("+ stops at 100 %", stage?.isAtActualSize == true && stage?.isFit == false, steps)
+                snapshot("02-zoom-100")
+                press("o")
+            }),
+            (0.6, {
+                check("O goes back to fit", stage?.isFit == true, "zoom \(stage?.zoomPercent ?? -1) %")
+                press("o")
+            }),
+            (0.6, {
+                check("O jumps to 100 %", stage?.isAtActualSize == true, "zoom \(stage?.zoomPercent ?? -1) %")
+                press("-")
+            }),
+            (0.6, {
+                let percent = stage?.zoomPercent ?? -1
+                check("− zooms out", percent < 100 && stage?.isFit == false || stage?.isFit == true, "zoom \(percent) %")
+                press("-"); press("-"); press("-")
+            }),
+            (0.8, {
+                check("− ends at fit", stage?.isFit == true, "zoom \(stage?.zoomPercent ?? -1) %")
+                press("e")
+            }),
+            (0.8, {
+                check("E shows all EXIF", stage?.info.mode == .full, "mode \(stage?.info.mode.rawValue ?? -1)")
+                snapshot("03-exif-full")
+                press("e")
+            }),
+            (0.6, {
+                check("E again shows the short line", stage?.info.mode == .short, "mode \(stage?.info.mode.rawValue ?? -1)")
+                snapshot("04-exif-short")
+                press("e")
+            }),
+            (0.4, {
+                check("E a third time hides it", stage?.info.mode == .off, "mode \(stage?.info.mode.rawValue ?? -1)")
+                press("k")
+            }),
+            (0.8, {
+                guard let editor = viewer?.cropEditor else {
+                    check("K opens the crop frame", false, "no editor")
+                    return
+                }
+                check("K opens the crop frame", true, "")
+                editor.setAngle(4)
+                editor.setAspect(.r3x2)
+                let inside = editor.geometry.contains(editor.crop)
+                check("crop stays inside the rotated photo", inside, "crop \(editor.crop)")
+                snapshot("05-crop-frame")
+                press("\r", keyCode: 36)
+            }),
+            (1.5, {
+                let edit = viewer?.current?.edit
+                check("Return applies the crop", edit != nil && viewer?.cropEditor == nil,
+                      "edit \(String(describing: edit))")
+                if let edit { values["cropSize"] = NSStringFromSize(edit.crop.size) }
+                snapshot("06-cropped")
+                press("a")
+            }),
+            (3.0, {
+                guard let photo = viewer?.current, let copy = photo.auswahlURL,
+                      FileManager.default.fileExists(atPath: copy.path) else {
+                    check("A copies the cropped photo to Auswahl", false, "no copy")
+                    return
+                }
+                let size = ImagePipeline.pixelSize(of: copy) ?? .zero
+                let expected = photo.edit?.crop.size ?? .zero
+                let ok = abs(size.width - expected.width.rounded()) <= 2 && abs(size.height - expected.height.rounded()) <= 2
+                check("A copies the cropped photo to Auswahl", ok, "\(copy.lastPathComponent): \(size), expected \(expected)")
+                check("copy remembers its original", Auswahl.readSource(of: copy) == photo.url.path, "")
+                press("\u{F703}", keyCode: 124)
+            }),
+            (1.5, {
+                check("→ shows the next photo", viewer?.index == 1, "index \(viewer?.index ?? -1)")
+                press("a")
+            }),
+            (2.5, {
+                guard let photo = viewer?.current, let copy = photo.auswahlURL else {
+                    check("A copies an uncropped photo unchanged", false, "no copy")
+                    return
+                }
+                let same = FileManager.default.contentsEqual(atPath: copy.path, andPath: photo.url.path)
+                check("A copies an uncropped photo unchanged", same, copy.lastPathComponent)
+                values["removedCopy"] = copy.path
+                press("A", modifiers: [.shift])
+            }),
+            (1.5, {
+                let path = values["removedCopy"] as? String ?? ""
+                check("⇧A removes the copy", viewer?.current?.auswahlURL == nil && !FileManager.default.fileExists(atPath: path), path)
+                press("\u{F702}", keyCode: 123)
+            }),
+            (1.2, {
+                check("← goes back", viewer?.index == 0, "index \(viewer?.index ?? -1)")
+                press("k")
+            }),
+            (0.6, {
+                check("K opens the frame with the stored crop", viewer?.cropEditor?.angle == 4, "angle \(viewer?.cropEditor?.angle ?? -99)")
+                press("\u{1B}", keyCode: 53)
+            }),
+            (0.5, {
+                check("Esc cancels", viewer?.cropEditor == nil && viewer?.current?.edit != nil, "")
+                if let viewer, let photo = viewer.current { viewer.apply(edit: nil, to: photo) }
+            }),
+            (3.0, {
+                guard let photo = viewer?.current, let copy = photo.auswahlURL else {
+                    check("removing the crop restores the original in Auswahl", false, "no copy")
+                    return
+                }
+                let same = FileManager.default.contentsEqual(atPath: copy.path, andPath: photo.url.path)
+                check("removing the crop restores the original in Auswahl", same, copy.lastPathComponent)
+                snapshot("07-uncropped")
+            }),
+        ]
+    }
+
+    // MARK: - Helpers
+
+    private static func run(_ steps: [(TimeInterval, () -> Void)]) {
+        guard let first = steps.first else {
+            finish()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + first.0) {
+            first.1()
+            run(Array(steps.dropFirst()))
+        }
+    }
+
+    private static func press(_ chars: String, keyCode: UInt16 = 0, modifiers: NSEvent.ModifierFlags = []) {
+        guard let viewer, let window = viewer.window,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil,
+                                           characters: chars, charactersIgnoringModifiers: chars,
+                                           isARepeat: false, keyCode: keyCode) else { return }
+        _ = viewer.handleKey(event)
+    }
+
+    private static func check(_ name: String, _ ok: Bool, _ detail: String) {
+        if !ok { failures += 1 }
+        entries.append(["check": name, "ok": ok, "detail": detail])
+        print("\(ok ? "PASS" : "FAIL")  \(name)  \(detail)")
+    }
+
+    private static func snapshot(_ name: String) {
+        guard let window = viewer?.window, let view = window.contentView, let layer = view.layer else { return }
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let scale = window.backingScaleFactor
+        let width = Int(view.bounds.width * scale)
+        let height = Int(view.bounds.height * scale)
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        context.setFillColor(NSColor.black.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: scale, y: scale)
+        layer.render(in: context)
+        guard let image = context.makeImage() else { return }
+        let url = outDir.appendingPathComponent("\(name).png")
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(destination, image, nil)
+        _ = CGImageDestinationFinalize(destination)
+    }
+
+    private static func finish() {
+        let report: [String: Any] = [
+            "failures": failures,
+            "checks": entries,
+            "screen": NSScreen.main.map { "\($0.frame.size) @\($0.backingScaleFactor)x" } ?? "?",
+            "previewMaxPixel": ImagePipeline.shared.previewMaxPixel,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: outDir.appendingPathComponent("report.json"))
+        }
+        print("SELFTEST DONE: \(entries.count) checks, \(failures) failed. Report: \(outDir.path)/report.json")
+        NSApp.terminate(nil)
+    }
+}

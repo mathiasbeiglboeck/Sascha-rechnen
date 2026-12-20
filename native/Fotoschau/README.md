@@ -1,0 +1,56 @@
+# Fotoschau
+
+Foto-Anschau-App für den Mac (macOS 14 oder neuer), gebaut für Mathias.
+
+## Bedienung
+
+| Taste | Wirkung |
+|---|---|
+| Return im Finder | markierte Fotos in Fotoschau öffnen (⌘A, dann Return: alle Fotos des Ordners) |
+| ← → ↑ ↓, Leertaste | voriges / nächstes Foto |
+| ⌘F · Esc | Vollbild (nur das Foto) · zurück zur Ansicht mit Vorschaubildern links |
+| + · − | schrittweise hineinzoomen (bis 100 %) · hinauszoomen |
+| O | sofort 100 %; noch einmal O: ganzes Foto |
+| Doppelklick | 100 % an dieser Stelle; ziehen verschiebt |
+| K | Rahmen zum Zuschneiden und Begradigen (Return = fertig, Esc = abbrechen) |
+| A · ⇧A | Kopie in den Ordner „Auswahl“ am Schreibtisch · Kopie wieder entfernen |
+| E | EXIF-Daten; zweites E: nur Blende, Belichtungszeit, ISO, Brennweite, Weißabgleich; drittes E: aus |
+
+Im Zuschneide-Rahmen: Ecken und Kanten ziehen, innen verschieben, außerhalb drehen;
+Schieberegler oder ← → (mit ⇧ in 1°-Schritten) begradigen, ⌘ + Ziehen entlang des
+Horizonts legt eine Linie, die waagrecht wird; R dreht um 90°, X tauscht Hoch/Quer.
+
+Originale werden nie verändert. Zuschnitte merkt sich Fotoschau
+(`~/Library/Application Support/Fotoschau/edits.json`); A legt das zugeschnittene Foto
+in „Auswahl“ ab, ein späterer Zuschnitt aktualisiert die Kopie dort.
+
+## Return im Finder
+
+Das erledigt ein kleiner Helfer ohne Fenster („Fotoschau Helper“, liegt in der App unter
+`Contents/Library/LoginItems`, startet bei der Anmeldung). Er braucht einmalig zwei
+Erlaubnisse, die nur Mathias geben kann:
+
+1. **Bedienungshilfen** (Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen /
+   Privacy & Security → Accessibility): „Fotoschau Helper“ einschalten. Damit sieht er die Return-Taste.
+2. **Automation**: Die Frage „Fotoschau Helper möchte Finder steuern“ mit „Erlauben“ beantworten.
+   Damit fragt er den Finder, welche Dateien markiert sind.
+
+Beim ersten A fragt macOS außerdem, ob Fotoschau auf den Schreibtisch zugreifen darf.
+
+Return bleibt beim Finder, wenn ein Name gerade bearbeitet wird, im Suchfeld, in Dialogen,
+mit gedrückter Sondertaste und wenn keine Fotos markiert sind (Ordner usw.: Umbenennen wie
+gewohnt). Fotos umbenennen: Rechtsklick → Umbenennen, oder auf den Namen klicken.
+Ausschalten: Menü Fotoschau → „Open Photos with Return in Finder“. Protokoll:
+`~/Library/Logs/Fotoschau/helper.log`.
+
+## Bauen
+
+```
+zsh build.sh            # baut, signiert, installiert nach /Applications
+```
+
+Selbsttest (ohne Tastatur, macht Bildschirmfotos der Zustände):
+
+```
+/Applications/Fotoschau.app/Contents/MacOS/Fotoschau --selftest <Ordner mit Fotos> <Ausgabeordner>
+```

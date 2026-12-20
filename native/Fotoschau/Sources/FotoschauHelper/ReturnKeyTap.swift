@@ -1,0 +1,202 @@
+import AppKit
+import ApplicationServices
+
+/// Watches the keyboard (an event tap, needs Accessibility) and catches Return
+/// while Finder is in front and not busy with a text field (renaming, search),
+/// a dialog or a sheet. Caught presses go to `onReturn` on the main thread;
+/// the press itself is held back from Finder. The tap runs on its own thread,
+/// so the helper's main thread (AppleScript) can never slow down typing.
+final class ReturnKeyTap {
+    /// Marks key events the helper posts itself (Return handed back to Finder).
+    static let marker: Int64 = 0x466F_746F   // "Foto"
+    static let finderBundleID = "com.apple.finder"
+    private static let returnKey: Int64 = 36
+    private static let keypadEnterKey: Int64 = 76
+
+    private let frontmost: FrontmostTracker
+    private let onReturn: (pid_t) -> Void
+
+    private let lock = NSLock()
+    private var port: CFMachPort?
+    private var runLoop: CFRunLoop?
+    /// Only touched on the tap thread.
+    private var lastHandled: UInt64 = 0
+
+    init(frontmost: FrontmostTracker, onReturn: @escaping (pid_t) -> Void) {
+        self.frontmost = frontmost
+        self.onReturn = onReturn
+        // Never wait long for Finder's accessibility answers (default would be 6 s).
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25)
+    }
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return port != nil
+    }
+
+    /// Creates the tap. Fails (false) without Accessibility permission.
+    func start() -> Bool {
+        if isRunning { return true }
+        let mask = CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue)
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
+                                          place: .headInsertEventTap,
+                                          options: .defaultTap,
+                                          eventsOfInterest: mask,
+                                          callback: returnKeyTapCallback,
+                                          userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            return false
+        }
+        lock.lock()
+        port = tap
+        lock.unlock()
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            stop()
+            return false
+        }
+        let thread = Thread { [weak self] in
+            let loop = CFRunLoopGetCurrent()
+            self?.setRunLoop(loop)
+            CFRunLoopAddSource(loop, source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            CFRunLoopRun()
+        }
+        thread.name = "Fotoschau Return key"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        return true
+    }
+
+    func stop() {
+        lock.lock()
+        let tap = port
+        let loop = runLoop
+        port = nil
+        runLoop = nil
+        lock.unlock()
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let loop { CFRunLoopStop(loop) }
+    }
+
+    private func setRunLoop(_ loop: CFRunLoop) {
+        lock.lock()
+        runLoop = loop
+        lock.unlock()
+    }
+
+    private func reenable() {
+        lock.lock()
+        let tap = port
+        lock.unlock()
+        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    }
+
+    /// Runs on the tap thread for every key press in the whole system: keep it quick.
+    fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(event)
+        switch type {
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            reenable()
+            return pass
+        case .keyDown:
+            break
+        default:
+            return pass
+        }
+        let key = event.getIntegerValueField(.keyboardEventKeycode)
+        guard key == Self.returnKey || key == Self.keypadEnterKey else { return pass }
+        guard event.getIntegerValueField(.eventSourceUserData) != Self.marker else { return pass }
+        let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+        guard event.flags.intersection(modifiers).isEmpty else { return pass }
+        let front = frontmost.current
+        guard front.bundleID == Self.finderBundleID, front.pid > 0 else { return pass }
+        // Renaming, typing in the search field, a dialog or sheet: Return belongs to Finder.
+        if FinderFocus.leavesReturnToFinder(pid: front.pid) { return pass }
+
+        let now = DispatchTime.now().uptimeNanoseconds
+        let sinceLast = now &- lastHandled
+        if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+            // Return held down right after opening: don't let the repeats start a rename.
+            return sinceLast < 1_000_000_000 ? nil : pass
+        }
+        if sinceLast < 400_000_000 { return nil }   // pressed twice quickly: open once
+        lastHandled = now
+        let pid = front.pid
+        let handler = onReturn
+        DispatchQueue.main.async { handler(pid) }
+        return nil
+    }
+
+    /// Hands a Return back to Finder (when the selection holds no photos, Finder renames as usual).
+    static func repostReturn(to pid: pid_t) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        for isDown in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(returnKey),
+                                      keyDown: isDown) else { continue }
+            event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: marker)
+            event.postToPid(pid)
+        }
+    }
+}
+
+/// C callback of the event tap; `refcon` is the ReturnKeyTap.
+private func returnKeyTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
+                                  refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    guard let refcon else { return Unmanaged.passUnretained(event) }
+    let watcher = Unmanaged<ReturnKeyTap>.fromOpaque(refcon).takeUnretainedValue()
+    return watcher.handle(type: type, event: event)
+}
+
+/// Asks Finder (through accessibility) where the keyboard focus is.
+enum FinderFocus {
+    /// Focused elements for which Return keeps its normal meaning.
+    private static let ownReturnRoles: Set<String> = [
+        "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXButton", "AXPopUpButton",
+        "AXMenuButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenu", "AXMenuBar",
+        "AXMenuBarItem", "AXSlider", "AXIncrementor", "AXSheet", "AXDisclosureTriangle",
+        "AXSegmentedControl", "AXDateField", "AXColorWell",
+    ]
+    private static let dialogSubroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXFloatingWindow"]
+
+    /// true: let Finder have the Return (text field, dialog, sheet – or no clear answer).
+    static func leavesReturnToFinder(pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+        if error == .noValue { return false }          // nothing focused: the desktop or an empty window
+        guard error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return true }
+        var element = value as! AXUIElement
+
+        for depth in 0..<12 {
+            let (roleError, role) = string(element, kAXRoleAttribute)
+            guard roleError == .success, let role else { return true }
+            let (_, subrole) = string(element, kAXSubroleAttribute)
+            if depth == 0 {
+                if ownReturnRoles.contains(role) || subrole == "AXSearchField" { return true }
+            }
+            if role == "AXSheet" { return true }
+            if role == "AXWindow" {
+                return subrole.map { dialogSubroles.contains($0) } ?? false
+            }
+            if role == "AXApplication" { return false }
+            var parent: CFTypeRef?
+            let parentError = AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent)
+            if parentError == .noValue { return false }
+            guard parentError == .success, let parent, CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+                return true
+            }
+            element = parent as! AXUIElement
+        }
+        return false
+    }
+
+    private static func string(_ element: AXUIElement, _ attribute: String) -> (AXError, String?) {
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        return (error, value as? String)
+    }
+}
