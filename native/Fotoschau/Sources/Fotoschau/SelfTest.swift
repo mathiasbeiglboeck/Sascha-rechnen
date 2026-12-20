@@ -41,6 +41,7 @@ enum SelfTest {
             finish()
             return
         }
+        UserDefaults.standard.set(InfoOverlayView.Mode.off.rawValue, forKey: "infoMode")
         appDelegate.showViewer(with: urls)
         run(steps())
     }

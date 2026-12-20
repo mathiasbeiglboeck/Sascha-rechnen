@@ -248,23 +248,6 @@ final class InfoOverlayView: NSView {
 
     private var textView: NSTextView { textScroll.documentView as! NSTextView }
 
-    /// Darkens the photo behind an overlay: the HUD material alone is too bright on colourful and white photos.
-    /// Black at 50 % keeps white text at about 7 : 1 and the 75 % labels at about 5 : 1 even on a white photo.
-    private func addShade(to view: NSView, cornerRadius: CGFloat) {
-        let shade = NSView()
-        shade.wantsLayer = true
-        shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.5).cgColor
-        shade.layer?.cornerRadius = cornerRadius
-        shade.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(shade)
-        NSLayoutConstraint.activate([
-            shade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            shade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            shade.topAnchor.constraint(equalTo: view.topAnchor),
-            shade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-    }
-
     private func setUpShortPill() {
         shortPill.material = .hudWindow
         shortPill.blendingMode = .withinWindow
@@ -275,7 +258,7 @@ final class InfoOverlayView: NSView {
         shortLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
         shortLabel.textColor = .white
         shortLabel.translatesAutoresizingMaskIntoConstraints = false
-        addShade(to: shortPill, cornerRadius: 9)
+        shortPill.addReadabilityShade(cornerRadius: 9)
         shortPill.addSubview(shortLabel)
         addSubview(shortPill)
         NSLayoutConstraint.activate([
@@ -304,7 +287,7 @@ final class InfoOverlayView: NSView {
         textView.isEditable = false
         textView.isSelectable = true
         textView.textContainerInset = NSSize(width: 6, height: 10)
-        addShade(to: panel, cornerRadius: 12)
+        panel.addReadabilityShade(cornerRadius: 12)
         panel.addSubview(textScroll)
         addSubview(panel)
         panelHeight = panel.heightAnchor.constraint(equalToConstant: 200)
@@ -385,5 +368,25 @@ final class InfoOverlayView: NSView {
         guard mode == .full, !panel.isHidden else { return nil }
         let local = convert(point, from: superview)
         return panel.frame.contains(local) ? super.hitTest(point) : nil
+    }
+}
+
+extension NSView {
+    /// Darkens the photo behind an overlay (call before adding the text): the HUD material alone is too
+    /// bright on colourful and white photos. Black at 50 % keeps white text at about 7 : 1 and the 75 %
+    /// labels at about 5 : 1 even on a white photo (measured on the Mac, build 117).
+    func addReadabilityShade(cornerRadius: CGFloat) {
+        let shade = NSView()
+        shade.wantsLayer = true
+        shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.5).cgColor
+        shade.layer?.cornerRadius = cornerRadius
+        shade.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(shade)
+        NSLayoutConstraint.activate([
+            shade.leadingAnchor.constraint(equalTo: leadingAnchor),
+            shade.trailingAnchor.constraint(equalTo: trailingAnchor),
+            shade.topAnchor.constraint(equalTo: topAnchor),
+            shade.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
     }
 }

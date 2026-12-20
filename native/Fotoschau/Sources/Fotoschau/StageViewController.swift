@@ -108,6 +108,7 @@ final class HUDView: NSView {
         label.alignment = .center
         label.lineBreakMode = .byTruncatingMiddle
         label.translatesAutoresizingMaskIntoConstraints = false
+        background.addReadabilityShade(cornerRadius: 10)
         background.addSubview(label)
         addSubview(background)
         NSLayoutConstraint.activate([
