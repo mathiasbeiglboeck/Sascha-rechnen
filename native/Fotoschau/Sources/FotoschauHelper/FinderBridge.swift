@@ -2,7 +2,9 @@ import AppKit
 import CoreServices
 import UniformTypeIdentifiers
 
-/// Talks to Finder with Apple Events (needs the Automation permission "Fotoschau Helper → Finder").
+/// Talks to Finder with Apple Events. macOS counts the helper's requests as Fotoschau's own (it is
+/// Fotoschau's login item), so the permission is "Fotoschau → Finder" and the main app's Info.plist
+/// must carry NSAppleEventsUsageDescription; without it tccd refuses without asking.
 /// Main thread only (NSAppleScript).
 enum FinderBridge {
     struct ScriptError: Error, CustomStringConvertible {

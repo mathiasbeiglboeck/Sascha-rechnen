@@ -126,12 +126,12 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             show("⏳", "Starting the Fotoschau helper …", button: nil, action: nil)
             HelperService.ensureRunning()
         } else if !status.trusted {
-            show("⚠️", "One step left: allow “Fotoschau Helper” under Privacy & Security → Accessibility (switch it on).",
+            show("⚠️", "One step left: switch on “Fotoschau” under Privacy & Security → Accessibility.",
                  button: "Open Settings") {
                 HelperService.openAccessibilitySettings()
             }
         } else if status.automation == "denied" {
-            show("⚠️", "“Fotoschau Helper” may not ask Finder for the selection. Allow it under Privacy & Security → Automation → Finder.",
+            show("⚠️", "Fotoschau may not ask Finder for the selection: under Privacy & Security → Automation, switch on “Finder” below “Fotoschau”.",
                  button: "Open Settings") {
                 HelperService.openAutomationSettings()
             }

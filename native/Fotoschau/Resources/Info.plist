@@ -46,6 +46,8 @@
 	<string>Fotoschau shows photos from memory cards and other drives.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>Fotoschau shows photos from network drives.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>When you press Return in Finder, Fotoschau asks Finder which photos are selected and lets Finder open them here.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
