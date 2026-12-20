@@ -286,6 +286,14 @@ final class InfoOverlayView: NSView {
         textView.isEditable = false
         textView.isSelectable = true
         textView.textContainerInset = NSSize(width: 6, height: 10)
+        // Darkens the photo behind the text: the material alone is too bright on colourful and white photos.
+        let shade = NSView()
+        shade.wantsLayer = true
+        shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.4).cgColor
+        shade.layer?.cornerRadius = 12
+        shade.frame = panel.bounds
+        shade.autoresizingMask = [.width, .height]
+        panel.addSubview(shade)
         panel.addSubview(textScroll)
         addSubview(panel)
         panelHeight = panel.heightAnchor.constraint(equalToConstant: 200)
@@ -317,13 +325,13 @@ final class InfoOverlayView: NSView {
         paragraph.headIndent = 120
         paragraph.paragraphSpacing = 3
         let labelAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.white.withAlphaComponent(0.75), .paragraphStyle: paragraph,
         ]
         let valueAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white, .paragraphStyle: paragraph,
         ]
         let headerAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.tertiaryLabelColor,
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.6),
         ]
         for (label, value) in info.summary {
             text.append(NSAttributedString(string: label + "\t", attributes: labelAttrs))
