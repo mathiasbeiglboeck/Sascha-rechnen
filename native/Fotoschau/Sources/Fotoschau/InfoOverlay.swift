@@ -287,7 +287,8 @@ final class InfoOverlayView: NSView {
         panel.addSubview(textScroll)
         addSubview(panel)
         panelHeight = panel.heightAnchor.constraint(equalToConstant: 200)
-        panelHeight.priority = .defaultHigh
+        // Below .windowSizeStayPut (500): long EXIF data scrolls instead of making the window taller than the screen.
+        panelHeight.priority = .defaultLow
         NSLayoutConstraint.activate([
             textScroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 6),
             textScroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -6),

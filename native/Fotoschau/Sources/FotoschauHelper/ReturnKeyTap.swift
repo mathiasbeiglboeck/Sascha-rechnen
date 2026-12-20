@@ -55,7 +55,7 @@ final class ReturnKeyTap {
             return false
         }
         let thread = Thread { [weak self] in
-            let loop = CFRunLoopGetCurrent()
+            guard let loop = CFRunLoopGetCurrent() else { return }
             self?.setRunLoop(loop)
             CFRunLoopAddSource(loop, source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)

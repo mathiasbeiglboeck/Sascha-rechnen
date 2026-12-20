@@ -40,12 +40,17 @@ enum SelfTest {
 
     private static var viewer: ViewerWindowController? { delegate?.viewer }
     private static var stage: StageViewController? { viewer?.stage }
+    /// Really fitted on screen, not only marked as fitted.
+    private static var isFitted: Bool {
+        guard let stage else { return false }
+        return stage.isFit && abs(stage.scrollView.magnification - stage.fitMagnification()) < 0.0005
+    }
 
     private static func steps() -> [(TimeInterval, () -> Void)] {
         [
             (2.5, {
                 check("preview loaded", viewer?.basePreview != nil, "pixel size \(viewer?.current?.pixelSize ?? .zero)")
-                check("starts fitted", stage?.isFit == true, "zoom \(stage?.zoomPercent ?? -1) %")
+                check("starts fitted", isFitted, "zoom \(stage?.zoomPercent ?? -1) %")
                 snapshot("01-fit")
             }),
             (0.2, { press("+") }),
@@ -59,7 +64,7 @@ enum SelfTest {
                 press("o")
             }),
             (0.6, {
-                check("O goes back to fit", stage?.isFit == true, "zoom \(stage?.zoomPercent ?? -1) %")
+                check("O goes back to fit", isFitted, "zoom \(stage?.zoomPercent ?? -1) %")
                 press("o")
             }),
             (0.6, {
@@ -72,7 +77,7 @@ enum SelfTest {
                 press("-"); press("-"); press("-")
             }),
             (0.8, {
-                check("− ends at fit", stage?.isFit == true, "zoom \(stage?.zoomPercent ?? -1) %")
+                check("− ends at fit", isFitted, "zoom \(stage?.zoomPercent ?? -1) %")
                 press("e")
             }),
             (0.8, {

@@ -185,6 +185,10 @@ final class StageViewController: NSViewController {
     private var fullImage: CGImage?
     private(set) var contentSize = CGSize.zero
     private var lastLayoutSize = CGSize.zero
+    /// Where a running zoom animation ends (nil: none is running). Keys pressed meanwhile
+    /// count from there, not from the half-way value; otherwise quick presses get lost.
+    private var zoomTarget: CGFloat?
+    private var zoomLevel: CGFloat { zoomTarget ?? scrollView.magnification }
 
     override func loadView() {
         let root = NSView()
@@ -323,24 +327,18 @@ final class StageViewController: NSViewController {
         Int((scrollView.magnification / actualSizeMagnification * 100).rounded())
     }
 
-    var isAtActualSize: Bool {
-        abs(scrollView.magnification - max(actualSizeMagnification, fitMagnification())) < 0.0005
+    var isAtActualSize: Bool { isActualSize(scrollView.magnification) }
+
+    private func isActualSize(_ magnification: CGFloat) -> Bool {
+        abs(magnification - max(actualSizeMagnification, fitMagnification())) < 0.0005
     }
 
     func applyFit(animated: Bool) {
         let fit = fitMagnification()
-        scrollView.minMagnification = fit
-        scrollView.maxMagnification = max(fit, actualSizeMagnification * 4)
+        setZoomLimits(fit: fit)
         isFit = true
         updateResolution()
-        if animated {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.15
-                self.scrollView.animator().magnification = fit
-            }
-        } else {
-            scrollView.magnification = fit
-        }
+        setZoom(fit, animated: animated)
     }
 
     func zoom(to target: CGFloat, centeredAt point: NSPoint? = nil, animated: Bool = true) {
@@ -350,27 +348,44 @@ final class StageViewController: NSViewController {
             applyFit(animated: animated)
             return
         }
-        scrollView.minMagnification = fit
-        scrollView.maxMagnification = max(fit, actualSizeMagnification * 4)
+        setZoomLimits(fit: fit)
         isFit = false
         updateResolution()
+        setZoom(magnification, centeredAt: point, animated: animated)
+    }
+
+    /// From the whole photo to 400 %. The order matters: AppKit throws as soon as min > max,
+    /// which happened when a very small photo (fit > old maximum) was shown.
+    private func setZoomLimits(fit: CGFloat) {
+        let limit = max(fit, actualSizeMagnification * 4)
+        scrollView.maxMagnification = max(scrollView.maxMagnification, limit)
+        scrollView.minMagnification = fit
+        scrollView.maxMagnification = limit
+    }
+
+    /// Every zoom change goes through here, always with the same AppKit call. When two animations
+    /// overlap (quick key presses), the newer one wins only if both use this call, and a plain
+    /// `magnification = …` loses against an animation that is still running.
+    private func setZoom(_ magnification: CGFloat, centeredAt point: NSPoint? = nil, animated: Bool) {
         let clip = scrollView.contentView
         let center = point ?? NSPoint(x: clip.bounds.midX, y: clip.bounds.midY)
-        if animated {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.15
+        if animated || zoomTarget != nil {
+            zoomTarget = animated ? magnification : nil
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = animated ? 0.15 : 0      // 0 stops the running animation
                 self.scrollView.animator().setMagnification(magnification, centeredAt: center)
-            }
-        } else {
-            scrollView.setMagnification(magnification, centeredAt: center)
+            }, completionHandler: { [weak self] in
+                if self?.zoomTarget == magnification { self?.zoomTarget = nil }
+            })
         }
+        if !animated { scrollView.setMagnification(magnification, centeredAt: center) }
     }
 
     /// + : one step closer, at most 100 %.
     func zoomIn() {
         let fit = fitMagnification()
         let limit = max(fit, actualSizeMagnification)
-        let current = isFit ? fit : scrollView.magnification
+        let current = isFit ? fit : zoomLevel
         guard current < limit * 0.999 else {
             hud.show("\(Int((limit / actualSizeMagnification * 100).rounded())) %")
             return
@@ -385,7 +400,7 @@ final class StageViewController: NSViewController {
     func zoomOut() {
         guard !isFit else { return }
         let fit = fitMagnification()
-        var next = scrollView.magnification / 1.5
+        var next = zoomLevel / 1.5
         if next <= fit * 1.1 { next = fit }
         if next <= fit * 1.0001 {
             applyFit(animated: true)
@@ -398,7 +413,7 @@ final class StageViewController: NSViewController {
 
     /// O : straight to 100 %; pressed again, back to the whole photo.
     func toggleActualSize() {
-        if !isFit && isAtActualSize {
+        if !isFit && isActualSize(zoomLevel) {
             applyFit(animated: true)
             hud.show("Fit")
         } else {
@@ -419,6 +434,7 @@ final class StageViewController: NSViewController {
     }
 
     @objc private func liveMagnifyStarted(_ note: Notification) {
+        zoomTarget = nil
         if fullImage != nil {
             canvas.image = fullImage
         }
