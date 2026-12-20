@@ -248,6 +248,23 @@ final class InfoOverlayView: NSView {
 
     private var textView: NSTextView { textScroll.documentView as! NSTextView }
 
+    /// Darkens the photo behind an overlay: the HUD material alone is too bright on colourful and white photos.
+    /// Black at 50 % keeps white text at about 7 : 1 and the 75 % labels at about 5 : 1 even on a white photo.
+    private func addShade(to view: NSView, cornerRadius: CGFloat) {
+        let shade = NSView()
+        shade.wantsLayer = true
+        shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.5).cgColor
+        shade.layer?.cornerRadius = cornerRadius
+        shade.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(shade)
+        NSLayoutConstraint.activate([
+            shade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            shade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            shade.topAnchor.constraint(equalTo: view.topAnchor),
+            shade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
     private func setUpShortPill() {
         shortPill.material = .hudWindow
         shortPill.blendingMode = .withinWindow
@@ -258,6 +275,7 @@ final class InfoOverlayView: NSView {
         shortLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
         shortLabel.textColor = .white
         shortLabel.translatesAutoresizingMaskIntoConstraints = false
+        addShade(to: shortPill, cornerRadius: 9)
         shortPill.addSubview(shortLabel)
         addSubview(shortPill)
         NSLayoutConstraint.activate([
@@ -286,14 +304,7 @@ final class InfoOverlayView: NSView {
         textView.isEditable = false
         textView.isSelectable = true
         textView.textContainerInset = NSSize(width: 6, height: 10)
-        // Darkens the photo behind the text: the material alone is too bright on colourful and white photos.
-        let shade = NSView()
-        shade.wantsLayer = true
-        shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.4).cgColor
-        shade.layer?.cornerRadius = 12
-        shade.frame = panel.bounds
-        shade.autoresizingMask = [.width, .height]
-        panel.addSubview(shade)
+        addShade(to: panel, cornerRadius: 12)
         panel.addSubview(textScroll)
         addSubview(panel)
         panelHeight = panel.heightAnchor.constraint(equalToConstant: 200)
@@ -331,7 +342,7 @@ final class InfoOverlayView: NSView {
             .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white, .paragraphStyle: paragraph,
         ]
         let headerAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.6),
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white.withAlphaComponent(0.7),
         ]
         for (label, value) in info.summary {
             text.append(NSAttributedString(string: label + "\t", attributes: labelAttrs))
