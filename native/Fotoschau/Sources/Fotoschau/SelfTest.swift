@@ -12,6 +12,9 @@ enum SelfTest {
     private static weak var delegate: AppDelegate?
     private static var failures = 0
     private static var values: [String: Any] = [:]
+    /// The app's settings before the test; put back at the end (window frame, E mode, Auswahl used).
+    private static var savedSettings: [String: Any]?
+    private static var settingsDomain: String { Bundle.main.bundleIdentifier ?? "Fotoschau" }
 
     static func start(delegate appDelegate: AppDelegate) {
         let args = CommandLine.arguments
@@ -22,7 +25,9 @@ enum SelfTest {
         let input = URL(fileURLWithPath: args[i + 1])
         outDir = URL(fileURLWithPath: args[i + 2])
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        savedSettings = UserDefaults.standard.persistentDomain(forName: settingsDomain)
         Auswahl.shared.folderURL = outDir.appendingPathComponent("Auswahl", isDirectory: true)
+        Auswahl.shared.usesTrash = false
         try? FileManager.default.removeItem(at: Auswahl.shared.folderURL)
         try? FileManager.default.removeItem(at: outDir.appendingPathComponent("edits.json"))
         EditStore.shared.useFile(outDir.appendingPathComponent("edits.json"))
@@ -167,6 +172,29 @@ enum SelfTest {
                 let same = FileManager.default.contentsEqual(atPath: copy.path, andPath: photo.url.path)
                 check("removing the crop restores the original in Auswahl", same, copy.lastPathComponent)
                 snapshot("07-uncropped")
+                press("\u{F72B}", keyCode: 119)     // End: the last photo (a small one, if there is one)
+            }),
+            (1.5, {
+                guard let stage, let viewer, viewer.index == viewer.photos.count - 1 else {
+                    check("End shows the last photo", false, "index \(viewer?.index ?? -1)")
+                    return
+                }
+                let small = stage.fitMagnification() > stage.actualSizeMagnification * 1.01
+                values["small"] = small
+                guard small else { return }
+                check("a small photo is enlarged to the window", isFitted, "zoom \(stage.zoomPercent) %")
+                press("o")
+            }),
+            (0.8, {
+                guard values["small"] as? Bool == true else { return }
+                check("O shows a small photo at 100 %", stage?.zoomPercent == 100 && stage?.isFit == false,
+                      "zoom \(stage?.zoomPercent ?? -1) %")
+                snapshot("08-small-100")
+                press("+")
+            }),
+            (0.8, {
+                guard values["small"] as? Bool == true else { return }
+                check("+ enlarges it to the window again", isFitted, "zoom \(stage?.zoomPercent ?? -1) %")
             }),
         ]
     }
@@ -233,6 +261,13 @@ enum SelfTest {
             try? data.write(to: outDir.appendingPathComponent("report.json"))
         }
         print("SELFTEST DONE: \(entries.count) checks, \(failures) failed. Report: \(outDir.path)/report.json")
+        _ = viewer?.window?.setFrameAutosaveName("")
+        if let savedSettings {
+            UserDefaults.standard.setPersistentDomain(savedSettings, forName: settingsDomain)
+        } else {
+            UserDefaults.standard.removePersistentDomain(forName: settingsDomain)
+        }
+        UserDefaults.standard.synchronize()
         NSApp.terminate(nil)
     }
 }

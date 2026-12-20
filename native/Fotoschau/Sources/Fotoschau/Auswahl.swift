@@ -15,6 +15,8 @@ final class Auswahl {
     var folderURL: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Auswahl", isDirectory: true)
     private let queue = DispatchQueue(label: "fotoschau.auswahl", qos: .userInitiated)
+    /// Removed copies go to the Trash (the self-test deletes them instead).
+    var usesTrash = true
 
     /// True once something was copied: before that the viewer does not touch the
     /// Desktop (macOS asks for permission the first time).
@@ -76,7 +78,7 @@ final class Auswahl {
                 var dest = current
                 if current.pathExtension.lowercased() != ext.lowercased() {
                     if FileManager.default.fileExists(atPath: current.path) {
-                        try? FileManager.default.trashItem(at: current, resultingItemURL: nil)
+                        try? self.discard(current)
                     }
                     dest = Self.uniqueURL(in: folder, base: source.deletingPathExtension().lastPathComponent, ext: ext)
                 }
@@ -106,13 +108,21 @@ final class Auswahl {
         queue.async {
             do {
                 if FileManager.default.fileExists(atPath: copy.path) {
-                    try FileManager.default.trashItem(at: copy, resultingItemURL: nil)
+                    try self.discard(copy)
                 }
                 let count = Self.count(in: folder)
                 DispatchQueue.main.async { completion(.success(count)) }
             } catch {
                 DispatchQueue.main.async { completion(.failure(error)) }
             }
+        }
+    }
+
+    private func discard(_ url: URL) throws {
+        if usesTrash {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        } else {
+            try FileManager.default.removeItem(at: url)
         }
     }
 

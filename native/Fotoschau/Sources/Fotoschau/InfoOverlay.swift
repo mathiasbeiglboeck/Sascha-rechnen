@@ -7,8 +7,8 @@ struct PhotoInfo {
     var shortLine: String
     /// Readable summary (label, value).
     var summary: [(String, String)]
-    /// Every remaining EXIF / TIFF / GPS field (label, value).
-    var allFields: [(String, String)]
+    /// Every EXIF / TIFF / GPS field, by group: (group, [(label, value)]).
+    var allGroups: [(String, [(String, String)])]
 }
 
 enum ExifFormatter {
@@ -80,14 +80,16 @@ enum ExifFormatter {
             summary.append(("EXIF", "none in this file"))
         }
 
-        var all: [(String, String)] = []
-        for (group, dict) in [("EXIF", exif), ("TIFF", tiff), ("EXIF aux", aux), ("GPS", gps)] {
+        var groups: [(String, [(String, String)])] = []
+        for (group, dict) in [("EXIF", exif), ("TIFF", tiff), ("EXIF AUX", aux), ("GPS", gps)] {
+            var fields: [(String, String)] = []
             for key in dict.keys.sorted() {
                 guard let value = describe(dict[key]) else { continue }
-                all.append(("\(group) · \(prettyKey(key))", value))
+                fields.append((prettyKey(key), value))
             }
+            if !fields.isEmpty { groups.append((group, fields)) }
         }
-        return PhotoInfo(shortLine: shortLine, summary: summary, allFields: all)
+        return PhotoInfo(shortLine: shortLine, summary: summary, allGroups: groups)
     }
 
     // MARK: - Formatting
@@ -296,7 +298,7 @@ final class InfoOverlayView: NSView {
             textScroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -4),
             panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             panel.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            panel.widthAnchor.constraint(equalToConstant: 360),
+            panel.widthAnchor.constraint(equalToConstant: 400),
             panel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -16),
             panelHeight,
         ])
@@ -327,19 +329,19 @@ final class InfoOverlayView: NSView {
             text.append(NSAttributedString(string: label + "\t", attributes: labelAttrs))
             text.append(NSAttributedString(string: value + "\n", attributes: valueAttrs))
         }
-        if !info.allFields.isEmpty {
-            text.append(NSAttributedString(string: "\nALL METADATA\n", attributes: headerAttrs))
-            let smallLabel = labelAttrs.merging([.font: NSFont.systemFont(ofSize: 11)]) { $1 }
-            let smallValue = valueAttrs.merging([.font: NSFont.systemFont(ofSize: 11)]) { $1 }
+        if !info.allGroups.isEmpty {
             let wide = NSMutableParagraphStyle()
-            wide.tabStops = [NSTextTab(textAlignment: .left, location: 170, options: [:])]
-            wide.headIndent = 170
+            wide.tabStops = [NSTextTab(textAlignment: .left, location: 190, options: [:])]
+            wide.headIndent = 190
             wide.paragraphSpacing = 2
-            for (label, value) in info.allFields {
-                text.append(NSAttributedString(string: label + "\t",
-                                               attributes: smallLabel.merging([.paragraphStyle: wide]) { $1 }))
-                text.append(NSAttributedString(string: value + "\n",
-                                               attributes: smallValue.merging([.paragraphStyle: wide]) { $1 }))
+            let smallLabel = labelAttrs.merging([.font: NSFont.systemFont(ofSize: 11), .paragraphStyle: wide]) { $1 }
+            let smallValue = valueAttrs.merging([.font: NSFont.systemFont(ofSize: 11), .paragraphStyle: wide]) { $1 }
+            for (group, fields) in info.allGroups {
+                text.append(NSAttributedString(string: "\n" + group + "\n", attributes: headerAttrs))
+                for (label, value) in fields {
+                    text.append(NSAttributedString(string: label + "\t", attributes: smallLabel))
+                    text.append(NSAttributedString(string: value + "\n", attributes: smallValue))
+                }
             }
         }
         textView.textStorage?.setAttributedString(text)

@@ -446,6 +446,17 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         sidebar.select(index)
     }
 
+    /// macOS can refuse full screen (e.g. while the screen is locked): undo the preparations.
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        sidebarItem.isCollapsed = false
+        stage.setFullScreen(false)
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        sidebarItem.isCollapsed = true
+        stage.setFullScreen(true)
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
