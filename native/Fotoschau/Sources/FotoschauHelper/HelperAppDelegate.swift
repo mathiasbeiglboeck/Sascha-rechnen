@@ -20,13 +20,29 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "de.beiglboeck.fotoschau") ?? inside
     }()
 
+    /// A helper that started before this one (lower process id). On the first launch several start
+    /// at the same moment (login item, Fotoschau, its setup window): the oldest one stays, the others
+    /// quit. Checked at launch and on every poll, because a helper that is just starting may not be
+    /// listed yet.
+    private func olderInstance() -> NSRunningApplication? {
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            .filter { $0.processIdentifier < me && !$0.isTerminated }
+            .min { $0.processIdentifier < $1.processIdentifier }
+    }
+
+    /// Quits without touching the status file: it belongs to the helper that stays.
+    private func quitForOlder(_ older: NSRunningApplication) {
+        HelperLog.write("Helper pid \(older.processIdentifier) started earlier – pid \(ProcessInfo.processInfo.processIdentifier) quits.")
+        isPrimary = false
+        keyTap?.stop()
+        NSApp.terminate(nil)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let me = ProcessInfo.processInfo.processIdentifier
-        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-            .filter { $0.processIdentifier != me }
-        guard others.isEmpty else {
-            HelperLog.write("Another helper is running already (pid \(others[0].processIdentifier)) – quitting.")
-            NSApp.terminate(nil)
+        if let older = olderInstance() {
+            quitForOlder(older)
             return
         }
         isPrimary = true
@@ -71,6 +87,10 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     /// (an active tap without the permission could stall the keyboard).
     private func poll() {
         guard let keyTap else { return }
+        if let older = olderInstance() {
+            quitForOlder(older)
+            return
+        }
         if !FileManager.default.fileExists(atPath: mainAppURL.path) {
             HelperLog.write("Fotoschau.app is gone – quitting.")
             NSApp.terminate(nil)
