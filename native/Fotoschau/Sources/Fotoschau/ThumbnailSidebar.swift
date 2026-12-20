@@ -136,6 +136,22 @@ final class ThumbnailSidebarController: NSViewController, NSTableViewDataSource,
         tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
     }
 
+    /// Takes a row out (its photo went to the Trash). The new selection is set by the viewer.
+    func removeRow(_ row: Int, photos newPhotos: [Photo]) {
+        photos = newPhotos
+        suppressSelectionCallback = true
+        tableView.removeRows(at: IndexSet(integer: row), withAnimation: .slideUp)
+        suppressSelectionCallback = false
+    }
+
+    /// Puts a row back (its photo came back from the Trash).
+    func insertRow(_ row: Int, photos newPhotos: [Photo]) {
+        photos = newPhotos
+        suppressSelectionCallback = true
+        tableView.insertRows(at: IndexSet(integer: row), withAnimation: .slideDown)
+        suppressSelectionCallback = false
+    }
+
     func select(_ row: Int) {
         guard row >= 0, row < photos.count else { return }
         suppressSelectionCallback = true

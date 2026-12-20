@@ -124,6 +124,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func nextAction(_ sender: Any?) { viewer?.step(1) }
     @objc func previousAction(_ sender: Any?) { viewer?.step(-1) }
     @objc func fullScreenAction(_ sender: Any?) { viewer?.toggleFullScreen() }
+    @objc func moveToTrashAction(_ sender: Any?) { viewer?.moveCurrentToTrash() }
+    @objc func putBackAction(_ sender: Any?) { viewer?.putBackFromTrash() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -135,6 +137,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
              #selector(infoAction(_:)), #selector(nextAction(_:)), #selector(previousAction(_:)),
              #selector(fullScreenAction(_:)):
             return viewer?.current != nil
+        case #selector(moveToTrashAction(_:)):
+            guard let viewer, NSApp.keyWindow === viewer.window, viewer.cropEditor == nil else { return false }
+            return viewer.current != nil
+        case #selector(putBackAction(_:)):
+            guard let viewer, NSApp.keyWindow === viewer.window, viewer.cropEditor == nil else { return false }
+            return viewer.canPutBack
         default:
             return true
         }
@@ -167,6 +175,8 @@ enum MainMenu {
         add(file, to: main)
 
         let edit = NSMenu(title: "Edit")
+        edit.addItem(item("Undo Move to Trash", #selector(AppDelegate.putBackAction(_:)), "z", modifiers: [.command], target: target))
+        edit.addItem(.separator())
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         add(edit, to: main)
@@ -189,6 +199,8 @@ enum MainMenu {
         photo.addItem(.separator())
         photo.addItem(item("Copy to Auswahl", #selector(AppDelegate.addToAuswahlAction(_:)), "a", target: target))
         photo.addItem(item("Remove from Auswahl", #selector(AppDelegate.removeFromAuswahlAction(_:)), "a", modifiers: [.shift], target: target))
+        photo.addItem(.separator())
+        photo.addItem(item("Move to Trash", #selector(AppDelegate.moveToTrashAction(_:)), "\u{8}", target: target))
         add(photo, to: main)
 
         let window = NSMenu(title: "Window")

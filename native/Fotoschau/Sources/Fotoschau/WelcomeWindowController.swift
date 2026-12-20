@@ -43,7 +43,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
         title.font = .systemFont(ofSize: 26, weight: .bold)
 
         let intro = NSTextField(wrappingLabelWithString:
-            "Select photos in Finder and press Return – they open here. Copies you pick with A go to the folder “Auswahl” on your Desktop; your originals are never changed.")
+            "Select photos in Finder and press Return – they open here. Copies you pick with A go to the folder “Auswahl” on your Desktop. Cropping never changes your originals; only ⌫ moves a photo to the Trash (⌘Z puts it back).")
         intro.font = .systemFont(ofSize: 13)
         intro.textColor = .secondaryLabelColor
 
@@ -68,6 +68,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             ("K", "crop and straighten (Return = done, Esc = cancel)"),
             ("A  ·  ⇧A", "copy to “Auswahl”  ·  remove the copy again"),
             ("E", "photo info (EXIF); again: short line; again: off"),
+            ("⌫  ·  ⌘Z", "move the photo to the Trash  ·  put it back"),
         ]
         let grid = NSGridView(views: rows.map { (key, text) -> [NSView] in
             let keyLabel = NSTextField(labelWithString: key)

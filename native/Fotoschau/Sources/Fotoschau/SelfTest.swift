@@ -4,8 +4,9 @@ import ImageIO
 /// `Fotoschau --selftest <photos folder> <output folder>`
 ///
 /// Opens the photos, drives the viewer with simulated keys and checks zoom, EXIF,
-/// crop and Auswahl. Writes report.json and PNG snapshots into the output folder.
-/// Auswahl and the crop store point into the output folder, not to the Desktop.
+/// crop, Auswahl and ⌫/⌘Z. Writes report.json and PNG snapshots into the output folder.
+/// Auswahl, the crop store and the Trash point into the output folder, not to the Desktop
+/// or the real Trash; photos moved away with ⌫ are put back before the test ends.
 enum SelfTest {
     private static var entries: [[String: Any]] = []
     private static var outDir = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -31,6 +32,7 @@ enum SelfTest {
         try? FileManager.default.removeItem(at: Auswahl.shared.folderURL)
         try? FileManager.default.removeItem(at: outDir.appendingPathComponent("edits.json"))
         EditStore.shared.useFile(outDir.appendingPathComponent("edits.json"))
+        PhotoTrash.shared.testFolder = testTrash
         delegate = appDelegate
 
         let urls = PhotoCollector.collect([input])
@@ -44,6 +46,8 @@ enum SelfTest {
     }
 
     private static var viewer: ViewerWindowController? { delegate?.viewer }
+    /// Stands in for the Trash; never emptied by the test (a photo left there would be lost otherwise).
+    private static var testTrash: URL { outDir.appendingPathComponent("Trash", isDirectory: true) }
     private static var stage: StageViewController? { viewer?.stage }
     /// Really fitted on screen, not only marked as fitted.
     private static var isFitted: Bool {
@@ -193,8 +197,83 @@ enum SelfTest {
                 press("+")
             }),
             (0.8, {
-                guard values["small"] as? Bool == true else { return }
-                check("+ enlarges it to the window again", isFitted, "zoom \(stage?.zoomPercent ?? -1) %")
+                if values["small"] as? Bool == true {
+                    check("+ enlarges it to the window again", isFitted, "zoom \(stage?.zoomPercent ?? -1) %")
+                }
+                press("\u{F729}", keyCode: 115)     // Home: the first photo
+            }),
+            (1.2, {
+                guard let viewer, let photo = viewer.current, viewer.photos.count >= 3 else {
+                    check("⌫ moves the photo to the Trash", false, "needs 3 photos, \(viewer?.photos.count ?? 0) open")
+                    return
+                }
+                values["count"] = viewer.photos.count
+                values["trashed"] = photo.url.path
+                values["next"] = viewer.photos[1].url.path
+                values["copy"] = photo.auswahlURL?.path ?? ""
+                press("\u{7F}", keyCode: 51)        // ⌫
+            }),
+            (1.2, {
+                guard let viewer, let count = values["count"] as? Int else { return }
+                let path = values["trashed"] as? String ?? ""
+                let inTrash = viewer.lastTrashedURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+                check("⌫ moves the photo to the Trash",
+                      !FileManager.default.fileExists(atPath: path) && inTrash && viewer.photos.count == count - 1,
+                      "\(viewer.photos.count) of \(count) left, now in \(viewer.lastTrashedURL?.path ?? "-")")
+                check("⌫ then shows the next photo",
+                      viewer.index == 0 && viewer.current?.url.path == values["next"] as? String, viewer.current?.name ?? "-")
+                let copy = values["copy"] as? String ?? ""
+                if !copy.isEmpty {
+                    check("its copy in Auswahl stays", FileManager.default.fileExists(atPath: copy), copy)
+                }
+                snapshot("09-trashed")
+                press("z", keyCode: 6, modifiers: [.command])
+            }),
+            (1.2, {
+                guard let viewer, let count = values["count"] as? Int else { return }
+                let path = values["trashed"] as? String ?? ""
+                check("⌘Z puts it back in its place",
+                      FileManager.default.fileExists(atPath: path) && viewer.photos.count == count
+                          && viewer.index == 0 && viewer.current?.url.path == path,
+                      viewer.current?.name ?? "-")
+                press("k")
+            }),
+            (0.8, {
+                guard values["count"] != nil else { return }
+                guard viewer?.cropEditor != nil else {
+                    // Without the frame ⌫ would really move the photo away: don't press it.
+                    check("⌫ does nothing while cropping", false, "the crop frame did not open")
+                    values["cropChecked"] = true
+                    return
+                }
+                press("\u{7F}", keyCode: 51)
+            }),
+            (0.5, {
+                guard let count = values["count"] as? Int else { return }
+                if values["cropChecked"] == nil {
+                    check("⌫ does nothing while cropping", viewer?.photos.count == count && viewer?.cropEditor != nil,
+                          "\(viewer?.photos.count ?? 0) photos")
+                    press("\u{1B}", keyCode: 53)
+                }
+                press("\u{F72B}", keyCode: 119)     // End
+            }),
+            (1.2, {
+                guard let viewer, values["count"] != nil else { return }
+                values["last"] = viewer.current?.url.path ?? ""
+                press("\u{7F}", keyCode: 51)
+            }),
+            (1.2, {
+                guard let viewer, let count = values["count"] as? Int else { return }
+                check("⌫ on the last photo shows the one before", viewer.photos.count == count - 1 && viewer.index == count - 2,
+                      "index \(viewer.index) of \(viewer.photos.count)")
+                press("z", keyCode: 6, modifiers: [.command])
+            }),
+            (1.2, {
+                guard let viewer, let count = values["count"] as? Int else { return }
+                check("⌘Z puts the last photo back at the end",
+                      viewer.photos.count == count && viewer.index == count - 1
+                          && viewer.current?.url.path == values["last"] as? String,
+                      "index \(viewer.index) of \(viewer.photos.count)")
             }),
         ]
     }
@@ -251,6 +330,9 @@ enum SelfTest {
     }
 
     private static func finish() {
+        viewer?.putBackAll()
+        let left = ((try? FileManager.default.contentsOfDirectory(atPath: testTrash.path)) ?? []).filter { !$0.hasPrefix(".") }
+        check("every test photo is back in its folder", left.isEmpty, left.joined(separator: ", "))
         let report: [String: Any] = [
             "failures": failures,
             "checks": entries,

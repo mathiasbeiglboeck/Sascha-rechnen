@@ -18,6 +18,11 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     private var baseFull: CGImage?
     private var fullLoadWork: DispatchWorkItem?
     private(set) var cropEditor: CropEditorView?
+    /// Photos moved to the Trash with ⌫, newest last; ⌘Z puts them back.
+    private var trashed: [(photo: Photo, index: Int, trashURL: URL)] = []
+    var canPutBack: Bool { !trashed.isEmpty }
+    /// Where the photo moved to the Trash last is now (self-test).
+    var lastTrashedURL: URL? { trashed.last?.trashURL }
     private var infoMode: InfoOverlayView.Mode {
         get { InfoOverlayView.Mode(rawValue: UserDefaults.standard.integer(forKey: "infoMode")) ?? .off }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "infoMode") }
@@ -71,8 +76,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         splitController.splitView.setPosition(170, ofDividerAt: 0)
 
         sidebar.onSelect = { [weak self] row in
-            self?.commitCropIfActive()
-            self?.show(index: row)
+            guard let self, row != self.index else { return }
+            self.commitCropIfActive()
+            self.show(index: row)
         }
         stage.info.mode = infoMode
 
@@ -92,6 +98,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
 
     func load(_ urls: [URL]) {
         cancelCrop()
+        trashed.removeAll()
         photos = urls.map { Photo(url: $0) }
         for photo in photos {
             photo.edit = EditStore.shared.edit(for: photo.url)
@@ -226,8 +233,21 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         if let cropEditor {
             return cropEditor.handleKey(event)
         }
+        if photos.isEmpty && !(mods == .command && chars.lowercased() == "z") {
+            // Nothing left to show: only Esc (leave full screen) and ⌘Z (put back) do something.
+            if event.keyCode == 53 && isFullScreen {
+                window?.toggleFullScreen(nil)
+                return true
+            }
+            return false
+        }
         if mods == .command {
-            switch chars {
+            if event.keyCode == 51 || event.keyCode == 117 {   // ⌘⌫ as in Finder
+                moveCurrentToTrash()
+                return true
+            }
+            switch chars.lowercased() {
+            case "z": putBackFromTrash(); return true
             case "+", "=": stage.zoomIn(); return true
             case "-": stage.zoomOut(); return true
             case "0": stage.toggleActualSize(); return true
@@ -252,6 +272,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             show(index: 0); return true
         case 119:  // End
             show(index: photos.count - 1); return true
+        case 51, 117:  // ⌫ (delete), ⌦ (forward delete)
+            moveCurrentToTrash(); return true
         default:
             break
         }
@@ -343,6 +365,74 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
                 self.stage.hud.show("Could not remove: \(error.localizedDescription)", duration: 5)
             }
         }
+    }
+
+    // MARK: - Trash
+
+    /// ⌫: moves the current photo to the Trash and shows the next one. Its copy in Auswahl and its crop stay.
+    func moveCurrentToTrash() {
+        guard cropEditor == nil, let photo = current else { return }
+        let row = index
+        let trashURL: URL?
+        do {
+            trashURL = try PhotoTrash.shared.moveToTrash(photo.url)
+        } catch {
+            stage.hud.show("Could not move to Trash: \(error.localizedDescription)", duration: 5)
+            return
+        }
+        if let trashURL {
+            trashed.append((photo: photo, index: row, trashURL: trashURL))
+        }
+        photos.remove(at: row)
+        sidebar.removeRow(row, photos: photos)
+        if photos.isEmpty {
+            showEmpty()
+        } else {
+            show(index: min(row, photos.count - 1))
+        }
+        let hasCopy = photo.auswahlURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        let copyNote = hasCopy ? " (its copy in Auswahl stays)" : ""
+        let undoNote = trashURL != nil ? "  ·  ⌘Z puts it back" : ""
+        stage.hud.show("Moved to Trash\(copyNote)\(undoNote)", duration: 2.5)
+    }
+
+    /// ⌘Z: puts the photo moved to the Trash last back into its folder and into the list.
+    func putBackFromTrash() {
+        guard cropEditor == nil else { return }
+        guard let last = trashed.popLast() else {
+            stage.hud.show("Nothing to put back")
+            return
+        }
+        do {
+            try PhotoTrash.shared.putBack(last.trashURL, to: last.photo.url)
+        } catch {
+            stage.hud.show("Could not put back “\(last.photo.name)”, it is still in the Trash: \(error.localizedDescription)",
+                           duration: 5)
+            return
+        }
+        let row = min(last.index, photos.count)
+        photos.insert(last.photo, at: row)
+        sidebar.insertRow(row, photos: photos)
+        show(index: row)
+        stage.hud.show("Put back: \(last.photo.name)")
+    }
+
+    /// Self-test: everything it moved away goes back before it quits.
+    func putBackAll() {
+        while canPutBack { putBackFromTrash() }
+    }
+
+    private func showEmpty() {
+        generation += 1
+        index = 0
+        basePreview = nil
+        baseFull = nil
+        fullLoadWork?.cancel()
+        stage.info.setInfo(nil)
+        stage.setAuswahlBadge(false)
+        stage.showMessage(canPutBack ? "No photos left  ·  ⌘Z puts the last one back" : "No photos left")
+        window?.title = "Fotoschau"
+        window?.subtitle = ""
     }
 
     // MARK: - Crop
