@@ -66,6 +66,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             ("O", "100 % at once; again: whole photo"),
             ("double-click", "100 % at that spot; drag to move"),
             ("K", "crop and straighten (Return = done, Esc = cancel)"),
+            ("L  ·  R", "turn the photo left  ·  right (90°)"),
             ("A  ·  ⇧A", "copy to “Auswahl”  ·  remove the copy again"),
             ("E", "photo info (EXIF); again: short line; again: off"),
             ("⌫  ·  ⌘Z", "move the photo to the Trash  ·  put it back"),

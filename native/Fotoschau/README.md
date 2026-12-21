@@ -13,17 +13,20 @@ Foto-Anschau-App für den Mac (macOS 14 oder neuer), gebaut für Mathias.
 | O | sofort 100 %; noch einmal O: ganzes Foto |
 | Doppelklick | 100 % an dieser Stelle; ziehen verschiebt |
 | K | Rahmen zum Zuschneiden und Begradigen (Return = fertig, Esc = abbrechen) |
+| L · R | Foto um 90° nach links · nach rechts drehen |
 | A · ⇧A | Kopie in den Ordner „Auswahl“ am Schreibtisch · Kopie wieder entfernen |
 | E | EXIF-Daten; zweites E: nur Blende, Belichtungszeit, ISO, Brennweite, Weißabgleich; drittes E: aus |
 | ⌫ · ⌘Z | Foto in den Papierkorb, das nächste kommt · zurücklegen (auch mehrmals) |
 
 Im Zuschneide-Rahmen: Ecken und Kanten ziehen, innen verschieben, außerhalb drehen;
 Schieberegler oder ← → (mit ⇧ in 1°-Schritten) begradigen, ⌘ + Ziehen entlang des
-Horizonts legt eine Linie, die waagrecht wird; R dreht um 90°, X tauscht Hoch/Quer.
+Horizonts legt eine Linie, die waagrecht wird; R dreht um 90° nach rechts, L (oder ⇧R) nach
+links, X tauscht Hoch/Quer.
 
-Zuschneiden verändert die Originale nie. Zuschnitte merkt sich Fotoschau
+Zuschneiden und Drehen verändern die Originale nie. Zuschnitte und Drehungen merkt sich Fotoschau
 (`~/Library/Application Support/Fotoschau/edits.json`); A legt das zugeschnittene Foto
-in „Auswahl“ ab, ein späterer Zuschnitt aktualisiert die Kopie dort.
+in „Auswahl“ ab, ein späterer Zuschnitt oder L/R aktualisiert die Kopie dort.
+L/R drehen auch einen Zuschnitt mit: Es bleibt derselbe Ausschnitt.
 
 ⌫ (auch ⌘⌫ wie im Finder) legt das gezeigte Original ohne Rückfrage in den Papierkorb;
 seine Kopie in „Auswahl“ und sein Zuschnitt bleiben. ⌘Z legt es an seinen Platz zurück,

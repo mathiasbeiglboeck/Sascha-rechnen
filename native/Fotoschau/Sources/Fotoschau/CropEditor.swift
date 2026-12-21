@@ -379,7 +379,7 @@ final class CropEditorView: NSView {
         switch event.charactersIgnoringModifiers ?? "" {
         case "k", "K": commit()
         case "r": rotateQuarter(clockwise: true)
-        case "R": rotateQuarter(clockwise: false)
+        case "R", "l", "L": rotateQuarter(clockwise: false)
         case "x", "X": swapOrientation()
         default: break
         }

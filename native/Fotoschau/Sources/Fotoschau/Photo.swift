@@ -44,6 +44,25 @@ struct PhotoEdit: Codable, Equatable {
     var radians: CGFloat {
         CGFloat(Double(quarterTurns) * Double.pi / 2 + angle * Double.pi / 180)
     }
+
+    /// `edit` (nil = the unchanged photo of `imageSize`) turned by 90°: the turn is added and the crop
+    /// turns with the picture, so a crop stays the same part of the photo. nil when the result is the
+    /// unchanged photo again (R then L).
+    static func turned(_ edit: PhotoEdit?, imageSize: CGSize, clockwise: Bool) -> PhotoEdit? {
+        let full = CropGeometry(imageSize: imageSize, radians: 0).fullRect
+        let base = edit ?? PhotoEdit(quarterTurns: 0, angle: 0, crop: full)
+        let c = base.crop
+        // A quarter turn of the whole picture about its centre (y up):
+        // clockwise (x, y) → (y, −x), counter-clockwise (x, y) → (−y, x).
+        let crop = clockwise
+            ? CGRect(x: c.minY, y: -c.maxX, width: c.height, height: c.width)
+            : CGRect(x: -c.maxY, y: c.minX, width: c.height, height: c.width)
+        let turns = (((base.quarterTurns + (clockwise ? -1 : 1)) % 4) + 4) % 4
+        let unchanged = turns == 0 && abs(base.angle) < 0.005
+            && abs(crop.minX - full.minX) < 1 && abs(crop.minY - full.minY) < 1
+            && abs(crop.maxX - full.maxX) < 1 && abs(crop.maxY - full.maxY) < 1
+        return unchanged ? nil : PhotoEdit(quarterTurns: turns, angle: base.angle, crop: crop)
+    }
 }
 
 /// Remembers crops between launches (keyed by file path, invalidated when the file changes).

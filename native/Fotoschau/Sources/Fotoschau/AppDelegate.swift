@@ -118,6 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func zoomOutAction(_ sender: Any?) { viewer?.stage.zoomOut() }
     @objc func actualSizeAction(_ sender: Any?) { viewer?.stage.toggleActualSize() }
     @objc func cropAction(_ sender: Any?) { viewer?.beginCrop() }
+    @objc func turnLeftAction(_ sender: Any?) { viewer?.turnQuarter(clockwise: false) }
+    @objc func turnRightAction(_ sender: Any?) { viewer?.turnQuarter(clockwise: true) }
     @objc func addToAuswahlAction(_ sender: Any?) { viewer?.addToAuswahl() }
     @objc func removeFromAuswahlAction(_ sender: Any?) { viewer?.removeFromAuswahl() }
     @objc func infoAction(_ sender: Any?) { viewer?.cycleInfo() }
@@ -133,7 +135,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             menuItem.state = HelperService.isOn ? .on : .off
             return true
         case #selector(zoomInAction(_:)), #selector(zoomOutAction(_:)), #selector(actualSizeAction(_:)),
-             #selector(cropAction(_:)), #selector(addToAuswahlAction(_:)), #selector(removeFromAuswahlAction(_:)),
+             #selector(cropAction(_:)), #selector(turnLeftAction(_:)), #selector(turnRightAction(_:)),
+             #selector(addToAuswahlAction(_:)), #selector(removeFromAuswahlAction(_:)),
              #selector(infoAction(_:)), #selector(nextAction(_:)), #selector(previousAction(_:)),
              #selector(fullScreenAction(_:)):
             return viewer?.current != nil
@@ -196,6 +199,8 @@ enum MainMenu {
         photo.addItem(item("Previous", #selector(AppDelegate.previousAction(_:)), "\u{F702}", target: target))
         photo.addItem(.separator())
         photo.addItem(item("Crop and Straighten…", #selector(AppDelegate.cropAction(_:)), "k", target: target))
+        photo.addItem(item("Turn Left", #selector(AppDelegate.turnLeftAction(_:)), "l", target: target))
+        photo.addItem(item("Turn Right", #selector(AppDelegate.turnRightAction(_:)), "r", target: target))
         photo.addItem(.separator())
         photo.addItem(item("Copy to Auswahl", #selector(AppDelegate.addToAuswahlAction(_:)), "a", target: target))
         photo.addItem(item("Remove from Auswahl", #selector(AppDelegate.removeFromAuswahlAction(_:)), "a", modifiers: [.shift], target: target))

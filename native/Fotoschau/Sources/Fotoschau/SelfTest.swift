@@ -4,7 +4,7 @@ import ImageIO
 /// `Fotoschau --selftest <photos folder> <output folder>`
 ///
 /// Opens the photos, drives the viewer with simulated keys and checks zoom, EXIF,
-/// crop, Auswahl and ⌫/⌘Z. Writes report.json and PNG snapshots into the output folder.
+/// crop, Auswahl, ⌫/⌘Z and L/R. Writes report.json and PNG snapshots into the output folder.
 /// Auswahl, the crop store and the Trash point into the output folder, not to the Desktop
 /// or the real Trash; photos moved away with ⌫ are put back before the test ends.
 enum SelfTest {
@@ -275,6 +275,65 @@ enum SelfTest {
                       viewer.photos.count == count && viewer.index == count - 1
                           && viewer.current?.url.path == values["last"] as? String,
                       "index \(viewer.index) of \(viewer.photos.count)")
+                press("\u{F729}", keyCode: 115)     // Home: the first photo (it has a copy in Auswahl)
+            }),
+            (1.2, {
+                guard let photo = viewer?.current, photo.edit == nil, photo.ensurePixelSize() != .zero else {
+                    check("R turns the photo right", false, "first photo not ready or still edited")
+                    return
+                }
+                values["size"] = NSStringFromSize(photo.pixelSize)
+                press("r")
+            }),
+            (3.0, {
+                guard let photo = viewer?.current, let sizeText = values["size"] as? String else { return }
+                let size = NSSizeFromString(sizeText)
+                let turned = CGSize(width: size.height, height: size.width)
+                check("R turns the photo right", photo.edit?.quarterTurns == 3 && photo.displaySize == turned,
+                      "edit \(String(describing: photo.edit))")
+                if let copy = photo.auswahlURL {
+                    let copySize = ImagePipeline.pixelSize(of: copy) ?? .zero
+                    check("its copy in Auswahl is turned too",
+                          abs(copySize.width - turned.width) <= 2 && abs(copySize.height - turned.height) <= 2,
+                          "\(copy.lastPathComponent): \(copySize)")
+                }
+                snapshot("10-turned-right")
+                press("l")
+            }),
+            (3.0, {
+                guard let viewer, let photo = viewer.current, let sizeText = values["size"] as? String else { return }
+                check("L turns it back", photo.edit == nil, "edit \(String(describing: photo.edit))")
+                if let copy = photo.auswahlURL {
+                    check("the copy is the original again",
+                          FileManager.default.contentsEqual(atPath: copy.path, andPath: photo.url.path), copy.lastPathComponent)
+                }
+                // A crop that is not centred must stay the same part of the photo.
+                let size = NSSizeFromString(sizeText)
+                let cropped = PhotoEdit(quarterTurns: 0, angle: 0,
+                                        crop: CGRect(x: 0, y: 0, width: size.width / 2, height: size.height / 2))
+                values["cropped"] = cropped
+                viewer.apply(edit: cropped, to: photo)
+                press("r")
+            }),
+            (0.8, {
+                guard let photo = viewer?.current, let sizeText = values["size"] as? String else { return }
+                let size = NSSizeFromString(sizeText)
+                let expected = PhotoEdit(quarterTurns: 3, angle: 0,
+                                         crop: CGRect(x: 0, y: -size.width / 2, width: size.height / 2, height: size.width / 2))
+                check("the crop turns with the photo", photo.edit == expected, "edit \(String(describing: photo.edit))")
+                press("l")
+            }),
+            (0.8, {
+                guard let viewer, let photo = viewer.current else { return }
+                check("R then L gives the same crop back", photo.edit == values["cropped"] as? PhotoEdit,
+                      "edit \(String(describing: photo.edit))")
+                viewer.apply(edit: nil, to: photo)
+            }),
+            (4.0, {
+                // Lets the copy in Auswahl be rewritten before the test ends.
+                guard let photo = viewer?.current, let copy = photo.auswahlURL else { return }
+                check("the copy in Auswahl is the original at the end",
+                      FileManager.default.contentsEqual(atPath: copy.path, andPath: photo.url.path), copy.lastPathComponent)
             }),
         ]
     }

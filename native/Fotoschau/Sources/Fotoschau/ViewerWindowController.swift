@@ -287,6 +287,10 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             stage.toggleActualSize()
         case "k", "K":
             beginCrop()
+        case "l", "L":
+            turnQuarter(clockwise: false)
+        case "r", "R":
+            turnQuarter(clockwise: true)
         case "a":
             addToAuswahl()
         case "A":
@@ -352,6 +356,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             stage.hud.show("Not in Auswahl")
             return
         }
+        auswahlRefreshAgain.remove(ObjectIdentifier(photo))   // no rewrite after the copy is gone
         let row = index
         Auswahl.shared.remove(copy) { [weak self] result in
             guard let self else { return }
@@ -435,6 +440,53 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         window?.subtitle = ""
     }
 
+    /// Photos whose copy in Auswahl is being rewritten, and those changed again meanwhile.
+    private var auswahlRefreshing = Set<ObjectIdentifier>()
+    private var auswahlRefreshAgain = Set<ObjectIdentifier>()
+
+    /// Rewrites the photo's copy in Auswahl with its current crop and turn. One rewrite at a time per
+    /// photo; a change made meanwhile is written right after it (quick R R must not leave an old copy).
+    private func refreshAuswahlCopy(of photo: Photo) {
+        guard photo.auswahlURL != nil else { return }
+        let key = ObjectIdentifier(photo)
+        guard !auswahlRefreshing.contains(key) else {
+            auswahlRefreshAgain.insert(key)
+            return
+        }
+        auswahlRefreshing.insert(key)
+        Auswahl.shared.refresh(photo) { [weak self] result in
+            guard let self else { return }
+            self.auswahlRefreshing.remove(key)
+            if case .success(let copy) = result { photo.auswahlURL = copy }
+            if self.auswahlRefreshAgain.remove(key) != nil {
+                self.refreshAuswahlCopy(of: photo)
+                return
+            }
+            if let row = self.photos.firstIndex(where: { $0 === photo }) { self.sidebar.reloadRow(row) }
+            switch result {
+            case .success:
+                self.stage.hud.show(photo.edit == nil ? "Auswahl: original restored" : "Auswahl updated")
+            case .failure(let error):
+                self.stage.hud.show("Auswahl not updated: \(error.localizedDescription)", duration: 5)
+            }
+        }
+    }
+
+    // MARK: - Turn
+
+    /// L / R: turns the photo by 90° to the left / right. Stored like a crop: the original file stays
+    /// as it is, a copy in Auswahl is turned as well.
+    func turnQuarter(clockwise: Bool) {
+        guard cropEditor == nil, let photo = current else { return }
+        let size = photo.ensurePixelSize()
+        guard size != .zero else {
+            NSSound.beep()
+            return
+        }
+        let edit = PhotoEdit.turned(photo.edit, imageSize: size, clockwise: clockwise)
+        apply(edit: edit, to: photo, message: clockwise ? "Turned right" : "Turned left")
+    }
+
     // MARK: - Crop
 
     func beginCrop() {
@@ -473,7 +525,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         apply(edit: edit, to: photo)
     }
 
-    func apply(edit: PhotoEdit?, to photo: Photo) {
+    func apply(edit: PhotoEdit?, to photo: Photo, message: String? = nil) {
         photo.edit = edit
         EditStore.shared.set(edit, for: photo.url)
         if let base = basePreview {
@@ -485,7 +537,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         if let full = baseFull {
             if let edit {
                 pipeline.renderAsync(full, edit: edit, fullSize: photo.pixelSize) { [weak self] rendered in
-                    guard let self, gen == self.generation else { return }
+                    // A newer turn or crop may have come in meanwhile.
+                    guard let self, gen == self.generation, photo.edit == edit else { return }
                     self.stage.setFullImage(rendered)
                 }
             } else if full !== basePreview {
@@ -493,22 +546,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         sidebar.reloadRow(index)
-        stage.hud.show(edit == nil ? "Crop removed" : "Cropped")
-
-        if photo.auswahlURL != nil {
-            let row = index
-            Auswahl.shared.refresh(photo) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let copy):
-                    photo.auswahlURL = copy
-                    self.sidebar.reloadRow(row)
-                    self.stage.hud.show(edit == nil ? "Auswahl: original restored" : "Auswahl updated with the crop")
-                case .failure(let error):
-                    self.stage.hud.show("Auswahl not updated: \(error.localizedDescription)", duration: 5)
-                }
-            }
-        }
+        stage.hud.show(message ?? (edit == nil ? "Crop removed" : "Cropped"))
+        refreshAuswahlCopy(of: photo)
     }
 
     // MARK: - Window
