@@ -60,8 +60,8 @@ Ausschalten: Menü Fotoschau → „Open Photos with Return in Finder“. Protok
 zsh build.sh            # baut, signiert, installiert nach /Applications
 ```
 
-build.sh beendet Fotoschau und den Helfer und startet den Helfer danach wieder, wenn er lief
-(macOS selbst startet ihn erst bei der nächsten Anmeldung).
+build.sh beendet Fotoschau und den Helfer und startet den neuen Helfer gleich wieder, wenn
+„Return im Finder“ eingeschaltet ist (macOS selbst startet ihn erst bei der nächsten Anmeldung).
 
 Selbsttest (ohne Tastatur, macht Bildschirmfotos der Zustände):
 

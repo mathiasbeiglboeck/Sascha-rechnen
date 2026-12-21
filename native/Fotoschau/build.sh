@@ -66,10 +66,6 @@ if [[ ! -d "$DEST_DIR" || ! -w "$DEST_DIR" ]]; then
   DEST_DIR="$HOME/Applications"
   mkdir -p "$DEST_DIR"
 fi
-# A running helper means Return in Finder is on: start the new one afterwards, because macOS
-# only starts the login item at the next login (until then Return in Finder would be off).
-helper_was_running=false
-if pgrep -x FotoschauHelper >/dev/null 2>&1; then helper_was_running=true; fi
 pkill -x FotoschauHelper 2>/dev/null || true
 pkill -x Fotoschau 2>/dev/null || true
 sleep 0.5
@@ -81,9 +77,13 @@ ditto "$APP" "$DEST_DIR/Fotoschau.app"
 echo "✓ Installed $DEST_DIR/Fotoschau.app (build $NUMBER, $COMMIT)"
 codesign -dv "$DEST_DIR/Fotoschau.app" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier)=' | head -3 || true
 
-if [[ $helper_was_running == true ]]; then
+# Return in Finder (on unless switched off in Fotoschau's menu): macOS starts the login item only
+# at the next login, so start the new helper now, as Fotoschau does when it opens. Not for copies
+# installed elsewhere (their helper would take over Return in Finder).
+return_on="$(defaults read de.beiglboeck.fotoschau finderReturnOn 2>/dev/null || echo 0)"
+if [[ $return_on == 1 && ( $DEST_DIR == /Applications || $DEST_DIR == $HOME/Applications ) ]]; then
   if open -g "$DEST_DIR/Fotoschau.app/Contents/Library/LoginItems/FotoschauHelper.app"; then
-    echo "✓ Return-in-Finder helper started again"
+    echo "✓ Return-in-Finder helper started"
   else
     echo "⚠︎ Could not start the Return-in-Finder helper: open Fotoschau once."
   fi
