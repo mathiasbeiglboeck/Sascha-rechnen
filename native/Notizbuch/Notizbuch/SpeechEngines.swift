@@ -11,6 +11,20 @@ enum SpeechLanguage: String {
 
     /// Wie die Sprache im Feld heißt
     var label: String { self == .german ? "DE" : "EN" }
+    /// Wie sie in Hinweisen heißt
+    var name: String { self == .german ? "German" : "English" }
+
+    /// Die Sprache des iPads, wenn es Deutsch oder Englisch ist (die erste davon in seiner Liste), sonst Englisch
+    static var device: SpeechLanguage {
+        for code in Locale.preferredLanguages {
+            switch Locale(identifier: code).language.languageCode?.identifier {
+            case "de": return .german
+            case "en": return .english
+            default: continue
+            }
+        }
+        return .english
+    }
 
     /// Erst die gewünschte Form, dann was es sonst gibt (Wien: österreichisches Deutsch, sonst das aus Deutschland)
     var locales: [Locale] {
@@ -155,11 +169,168 @@ final class AudioFeed: @unchecked Sendable {
     }
 }
 
+// MARK: Sprachmodelle (SpeechAnalyzer)
+
+/// Was beim Erkenner ab iOS 26 herauskam
+enum ModelOutcome {
+    case ready(SpeechEngine)
+    /// Das Sprachmodell lädt noch (es lädt im Hintergrund weiter und ist beim nächsten Mal da); wie weit, wenn bekannt
+    case loading(Double?)
+    /// Geht hier nicht (Gerät oder Sprache können es nicht, das Modell kam nicht, ein Fehler)
+    case unavailable
+}
+
+/// Wie es mit dem Laden eines Sprachmodells steht
+enum SpeechModelState {
+    /// Lädt; Anteil 0…1, nil solange unbekannt
+    case loading(Double?)
+    case installed
+    /// Ging nicht (warum, fürs Protokoll)
+    case failed(String)
+}
+
+/// Wie das Warten auf ein Sprachmodell ausging
+enum ModelWait {
+    case installed
+    /// Noch nicht da (zu lange gewartet oder zu lange ohne Fortschritt); wie weit
+    case loading(Double?)
+    /// Ging nicht, oder es wartet niemand mehr
+    case failed
+}
+
+/// „Loading the German speech model … 37 %“
+func modelLoadingText(_ language: SpeechLanguage, _ fraction: Double?) -> String {
+    "Loading the \(language.name) speech model …" + percentText(fraction)
+}
+
+/// „ 37 %“ (leer, wenn unbekannt)
+func percentText(_ fraction: Double?) -> String {
+    guard let fraction else { return "" }
+    return " \(Int((min(max(fraction, 0), 1) * 100).rounded(.down))) %"
+}
+
+/// Wartet auf ein Sprachmodell (Fund 21.12.: Walters App blieb bei „Loading the German speech model …“ stehen, das
+/// Modell kam auf seinem iPad nie, auch das englische nicht): höchstens `wait` Sekunden ab `since` (dem Beginn des
+/// Ladens; lädt es schon länger, gar nicht mehr) und nicht länger als `stall` Sekunden ohne Fortschritt. Solange sagt
+/// `status` an, wie weit es ist (am Ende nil). `state` fragt den Stand ab, `wanted`, ob noch jemand auf diesen Erkenner
+/// wartet (sonst hört es auf)
+func waitForModel(_ language: SpeechLanguage, since: Date, wait: Double, stall: Double,
+                  state: @escaping @Sendable () -> SpeechModelState?,
+                  status: @escaping @Sendable (String?) -> Void,
+                  wanted: @escaping @Sendable () async -> Bool) async -> ModelWait {
+    var last: Double? = -1
+    var lastChange = Date()
+    var shown = false
+    var pause: UInt64 = 100_000_000
+    while true {
+        guard await wanted() else { return .failed }
+        switch state() {
+        case .installed?:
+            if shown { status(nil) }
+            return .installed
+        case .failed?, nil:
+            if shown { status(nil) }
+            return .failed
+        case .loading(let fraction)?:
+            let now = Date()
+            if fraction != last {
+                last = fraction
+                lastChange = now
+            }
+            if now.timeIntervalSince(since) >= wait || now.timeIntervalSince(lastChange) >= stall {
+                if shown { status(nil) }
+                return .loading(fraction)
+            }
+            if lastChange == now || !shown {
+                status(modelLoadingText(language, fraction))
+                shown = true
+            }
+        }
+        try? await Task.sleep(nanoseconds: pause)
+        pause = 400_000_000
+    }
+}
+
+/// Lädt die Sprachmodelle für SpeechTranscriber: je Locale höchstens einmal zugleich, und das Laden läuft im Hintergrund
+/// weiter, auch wenn das Feld zugeht oder die Sprache wechselt (beim nächsten Mal ist das Modell dann da). `state` sagt,
+/// wie weit es ist
+@available(iOS 26.0, macOS 26.0, *)
+final class SpeechModels: @unchecked Sendable {
+    static let shared = SpeechModels()
+
+    private let lock = NSLock()
+    // Unter `lock`
+    private var states: [String: SpeechModelState] = [:]
+    private var progress: [String: Progress] = [:]
+    private var started: [String: Date] = [:]
+
+    /// Laden anstoßen. Lädt es schon oder ist es schon da: nichts; nach einem Fehler: noch einmal. Liefert, seit wann es
+    /// lädt
+    @discardableResult
+    func load(_ transcriber: SpeechTranscriber, key: String) -> Date {
+        lock.lock()
+        switch states[key] {
+        case .loading?, .installed?:
+            let since = started[key] ?? Date()
+            lock.unlock()
+            return since
+        case .failed?, nil:
+            states[key] = .loading(nil)
+            progress[key] = nil
+            started[key] = Date()
+        }
+        let since = started[key] ?? Date()
+        lock.unlock()
+        Task.detached(priority: .utility) {
+            var outcome = SpeechModelState.installed
+            do {
+                // nil: liegt schon am Gerät
+                let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
+                if let request {
+                    self.track(key, request.progress)
+                    try await request.downloadAndInstall()
+                }
+            } catch {
+                outcome = .failed(error.localizedDescription)
+            }
+            self.settle(key, outcome)
+        }
+        return since
+    }
+
+    /// Wie es steht (nil: nie angestoßen)
+    func state(_ key: String) -> SpeechModelState? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let state = states[key] else { return nil }
+        if case .loading = state, let p = progress[key], p.totalUnitCount > 0 {
+            return .loading(p.fractionCompleted)
+        }
+        return state
+    }
+
+    private func track(_ key: String, _ p: Progress) {
+        lock.lock()
+        progress[key] = p
+        lock.unlock()
+    }
+
+    private func settle(_ key: String, _ outcome: SpeechModelState) {
+        lock.lock()
+        states[key] = outcome
+        progress[key] = nil
+        lock.unlock()
+        #if DEBUG
+        NSLog("Sprache: Modell %@: %@", key, "\(outcome)")
+        #endif
+    }
+}
+
 // MARK: Erkenner ab iOS 26 (SpeechAnalyzer)
 
 /// Ab iOS 26 auf Geräten, die es können (SpeechTranscriber.isAvailable; nicht das iPad mini 5, nicht der Simulator):
-/// ganz am Gerät, auch lange Aufnahmen. Das Sprachmodell lädt iOS beim ersten Mal (status sagt es an), danach liegt
-/// es am Gerät. Liefert nil, wenn es hier nicht geht (dann LegacyEngine)
+/// ganz am Gerät, auch lange Aufnahmen. Das Sprachmodell lädt iOS beim ersten Mal (SpeechModels; status sagt an, wie
+/// weit), danach liegt es am Gerät. Geht es hier nicht: LegacyEngine
 @available(iOS 26.0, macOS 26.0, *)
 final class AnalyzerEngine: SpeechEngine, @unchecked Sendable {
     private let analyzer: SpeechAnalyzer
@@ -179,30 +350,30 @@ final class AnalyzerEngine: SpeechEngine, @unchecked Sendable {
         self.format = format
     }
 
-    /// `status`: Hinweis fürs Feld, solange das Sprachmodell lädt (nil: fertig)
-    static func make(_ language: SpeechLanguage, status: @escaping @Sendable (String?) -> Void,
-                     update: @escaping SpeechUpdate, failed: @escaping SpeechFailure) async -> AnalyzerEngine? {
-        guard SpeechTranscriber.isAvailable else { return nil }
-        var locale: Locale?
-        for wanted in language.locales {
-            if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) {
-                locale = supported
-                break
-            }
-        }
-        guard let locale else { return nil }
+    /// Ein Erkenner für die Sprache. Fehlt das Sprachmodell, stößt es das Laden an und wartet darauf höchstens `wait`
+    /// Sekunden (und höchstens `stall` ohne Fortschritt); `status` sagt solange an, wie weit es ist (nil: fertig),
+    /// `wanted`, ob noch jemand auf diesen Erkenner wartet
+    static func make(_ language: SpeechLanguage, wait: Double, stall: Double,
+                     status: @escaping @Sendable (String?) -> Void, wanted: @escaping @Sendable () async -> Bool,
+                     update: @escaping SpeechUpdate, failed: @escaping SpeechFailure) async -> ModelOutcome {
+        guard SpeechTranscriber.isAvailable, let locale = await locale(for: language) else { return .unavailable }
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
                                             reportingOptions: [.volatileResults], attributeOptions: [])
+        if await AssetInventory.status(forModules: [transcriber]) != .installed {
+            let key = locale.identifier
+            let models = SpeechModels.shared
+            let since = models.load(transcriber, key: key)
+            switch await waitForModel(language, since: since, wait: wait, stall: stall, state: { models.state(key) },
+                                      status: status, wanted: wanted) {
+            case .installed: break
+            case .loading(let fraction): return .loading(fraction)
+            case .failed: return .unavailable
+            }
+        }
         var made: AnalyzerEngine?
         do {
-            // Liegt das Modell schon am Gerät, gibt es keine Anfrage
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                status(language == .german ? "Loading the German speech model …" : "Loading the English speech model …")
-                try await request.downloadAndInstall()
-                status(nil)
-            }
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-                return nil
+                return .unavailable
             }
             let analyzer = SpeechAnalyzer(modules: [transcriber], options: nil)
             let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self)
@@ -222,13 +393,27 @@ final class AnalyzerEngine: SpeechEngine, @unchecked Sendable {
                 }
             }
             try await analyzer.start(inputSequence: stream)
-            return engine
+            return .ready(engine)
         } catch {
-            status(nil)
             made?.results?.cancel()
             made?.input.finish()
-            return nil
+            return .unavailable
         }
+    }
+
+    /// Die Locale für die Sprache: eine, deren Modell schon am Gerät liegt (in der Reihenfolge von `locales`), sonst die
+    /// erste, die es für SpeechTranscriber gibt
+    private static func locale(for language: SpeechLanguage) async -> Locale? {
+        let installed = await SpeechTranscriber.installedLocales
+        for wanted in language.locales {
+            if let match = installed.first(where: { $0.identifier(.bcp47) == wanted.identifier(.bcp47) }) {
+                return match
+            }
+        }
+        for wanted in language.locales {
+            if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) { return supported }
+        }
+        return nil
     }
 
     /// Ein Ergebnis: endgültige Stücke kommen dazu, ein vorläufiges ersetzt das vorige vorläufige
@@ -320,6 +505,11 @@ final class LegacyEngine: SpeechEngine, @unchecked Sendable {
     private var done: CheckedContinuation<String, Never>?
     /// Wann Aufgaben von selbst endeten (zu viele kurz hintereinander: Er geht nicht)
     private var restarts: [Date] = []
+
+    /// Ob es für die Sprache hier einen gibt (ohne ihn zu starten)
+    static func available(_ language: SpeechLanguage) -> Bool {
+        language.locales.contains { SFSpeechRecognizer(locale: $0)?.isAvailable == true }
+    }
 
     static func make(_ language: SpeechLanguage, update: @escaping SpeechUpdate,
                      failed: @escaping SpeechFailure) -> LegacyEngine? {
@@ -435,6 +625,22 @@ final class LegacyEngine: SpeechEngine, @unchecked Sendable {
     }
 
 }
+
+#if DEBUG
+/// Für den Simulator (debug/voice?model=…): ein Erkenner, der nichts erkennt (der Text kommt von debugSay). `kind` sagt,
+/// für welchen er steht („analyzer“ oder „legacy“)
+final class DebugEngine: SpeechEngine, @unchecked Sendable {
+    let kind: String
+
+    init(_ kind: String) {
+        self.kind = kind
+    }
+
+    func feed(_ buffer: AVAudioPCMBuffer) {}
+    func finish() async -> String { "" }
+    func cancel() {}
+}
+#endif
 
 /// Zwei Stücke Text mit genau einem Leerzeichen dazwischen (keins, wenn eins leer ist)
 func joinedText(_ a: String, _ b: String) -> String {

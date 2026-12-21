@@ -5138,9 +5138,17 @@ extension CanvasController {
             // Ask per Sprache (19.12.), ohne Mikrofon prüfen: &script=1 (vor dem Öffnen: kein Mikrofon, der Text kommt von
             // &say=), &start (Feld für das letzte Lasso), &say=…[&pending=…] (als hätte er das gesagt), &lang=de|en,
             // &pause, &resume, &again (neu anfangen), &choose=Ask (ein Eintrag im Feld), &cancel (✕). Danach immer:
-            // wo das Feld liegt und was es zeigt
+            // wo das Feld liegt und was es zeigt. Das Laden eines Sprachmodells nachspielen (21.12., mit &script=1, vor
+            // &start): &model=fast|slow|stall|fail (off: aus; jedes model= fängt das Nachspielen neu an),
+            // &fallback=0|1 (ob der ältere Erkenner einspringen kann), &stall=<s> (ohne Fortschritt aufgeben nach)
             let vlog: (String) -> Void = { NSLog("Sprache-Debug: %@", $0) }
             if let script = value("script") { VoiceInput.debugScripted = script != "0" }
+            if let model = value("model") {
+                VoiceInput.debugModel = model == "off" ? nil : model
+                VoiceInput.debugResetModels()
+            }
+            if let fallback = value("fallback") { VoiceInput.debugFallback = fallback != "0" }
+            if let stall = value("stall") { VoiceInput.debugStall = Double(stall) }
             if has("start") {
                 guard let lasso = lassoPath else { return vlog("start: kein Lasso (erst debug/spotlasso)") }
                 beginVoice(lasso)
@@ -5157,8 +5165,10 @@ extension CanvasController {
             // Nach dieser Runde (das Feld legt sich, der Text erscheint)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                vlog("state: " + (self.voice.map { $0.panel.debugSummary + ($0.sending ? ", sendet" : "") } ?? "kein Feld")
-                     + ", Skript \(VoiceInput.debugScripted ? "an" : "aus")")
+                vlog("state: " + (self.voice.map {
+                    $0.panel.debugSummary + ", Erkenner \($0.input.debugEngineName)" + ($0.sending ? ", sendet" : "")
+                } ?? "kein Feld") + ", Skript \(VoiceInput.debugScripted ? "an" : "aus")"
+                     + ", Modell \(VoiceInput.debugModel ?? "echt")")
             }
         case "/infinity":
             guard k > 0, let n = value("page").flatMap({ Int($0) }), layout.frames.indices.contains(n) else {

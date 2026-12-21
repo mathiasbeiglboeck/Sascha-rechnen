@@ -67,12 +67,37 @@ final class VoiceInput {
     /// Für den Simulator (debug/voice?script): kein Mikrofon, der Text kommt von debugSay
     private let scripted: Bool
     static var debugScripted = false
+    /// Für den Simulator (debug/voice?model=fast|slow|stall|fail): tut so, als lade ein Sprachmodell (je Sprache ab dem
+    /// ersten Mal, wie das Laden im Hintergrund), damit sich Warten, Ansage und das Einspringen des älteren Erkenners
+    /// prüfen lassen; der Simulator hat weder SpeechAnalyzer noch einen Erkenner. `debugFallback`: ob der ältere
+    /// einspringen kann, `debugStall`: Sekunden ohne Fortschritt bis zum Aufgeben (sonst 90)
+    static var debugModel: String?
+    static var debugFallback = true
+    static var debugStall: Double?
+    private static var debugModelStart: [String: Date] = [:]
     #endif
 
-    /// Zuletzt gewählte Sprache (Vorgabe Deutsch)
+    /// Zuletzt gewählte Sprache. Vorgabe: bei Mathias Deutsch, bei Walter die Sprache seines iPads (Deutsch, sonst
+    /// Englisch; Fund 21.12.: seine App lud beim ersten Mal das deutsche Modell)
     private static var savedLanguage: SpeechLanguage {
-        get { UserDefaults.standard.string(forKey: "sprache.sprache").flatMap(SpeechLanguage.init(rawValue:)) ?? .german }
+        get {
+            UserDefaults.standard.string(forKey: "sprache.sprache").flatMap(SpeechLanguage.init(rawValue:))
+                ?? (Edition.isWalter ? .device : .german)
+        }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "sprache.sprache") }
+    }
+
+    /// Fehlt das Sprachmodell und kann der ältere Erkenner einspringen: so lange ab dem Beginn des Ladens darauf warten
+    /// (dann hört der ältere zu, das Modell lädt im Hintergrund weiter; beim nächsten Öffnen wird nicht mehr gewartet,
+    /// solange es lädt). Ohne den älteren: höchstens `longWait`. Ohne Fortschritt: höchstens `stallLimit`
+    private static let shortWait: Double = 3
+    private static let longWait: Double = 20 * 60
+    private static var stallLimit: Double {
+        #if DEBUG
+        return debugStall ?? 90
+        #else
+        return 90
+        #endif
     }
 
     init() {
@@ -110,6 +135,7 @@ final class VoiceInput {
         if scripted {
             phase = .listening
             changed()
+            if Self.debugModel != nil { await attachEngine() }
             return
         }
         #endif
@@ -162,7 +188,7 @@ final class VoiceInput {
         language = new
         Self.savedLanguage = new
         #if DEBUG
-        if scripted { return changed() }
+        if scripted && Self.debugModel == nil { return changed() }
         #endif
         dropEngine()
         fixed = ""
@@ -309,23 +335,26 @@ final class VoiceInput {
     private func attachEngine() async {
         generation += 1
         let g = generation
-        let made = await makeEngine(generation: g)
+        let (made, why) = await makeEngine(generation: g)
         guard g == generation, phase == .listening || phase == .paused || phase == .starting else {
             made?.cancel()
             return
         }
         guard let made else {
-            return fail(speechAllowed ? "Speech recognition isn't available for this language here."
-                        : "Speech recognition is off: Settings › Apps › \(Edition.appName) › Speech Recognition.")
+            return fail(why ?? (speechAllowed ? "Speech recognition isn't available for this language here."
+                        : "Speech recognition is off: Settings › Apps › \(Edition.appName) › Speech Recognition."))
         }
         engine = made
         feed.attach(made)
         #if DEBUG
-        NSLog("Sprache: Erkenner %@ (%@)", "\(type(of: made))", language.rawValue)
+        NSLog("Sprache: Erkenner %@ (%@)", debugEngineName, language.rawValue)
         #endif
     }
 
-    private func makeEngine(generation g: Int) async -> SpeechEngine? {
+    /// Ein Erkenner für die Sprache, sonst warum keiner (nil: der übliche Satz). Ab iOS 26 der neue; fehlt dessen
+    /// Sprachmodell noch, hört nach kurzem Warten der ältere zu, während es im Hintergrund weiterlädt (Fund 21.12.: Walters
+    /// App wartete ewig darauf, und solange erschien nichts)
+    private func makeEngine(generation g: Int) async -> (SpeechEngine?, String?) {
         let update: SpeechUpdate = { [weak self] fixed, pending in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.received(fixed, pending, generation: g) }
@@ -336,23 +365,102 @@ final class VoiceInput {
                 MainActor.assumeIsolated { self?.engineFailed(why, generation: g) }
             }
         }
-        if #available(iOS 26.0, *) {
-            let status: @Sendable (String?) -> Void = { [weak self] said in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self, g == self.generation else { return }
-                        self.note = said
-                        self.changed()
-                    }
+        let status: @Sendable (String?) -> Void = { [weak self] said in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, g == self.generation else { return }
+                    self.note = said
+                    self.changed()
                 }
             }
-            if let engine = await AnalyzerEngine.make(language, status: status, update: update, failed: failed) {
-                return engine
-            }
         }
+        let wanted: @Sendable () async -> Bool = { [weak self] in
+            await MainActor.run { self?.generation == g }
+        }
+        let fallback = legacyPossible()
+        let wait = fallback ? Self.shortWait : Self.longWait
+        switch await makeModern(wait: wait, status: status, wanted: wanted, update: update, failed: failed) {
+        case .ready(let engine):
+            return (engine, nil)
+        case .loading(let fraction):
+            guard g == generation else { return (nil, nil) }
+            if fallback, let legacy = makeLegacy(update: update, failed: failed) {
+                note = "\(language.name) model still loading\(percentText(fraction)) – the standard recognizer listens "
+                    + "for now"
+                changed()
+                return (legacy, nil)
+            }
+            return (nil, "The \(language.name) speech model is still loading\(percentText(fraction)). Try again later "
+                    + "or switch the language.")
+        case .unavailable:
+            return (makeLegacy(update: update, failed: failed), nil)
+        }
+    }
+
+    /// Der Erkenner ab iOS 26 (SpeechAnalyzer)
+    private func makeModern(wait: Double, status: @escaping @Sendable (String?) -> Void,
+                            wanted: @escaping @Sendable () async -> Bool, update: @escaping SpeechUpdate,
+                            failed: @escaping SpeechFailure) async -> ModelOutcome {
+        #if DEBUG
+        if let mode = Self.debugModel { return await debugModern(mode, wait: wait, status: status, wanted: wanted) }
+        #endif
+        guard #available(iOS 26.0, *) else { return .unavailable }
+        return await AnalyzerEngine.make(language, wait: wait, stall: Self.stallLimit, status: status, wanted: wanted,
+                                         update: update, failed: failed)
+    }
+
+    /// Ob der ältere Erkenner (SFSpeechRecognizer) für die Sprache einspringen kann
+    private func legacyPossible() -> Bool {
+        #if DEBUG
+        if Self.debugModel != nil { return Self.debugFallback }
+        #endif
+        return speechAllowed && LegacyEngine.available(language)
+    }
+
+    private func makeLegacy(update: @escaping SpeechUpdate, failed: @escaping SpeechFailure) -> SpeechEngine? {
+        #if DEBUG
+        if Self.debugModel != nil { return Self.debugFallback ? DebugEngine("legacy") : nil }
+        #endif
         guard speechAllowed else { return nil }
         return LegacyEngine.make(language, update: update, failed: failed)
     }
+
+    #if DEBUG
+    /// Das Laden eines Sprachmodells nachgespielt (siehe debugModel): fast = fertig nach 2 s, slow = 2 min, stall = bleibt
+    /// bei 25 %, fail = geht nicht
+    private func debugModern(_ mode: String, wait: Double, status: @escaping @Sendable (String?) -> Void,
+                             wanted: @escaping @Sendable () async -> Bool) async -> ModelOutcome {
+        let key = language.rawValue
+        let start = Self.debugModelStart[key] ?? Date()
+        Self.debugModelStart[key] = start
+        let state: @Sendable () -> SpeechModelState? = {
+            let t = Date().timeIntervalSince(start)
+            switch mode {
+            case "fast": return t >= 2 ? .installed : .loading(t / 2)
+            case "slow": return .loading(min(t / 120, 0.99))
+            case "stall": return .loading(0.25)
+            default: return .failed("debug")
+            }
+        }
+        switch await waitForModel(language, since: start, wait: wait, stall: Self.stallLimit, state: state,
+                                  status: status, wanted: wanted) {
+        case .installed: return .ready(DebugEngine("analyzer"))
+        case .loading(let fraction): return .loading(fraction)
+        case .failed: return .unavailable
+        }
+    }
+
+    /// Fürs Protokoll: welcher Erkenner zuhört
+    var debugEngineName: String {
+        guard let engine else { return "keiner" }
+        return (engine as? DebugEngine).map { "DebugEngine(\($0.kind))" } ?? "\(type(of: engine))"
+    }
+
+    /// debug/voice?model=…: alles Nachgespielte von vorn (je Sprache)
+    static func debugResetModels() {
+        debugModelStart = [:]
+    }
+    #endif
 
     private func received(_ newFixed: String, _ newPending: String, generation g: Int) {
         guard g == generation, phase != .ended else { return }
