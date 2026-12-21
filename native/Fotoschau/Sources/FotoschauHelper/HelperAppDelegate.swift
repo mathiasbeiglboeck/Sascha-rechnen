@@ -8,6 +8,11 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     private var isPrimary = false
     private var tapFailures = 0
     private var openingUntil = Date.distantPast
+    /// True while Finder is asked again after "The Finder is busy" (one Return at a time).
+    private var askingFinderAgain = false
+    /// How often Finder is asked for the selection while it answers "busy", and how far apart.
+    private static let busyTries = 5
+    private static let busyPause: TimeInterval = 0.3
 
     /// Fotoschau.app – this helper lives in Fotoschau.app/Contents/Library/LoginItems.
     private lazy var mainAppURL: URL = {
@@ -135,28 +140,46 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     /// Return was pressed in Finder (the key press is held back): open the selected photos,
     /// or hand the Return back to Finder if there are none.
     private func returnPressedInFinder(finderPID: pid_t) {
-        if Date() < openingUntil { return }      // still busy with the last one
+        if Date() < openingUntil || askingFinderAgain { return }      // still busy with the last one
+        askFinderForSelection(finderPID: finderPID, attempt: 1, started: Date())
+    }
+
+    /// Finder sometimes answers "The Finder is busy" for a moment (seen on the Air on the very
+    /// first Return): then it is asked again, up to `busyTries` times, before Return goes back to it.
+    private func askFinderForSelection(finderPID: pid_t, attempt: Int, started: Date) {
         let status = HelperStatus.shared
-        switch FinderBridge.selection() {
+        let result = FinderBridge.selection()
+        let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+        let busyNote = attempt > 1 ? ", Finder was busy, answered at try \(attempt)" : ""
+        switch result {
         case .failure(let error):
-            HelperLog.write("Finder selection failed: \(error)")
+            if error.isBusy && attempt < Self.busyTries {
+                askingFinderAgain = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.busyPause) { [weak self] in
+                    self?.askFinderForSelection(finderPID: finderPID, attempt: attempt + 1, started: started)
+                }
+                return
+            }
+            askingFinderAgain = false
+            HelperLog.write("Finder selection failed at try \(attempt) after \(elapsed) ms: \(error) – Return handed back to Finder.")
             if error.isNotPermitted {
                 status.automation = "denied"
                 status.publish()
             }
             ReturnKeyTap.repostReturn(to: finderPID)
         case .success(let urls):
+            askingFinderAgain = false
             if status.automation != "allowed" {
                 status.automation = "allowed"
                 status.publish()
             }
             let photos = urls.filter(FinderBridge.isPhoto)
             guard !photos.isEmpty else {
-                HelperLog.write("Return in Finder: no photos among \(urls.count) selected – Return handed back to Finder.")
+                HelperLog.write("Return in Finder: no photos among \(urls.count) selected\(busyNote) – Return handed back to Finder.")
                 ReturnKeyTap.repostReturn(to: finderPID)     // e.g. a folder: Finder renames as usual
                 return
             }
-            HelperLog.write("Opening \(photos.count) photo(s) of \(urls.count) selected.")
+            HelperLog.write("Opening \(photos.count) photo(s) of \(urls.count) selected (\(elapsed) ms\(busyNote)).")
             openingUntil = Date().addingTimeInterval(1)
             if let error = FinderBridge.open(photos, with: mainAppURL) {
                 HelperLog.write("Finder could not open them (\(error)) – opening directly.")

@@ -11,20 +11,26 @@ enum FinderBridge {
         var code: Int
         var message: String
         var description: String { "\(message) (\(code))" }
-        /// The user said no to "Fotoschau Helper wants to control Finder".
+        /// The user said no to "“Fotoschau” wants access to control “Finder”".
         var isNotPermitted: Bool { code == -1743 }
+        /// "The Finder is busy." (errFinderIsBusy): Finder is in the middle of something for a
+        /// moment; asking again a little later usually works.
+        var isBusy: Bool { code == -15260 }
     }
 
     /// What is selected in Finder (front window or desktop). Finder itself turns the items
     /// into URLs, so the helper never touches the files (no extra privacy questions).
+    /// A Finder that hangs gets 5 s per request (instead of AppleScript's 2 minutes).
     static func selection() -> Result<[URL], ScriptError> {
         let source = """
         set theURLs to {}
-        tell application id "com.apple.finder"
-            repeat with theItem in (get selection)
-                set end of theURLs to (URL of (contents of theItem))
-            end repeat
-        end tell
+        with timeout of 5 seconds
+            tell application id "com.apple.finder"
+                repeat with theItem in (get selection)
+                    set end of theURLs to (URL of (contents of theItem))
+                end repeat
+            end tell
+        end timeout
         return theURLs
         """
         switch run(source) {
