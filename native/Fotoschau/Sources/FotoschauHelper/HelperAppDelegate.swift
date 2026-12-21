@@ -192,8 +192,8 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         let appURL = mainAppURL
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.open(photos, withApplicationAt: appURL, configuration: configuration) { _, error in
-            DispatchQueue.main.async { [weak self] in
+        NSWorkspace.shared.open(photos, withApplicationAt: appURL, configuration: configuration) { [weak self] _, error in
+            DispatchQueue.main.async {
                 if let error {
                     HelperLog.write("Handing the photos to Fotoschau failed (\(error.localizedDescription)) – Finder opens them.")
                     if let finderError = FinderBridge.open(photos, with: appURL) {
