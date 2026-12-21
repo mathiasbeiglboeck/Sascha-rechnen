@@ -51,8 +51,8 @@ enum FinderBridge {
         }
     }
 
-    /// Lets Finder open the photos with Fotoschau. Finder is the active app, so it may
-    /// bring Fotoschau to the front (a background helper is not allowed to).
+    /// Fallback only: lets Finder open the photos with Fotoschau. For many photos at once
+    /// Finder first asks "Are you sure you want to open 46 items?".
     static func open(_ urls: [URL], with appURL: URL) -> ScriptError? {
         // File URLs, not aliases: Finder resolves them (aliases would be resolved here).
         var lines = ["set theApp to (POSIX file \(quoted(appURL.path))) as alias", "set theFiles to {}"]
@@ -61,6 +61,23 @@ enum FinderBridge {
         }
         lines.append("tell application id \"com.apple.finder\" to open theFiles using theApp")
         switch run(lines.joined(separator: "\n")) {
+        case .failure(let error): return error
+        case .success: return nil
+        }
+    }
+
+    /// Lets Finder open Fotoschau.app itself, without photos (one item: no question). Finder is
+    /// the active app, so the app it opens comes to the front, as after a double-click; a
+    /// background helper may not bring another app forward. Fotoschau gets a "reopen", which
+    /// leaves its photos as they are.
+    static func bringToFront(_ appURL: URL) -> ScriptError? {
+        let source = """
+        set theApp to (POSIX file \(quoted(appURL.path))) as alias
+        with timeout of 5 seconds
+            tell application id "com.apple.finder" to open theApp
+        end timeout
+        """
+        switch run(source) {
         case .failure(let error): return error
         case .success: return nil
         }

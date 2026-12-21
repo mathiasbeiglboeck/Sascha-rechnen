@@ -77,7 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showWelcome(nil) }
+        // Return in Finder hands the photos over and then lets Finder open Fotoschau to bring it
+        // forward: that reopen can come while the photos are still being gathered.
+        if !flag && pendingOpen.isEmpty { showWelcome(nil) }
         return true
     }
 

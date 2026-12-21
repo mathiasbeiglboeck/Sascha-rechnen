@@ -48,6 +48,11 @@ Erlaubnisse, die nur Mathias geben kann:
 
 Beim ersten A fragt macOS außerdem, ob Fotoschau auf den Schreibtisch zugreifen darf.
 
+Der Helfer übergibt die markierten Fotos direkt an Fotoschau (öffnet der Finder sie, fragt er bei
+vielen Fotos „Are you sure you want to open 46 items?“) und lässt dann den Finder Fotoschau.app
+öffnen, damit Fotoschau nach vorne kommt. Liegen die Fotos in Documents, Downloads oder iCloud
+Drive, fragt macOS dabei einmalig, ob Fotoschau dort lesen darf.
+
 Return bleibt beim Finder, wenn ein Name gerade bearbeitet wird, im Suchfeld, in Dialogen,
 mit gedrückter Sondertaste und wenn keine Fotos markiert sind (Ordner usw.: Umbenennen wie
 gewohnt). Fotos umbenennen: Rechtsklick → Umbenennen, oder auf den Namen klicken.

@@ -181,14 +181,59 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             }
             HelperLog.write("Opening \(photos.count) photo(s) of \(urls.count) selected (\(elapsed) ms\(busyNote)).")
             openingUntil = Date().addingTimeInterval(1)
-            if let error = FinderBridge.open(photos, with: mainAppURL) {
-                HelperLog.write("Finder could not open them (\(error)) – opening directly.")
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.activates = true
-                NSWorkspace.shared.open(photos, withApplicationAt: mainAppURL, configuration: configuration) { _, error in
-                    if let error { HelperLog.write("Opening failed: \(error.localizedDescription)") }
+            openInFotoschau(photos)
+        }
+    }
+
+    /// Hands the photos straight to Fotoschau. (Letting Finder open them made Finder ask
+    /// "Are you sure you want to open 46 items?" for many photos.) Then Fotoschau has to come to
+    /// the front: by itself if macOS allows it, otherwise Finder opens Fotoschau.app.
+    private func openInFotoschau(_ photos: [URL]) {
+        let appURL = mainAppURL
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open(photos, withApplicationAt: appURL, configuration: configuration) { _, error in
+            DispatchQueue.main.async { [weak self] in
+                if let error {
+                    HelperLog.write("Handing the photos to Fotoschau failed (\(error.localizedDescription)) – Finder opens them.")
+                    if let finderError = FinderBridge.open(photos, with: appURL) {
+                        HelperLog.write("Finder could not open them either (\(finderError)).")
+                    }
+                    return
+                }
+                self?.bringFotoschauForward(appURL, attempt: 1)
+            }
+        }
+    }
+
+    /// A moment after the handover (Fotoschau gathers the photos for 0.15 s): is Fotoschau in
+    /// front? If not, Finder opens Fotoschau.app, which brings it forward.
+    private func bringFotoschauForward(_ appURL: URL, attempt: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            if HelperAppDelegate.fotoschauIsInFront {
+                if attempt == 1 { HelperLog.write("Fotoschau came to the front by itself.") }
+                return
+            }
+            if let error = FinderBridge.bringToFront(appURL) {
+                if error.isBusy && attempt < 3 {
+                    self?.bringFotoschauForward(appURL, attempt: attempt + 1)
+                } else {
+                    HelperLog.write("Finder could not bring Fotoschau to the front (\(error)).")
+                }
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if HelperAppDelegate.fotoschauIsInFront {
+                    HelperLog.write("Finder brought Fotoschau to the front.")
+                } else {
+                    let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+                    HelperLog.write("Fotoschau did not come to the front (in front: \(front)).")
                 }
             }
         }
+    }
+
+    private static var fotoschauIsInFront: Bool {
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "de.beiglboeck.fotoschau"
     }
 }
