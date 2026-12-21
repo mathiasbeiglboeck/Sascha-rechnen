@@ -66,6 +66,10 @@ if [[ ! -d "$DEST_DIR" || ! -w "$DEST_DIR" ]]; then
   DEST_DIR="$HOME/Applications"
   mkdir -p "$DEST_DIR"
 fi
+# A running helper means Return in Finder is on: start the new one afterwards, because macOS
+# only starts the login item at the next login (until then Return in Finder would be off).
+helper_was_running=false
+if pgrep -x FotoschauHelper >/dev/null 2>&1; then helper_was_running=true; fi
 pkill -x FotoschauHelper 2>/dev/null || true
 pkill -x Fotoschau 2>/dev/null || true
 sleep 0.5
@@ -76,3 +80,11 @@ ditto "$APP" "$DEST_DIR/Fotoschau.app"
 
 echo "✓ Installed $DEST_DIR/Fotoschau.app (build $NUMBER, $COMMIT)"
 codesign -dv "$DEST_DIR/Fotoschau.app" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier)=' | head -3 || true
+
+if [[ $helper_was_running == true ]]; then
+  if open -g "$DEST_DIR/Fotoschau.app/Contents/Library/LoginItems/FotoschauHelper.app"; then
+    echo "✓ Return-in-Finder helper started again"
+  else
+    echo "⚠︎ Could not start the Return-in-Finder helper: open Fotoschau once."
+  fi
+fi
