@@ -30,8 +30,12 @@ final class VoiceInput {
     /// Etwas hat sich geändert: Text, Phase, Hinweis, Lautstärke
     var onChange: (() -> Void)?
     private(set) var phase: Phase = .starting
-    /// Hinweis fürs Feld (lädt das Sprachmodell, warum es nicht geht …); nil: keiner
+    /// Hinweis fürs Feld (warum es nicht geht, die 3 Minuten sind um); nil: keiner
     private(set) var note: String?
+    /// Was der Erkenner gerade ansagt (lädt das Sprachmodell, der ältere hört solange zu); gehört zu ihm und geht mit ihm
+    /// (andere Sprache, neuer Erkenner). Das Feld zeigt es nur, solange das Mikrofon an ist (Simulator-Runde 21.12.: beim
+    /// Anhalten stand dort noch „… listens for now“, nach einem Sprachwechsel noch das Laden der anderen Sprache)
+    private(set) var engineNote: String?
     private(set) var language: SpeechLanguage
     /// Wie laut es gerade ist, 0…1 (für den Ausschlag am Mikrofon)
     private(set) var level: Float = 0
@@ -194,6 +198,9 @@ final class VoiceInput {
         fixed = ""
         pending = ""
         failures = 0
+        // Ging es nicht (etwa: das Modell der Sprache lädt noch, die Meldung rät zur anderen): in der neuen von vorn,
+        // mit der ganzen Aufnahme bisher (Simulator-Runde 21.12.: der Wechsel tat dann nichts)
+        if phase == .failed { return start() }
         changed()
         guard phase == .listening || phase == .paused || phase == .starting else { return }
         Task { await attachEngine() }
@@ -335,6 +342,10 @@ final class VoiceInput {
     private func attachEngine() async {
         generation += 1
         let g = generation
+        if engineNote != nil {
+            engineNote = nil
+            changed()
+        }
         let (made, why) = await makeEngine(generation: g)
         guard g == generation, phase == .listening || phase == .paused || phase == .starting else {
             made?.cancel()
@@ -369,13 +380,16 @@ final class VoiceInput {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, g == self.generation else { return }
-                    self.note = said
+                    self.engineNote = said
                     self.changed()
                 }
             }
         }
+        // Erst `self` festhalten, dann auf den Hauptakteur (sonst warnt der Compiler: die schwache Variable selbst im
+        // nebenläufigen Code)
         let wanted: @Sendable () async -> Bool = { [weak self] in
-            await MainActor.run { self?.generation == g }
+            guard let self else { return false }
+            return await self.isCurrent(g)
         }
         let fallback = legacyPossible()
         let wait = fallback ? Self.shortWait : Self.longWait
@@ -385,16 +399,24 @@ final class VoiceInput {
         case .loading(let fraction):
             guard g == generation else { return (nil, nil) }
             if fallback, let legacy = makeLegacy(update: update, failed: failed) {
-                note = "\(language.name) model still loading\(percentText(fraction)) – the standard recognizer listens "
-                    + "for now"
+                engineNote = "\(language.name) model still loading\(percentText(fraction)) – the standard recognizer "
+                    + "listens for now"
                 changed()
                 return (legacy, nil)
             }
-            return (nil, "The \(language.name) speech model is still loading\(percentText(fraction)). Try again later "
-                    + "or switch the language.")
+            // Kurz, damit es auch in Walters schmalerem Feld ganz zu lesen ist (dort 440 pt breit); „try again“ = das
+            // Mikrofon, die andere Sprache fängt gleich neu an (setLanguage)
+            return (nil, "\(language.name) model still loading\(percentText(fraction)) – try again later or tap "
+                    + language.other.label)
         case .unavailable:
+            guard g == generation else { return (nil, nil) }
             return (makeLegacy(update: update, failed: failed), nil)
         }
+    }
+
+    /// Ob `g` noch der gewünschte Erkenner ist (sonst wartet niemand mehr auf ihn)
+    private func isCurrent(_ g: Int) -> Bool {
+        g == generation
     }
 
     /// Der Erkenner ab iOS 26 (SpeechAnalyzer)
@@ -475,6 +497,7 @@ final class VoiceInput {
         dropEngine()
         failures += 1
         if failures <= 1 {
+            changed()
             Task { await attachEngine() }
         } else {
             fail(why)
@@ -486,6 +509,7 @@ final class VoiceInput {
         feed.detach()
         engine?.cancel()
         engine = nil
+        engineNote = nil
     }
 
     private func fail(_ why: String) {

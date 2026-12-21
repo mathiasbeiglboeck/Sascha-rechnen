@@ -13,6 +13,8 @@ enum SpeechLanguage: String {
     var label: String { self == .german ? "DE" : "EN" }
     /// Wie sie in Hinweisen heißt
     var name: String { self == .german ? "German" : "English" }
+    /// Die andere der beiden
+    var other: SpeechLanguage { self == .german ? .english : .german }
 
     /// Die Sprache des iPads, wenn es Deutsch oder Englisch ist (die erste davon in seiner Liste), sonst Englisch
     static var device: SpeechLanguage {
@@ -198,15 +200,16 @@ enum ModelWait {
     case failed
 }
 
-/// „Loading the German speech model … 37 %“
+/// „Loading the German speech model … 37%“
 func modelLoadingText(_ language: SpeechLanguage, _ fraction: Double?) -> String {
     "Loading the \(language.name) speech model …" + percentText(fraction)
 }
 
-/// „ 37 %“ (leer, wenn unbekannt)
+/// „ 37%“ (leer, wenn unbekannt). Englisch ohne Leerzeichen davor: so bricht die Zeile nicht zwischen Zahl und „%“ um
+/// (Simulator-Runde 21.12.)
 func percentText(_ fraction: Double?) -> String {
     guard let fraction else { return "" }
-    return " \(Int((min(max(fraction, 0), 1) * 100).rounded(.down))) %"
+    return " \(Int((min(max(fraction, 0), 1) * 100).rounded(.down)))%"
 }
 
 /// Wartet auf ein Sprachmodell (Fund 21.12.: Walters App blieb bei „Loading the German speech model …“ stehen, das

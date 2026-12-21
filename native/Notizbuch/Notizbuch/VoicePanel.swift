@@ -189,9 +189,11 @@ final class VoicePanel: UIView {
 
     private func statusText(_ phase: VoiceInput.Phase) -> String {
         if busy || phase == .finishing { return "Sending …" }
+        // Was der Erkenner ansagt (lädt das Modell, der ältere hört zu) nur bei offenem Mikrofon
         switch phase {
-        case .starting: return input.note ?? "Getting ready …"
-        case .listening: return input.note ?? (input.text.isEmpty ? "Listening – just talk" : "Listening …")
+        case .starting: return input.note ?? input.engineNote ?? "Getting ready …"
+        case .listening:
+            return input.note ?? input.engineNote ?? (input.text.isEmpty ? "Listening – just talk" : "Listening …")
         case .paused: return input.note ?? "Paused – tap the microphone to go on"
         case .failed: return input.note ?? "Speech recognition doesn't work here"
         case .finishing, .ended: return ""
