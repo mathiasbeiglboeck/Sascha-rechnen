@@ -21,6 +21,7 @@ final class ReturnKeyTap {
     private var runLoop: CFRunLoop?
     /// Only touched on the tap thread.
     private var lastHandled: UInt64 = 0
+    private var lastPassLog: UInt64 = 0
 
     init(frontmost: FrontmostTracker, onReturn: @escaping (pid_t) -> Void) {
         self.frontmost = frontmost
@@ -114,9 +115,15 @@ final class ReturnKeyTap {
         let front = frontmost.current
         guard front.bundleID == Self.finderBundleID, front.pid > 0 else { return pass }
         // Renaming, typing in the search field, a dialog or sheet: Return belongs to Finder.
-        if FinderFocus.leavesReturnToFinder(pid: front.pid) { return pass }
-
         let now = DispatchTime.now().uptimeNanoseconds
+        if let reason = FinderFocus.reasonToLeaveReturn(pid: front.pid) {
+            if now &- lastPassLog > 2_000_000_000 {     // at most one line every 2 s
+                lastPassLog = now
+                HelperLog.write("Return left to Finder: \(reason).")
+            }
+            return pass
+        }
+
         let sinceLast = now &- lastHandled
         if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
             // Return held down right after opening: don't let the repeats start a rename.
@@ -162,36 +169,42 @@ enum FinderFocus {
     ]
     private static let dialogSubroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXFloatingWindow"]
 
-    /// true: let Finder have the Return (text field, dialog, sheet – or no clear answer).
-    static func leavesReturnToFinder(pid: pid_t) -> Bool {
+    /// Why Return stays with Finder (text field, dialog, sheet – or no clear answer), for the log;
+    /// nil: Fotoschau takes it.
+    static func reasonToLeaveReturn(pid: pid_t) -> String? {
         let app = AXUIElementCreateApplication(pid)
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
-        if error == .noValue { return false }          // nothing focused: the desktop or an empty window
-        guard error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return true }
+        if error == .noValue { return nil }            // nothing focused: the desktop or an empty window
+        guard error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return "no answer about the focus (AX error \(error.rawValue))"
+        }
         var element = value as! AXUIElement
 
         for depth in 0..<12 {
             let (roleError, role) = string(element, kAXRoleAttribute)
-            guard roleError == .success, let role else { return true }
+            guard roleError == .success, let role else { return "no role (AX error \(roleError.rawValue))" }
             let (_, subrole) = string(element, kAXSubroleAttribute)
             if depth == 0 {
-                if ownReturnRoles.contains(role) || subrole == "AXSearchField" { return true }
+                if ownReturnRoles.contains(role) || subrole == "AXSearchField" {
+                    return "focus on \(role)\(subrole.map { "/" + $0 } ?? "")"
+                }
             }
-            if role == "AXSheet" { return true }
+            if role == "AXSheet" { return "a sheet is open" }
             if role == "AXWindow" {
-                return subrole.map { dialogSubroles.contains($0) } ?? false
+                if let subrole, dialogSubroles.contains(subrole) { return "window \(subrole)" }
+                return nil
             }
-            if role == "AXApplication" { return false }
+            if role == "AXApplication" { return nil }
             var parent: CFTypeRef?
             let parentError = AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent)
-            if parentError == .noValue { return false }
+            if parentError == .noValue { return nil }
             guard parentError == .success, let parent, CFGetTypeID(parent) == AXUIElementGetTypeID() else {
-                return true
+                return "no parent of \(role) (AX error \(parentError.rawValue))"
             }
             element = parent as! AXUIElement
         }
-        return false
+        return nil
     }
 
     private static func string(_ element: AXUIElement, _ attribute: String) -> (AXError, String?) {

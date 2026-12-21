@@ -152,6 +152,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             }
             let photos = urls.filter(FinderBridge.isPhoto)
             guard !photos.isEmpty else {
+                HelperLog.write("Return in Finder: no photos among \(urls.count) selected – Return handed back to Finder.")
                 ReturnKeyTap.repostReturn(to: finderPID)     // e.g. a folder: Finder renames as usual
                 return
             }
