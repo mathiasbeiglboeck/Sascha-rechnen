@@ -238,7 +238,8 @@ final class VoiceInput {
     /// Er hat gewählt: Mikrofon aus, das Letzte fertig erkennen (höchstens gut 4 s), dann der ganze Text
     func finish() async -> String {
         #if DEBUG
-        if scripted {
+        // Mit nachgespieltem Sprachmodell (debug/voice?model=…) der ganze Weg, sonst gleich der Text von debugSay
+        if scripted && Self.debugModel == nil {
             phase = .ended
             changed()
             return text
@@ -248,6 +249,20 @@ final class VoiceInput {
         phase = .finishing
         changed()
         stopMic()
+        // Hört noch keiner zu (beim ersten Mal wartet der neue bis zu 3 s aufs Sprachmodell): Der ältere erkennt die
+        // Aufnahme jetzt gleich (RC-Nachprüfung 21.12.: sonst ging eine kurze Frage in diesen Sekunden verloren, „Nothing
+        // was understood“). Das Warten aufs Modell endet damit, sein Laden geht weiter
+        if engine == nil, legacyPossible() {
+            generation += 1
+            let (update, failed) = callbacks(generation: generation)
+            if let standIn = makeLegacy(update: update, failed: failed) {
+                engine = standIn
+                feed.attach(standIn)
+                #if DEBUG
+                NSLog("Sprache: beim Senden springt %@ ein (%@)", debugEngineName, language.rawValue)
+                #endif
+            }
+        }
         var heard: String?
         if let engine {
             await feed.drain()
@@ -257,7 +272,9 @@ final class VoiceInput {
             if heard == nil { NSLog("Sprache: Erkenner nach 4 s nicht fertig, der Text bis dahin gilt") }
             #endif
         }
-        let result = heard.map(Self.tidy) ?? text
+        // Liefert der Erkenner am Ende nichts, gilt, was bis dahin im Feld stand
+        let said = heard.map(Self.tidy) ?? ""
+        let result = said.isEmpty ? text : said
         dropEngine()
         feed.reset()
         fixed = result
@@ -366,16 +383,7 @@ final class VoiceInput {
     /// Sprachmodell noch, hört nach kurzem Warten der ältere zu, während es im Hintergrund weiterlädt (Fund 21.12.: Walters
     /// App wartete ewig darauf, und solange erschien nichts)
     private func makeEngine(generation g: Int) async -> (SpeechEngine?, String?) {
-        let update: SpeechUpdate = { [weak self] fixed, pending in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.received(fixed, pending, generation: g) }
-            }
-        }
-        let failed: SpeechFailure = { [weak self] why in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.engineFailed(why, generation: g) }
-            }
-        }
+        let (update, failed) = callbacks(generation: g)
         let status: @Sendable (String?) -> Void = { [weak self] said in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -417,6 +425,21 @@ final class VoiceInput {
     /// Ob `g` noch der gewünschte Erkenner ist (sonst wartet niemand mehr auf ihn)
     private func isCurrent(_ g: Int) -> Bool {
         g == generation
+    }
+
+    /// Wohin der Erkenner `g` liefert (Text, Aufgeben); bei einem späteren kommt nichts mehr an
+    private func callbacks(generation g: Int) -> (SpeechUpdate, SpeechFailure) {
+        let update: SpeechUpdate = { [weak self] fixed, pending in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.received(fixed, pending, generation: g) }
+            }
+        }
+        let failed: SpeechFailure = { [weak self] why in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.engineFailed(why, generation: g) }
+            }
+        }
+        return (update, failed)
     }
 
     /// Der Erkenner ab iOS 26 (SpeechAnalyzer)

@@ -27,6 +27,11 @@ after switching back); switching the language after the give-up starts over (bef
 message is shorter (it was cut off in Walter's narrower field); "37%" without a space (the line broke between the
 number and "%"); the compiler warning at `VoiceInput.swift:378` (captured `self`) is gone.
 
+Since 406 (from the re-check of 405, report `notizbuch-patches/sprache-405/bericht-modell-recheck.md`): choosing an
+entry while no recognizer listens yet (on first use the field waits up to 3 s for the model) no longer loses the words:
+the older recognizer steps in at once and recognizes the whole recording (`Sprache: beim Senden springt … ein`).
+With a played model (`model=…`) the scripted field now also takes this real way when sending.
+
 The simulator has neither SpeechAnalyzer nor a usable recognizer, so this round plays the download:
 `debug/voice?model=fast|slow|stall|fail` (fast: the model is there after 2 s; slow: it takes 2 min; stall: stuck at
 25 %; fail: no model), `&fallback=0|1` (whether the older recognizer can step in), `&stall=<s>`. Every `model=` starts
@@ -40,7 +45,7 @@ All rules of `test/sprache/rc-runde.md` apply unchanged (read its "Rules" sectio
 
 ## Steps
 
-The job says which round: the full one (M1–M7) or the re-check (R1–R5, from 405 on). Read
+The job says which round: the full one (M1–M7) or the re-check (R1–R7, from 405 on; R6–R7 from 406). Read
 `native/Notizbuch/test/sprache/rc-runde.md` from the same commit (`git -C … show FETCH_HEAD:…`) and run, from it:
 
 1. Step 0 (setup; `/tmp/bn-sprache-env.sh`).
@@ -50,8 +55,8 @@ The job says which round: the full one (M1–M7) or the re-check (R1–R5, from 
 3. Not step 2 (no server change).
 4. Of step 3 only the first block (fresh server on 8798, install, setup link, Apply), then
    `. /tmp/bn-sprache-env.sh; O "settings?close"; O new; O "tool?mode=lasso&edit"`.
-5. The checks M1–M7 (full round) or R1–R5 (re-check) below.
-6. Step 5 (cleanup), and report as in step 6 (with M1–M7 or R1–R5 instead of 3a–3h), into `$OUT/bericht-modell.md`
+5. The checks M1–M7 (full round) or R1–R7 (re-check) below.
+6. Step 5 (cleanup), and report as in step 6 (with M1–M7 or R1–R7 instead of 3a–3h), into `$OUT/bericht-modell.md`
    (full round) or `$OUT/bericht-modell-recheck.md` (re-check).
 
 Each check opens the field on an empty spot. A helper for that (define it once, in the same shell block as the check):
@@ -122,9 +127,10 @@ Report the `LOG` lines verbatim. Times matter here: run each block as written, i
 Not testable in the simulator: the real download, its real percentages, and the older recognizer itself (it needs a
 device). Say so in the report.
 
-## Re-check (from 405): R1–R5
+## Re-check (from 405): R1–R7
 
-The four faults of the first round. `Q` is a quick `O` (it waits only `$2` seconds, default 0.4), for switches that
+R1–R5: the four faults of the first round; R6–R7 (from 406): sending while no recognizer listens yet. Run R6 and R7
+right after R4, before R5 (they need Mathias' edition). `Q` is a quick `O` (it waits only `$2` seconds, default 0.4), for switches that
 must come fast. Run each block as written, in one go, and report the `LOG` lines verbatim.
 
 - R1 Back to a language whose model is there: no old loading text:
@@ -158,6 +164,17 @@ must come fast. Run each block as written, in one go, and report the `LOG` lines
   on“`, `Erkenner DebugEngine(legacy)` (it stepped in while paused); after `resume`: `Phase listening`, `Status
   „German model still loading N% – the standard recognizer listens for now“`. Then
   `. /tmp/bn-sprache-env.sh; O "voice?cancel&model=off"`.
+- R6 Sending in the first seconds, before the older recognizer would step in: it steps in at once:
+  `. /tmp/bn-sprache-env.sh; FIELD() { O "spotlasso?x=120&y=300&w=260&h=110"; sleep 2; xcrun simctl openurl $SIM "notizbuch://debug/spot?choose=Speak"; }; Q() { xcrun simctl openurl $SIM "notizbuch://debug/$1"; sleep ${2:-0.4}; }; O "voice?script=1&model=slow&fallback=1"; FIELD; sleep 0.3; Q "voice?say=Was%20ist%20das" 0.2; Q "voice?choose=Ask" 4; LOG 6; Z stand`
+  → `Sprache: beim Senden springt DebugEngine(legacy) ein (de)`, then `Sprache: fertig erkannt, 11 Zeichen, ask quick`;
+  no `Sprache: Erkenner DebugEngine(legacy) (de)` line after it (the wait for the model ended); `Z stand` lists a new
+  ask `… gesprochen „Was ist das“`. (In the simulator the text comes from `say=` anyway; the line `beim Senden springt
+  … ein` is what this check is about.)
+- R7 Sending while the older recognizer already listens (as M2, now the real way in the scripted field):
+  `. /tmp/bn-sprache-env.sh; FIELD() { O "spotlasso?x=120&y=300&w=260&h=110"; sleep 2; xcrun simctl openurl $SIM "notizbuch://debug/spot?choose=Speak"; }; O "voice?model=slow&fallback=1"; FIELD; sleep 4; O voice; O "voice?say=Was%20steht%20hier"; O "voice?choose=Ask"; sleep 3; LOG 5; Z stand`
+  → first `Erkenner DebugEngine(legacy)` with the "… listens for now" text; no `beim Senden springt` line;
+  `Sprache: fertig erkannt, 14 Zeichen, ask quick`; `Z stand` lists an ask `… gesprochen „Was steht hier“`. Then
+  `. /tmp/bn-sprache-env.sh; O "voice?model=off"; O voice; LOG 1` (`kein Feld`, `Modell echt`).
 - R5 The give-up message in Walter's narrower field:
   ```sh
   . /tmp/bn-sprache-env.sh
@@ -167,8 +184,8 @@ must come fast. Run each block as written, in one go, and report the `LOG` lines
   ```
   (if no notebook is open, `O new` first), then
   `. /tmp/bn-sprache-env.sh; FIELD() { O "spotlasso?x=120&y=300&w=260&h=110"; sleep 2; xcrun simctl openurl $SIM "notizbuch://debug/spot?choose=Speak"; }; O "voice?script=1&model=stall&fallback=0&stall=5"; FIELD; sleep 7; O voice; shot r05-walter; LOG 3`
-  → `Phase failed`, `Status „German model still loading 25% – try again later or tap EN“` (the language R4 left:
-  German); report the `Feld bei (…)` part (its width); the screenshot shows the whole message. Then Mathias' edition
+  → `Phase failed`, `Status „German model still loading 25% – try again later or tap EN“` (the language R4, R6 and
+  R7 left: German); report the `Feld bei (…)` part (its width); the screenshot shows the whole message. Then Mathias' edition
   again:
   ```sh
   . /tmp/bn-sprache-env.sh
