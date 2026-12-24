@@ -28,6 +28,13 @@
 //   die Dokumente des Ordners (Striche, PDFs) in den Mac-Ordner, legt den Mac-Ordner (und den Ordner in iCloud) beiseite,
 //   löscht dann die Dokumente im Notizbuch und meldet das Projekt nicht mehr (POST /api/projekte/<Ordner>/loeschen). Bis
 //   dahin trägt das Projekt in der Bibliothek `loeschen: true`: Die Apps zeigen den Ordner nicht mehr.
+//
+// Für Sati in der Claude-App (Mathias' Wunsch 24.12.) zwei weitere Lieferungen vom Connector:
+// - anhaengen: Text unten an eine Datei im Mac-Ordner, ohne sie ganz neu zu schreiben (POST …/<Ordner>/anhaengen). Der
+//   Helfer hängt ihn an den Stand an, den die Datei am Mac gerade hat; mehrere kommen in ihrer Reihenfolge an.
+// - notiz: eine Notiz als Claudes Tinte in ein handschriftliches Dokument des Ordners, wie Annotate in der App
+//   (POST …/<Ordner>/notiz). Wohin genau, rechnet der Helfer aus den Strichen aus (annotate.mjs placeInNotebook).
+// Auf beide wartet der Connector ein paar Sekunden (GET /api/projekte/ops/<id>), damit Claude gleich weiß, ob es klappte.
 
 import { clipTitle, markdownText, markdownTitle } from "./index.js";
 
@@ -37,6 +44,13 @@ export const MAX_FILE_CHARS = 400000;
 const MAX_MIRROR_CHARS = 3000000;
 const MAX_OPEN_OPS = 100;
 const MAX_PDF_BYTES = 30 * 1024 * 1024;
+// Höchstens so viel auf einmal anhängen bzw. als eine Notiz schreiben (wie MAX_NOTE_CHARS im Helfer)
+export const MAX_APPEND_CHARS = 100000;
+export const MAX_NOTE_CHARS = 8000;
+// Farben und Größen einer Notiz, wie Claude sie nennt (Palette der App; annotate.mjs kennt dieselben)
+const NOTE_COLORS = { blau: "blue", rot: "red", grün: "green", gruen: "green", schwarz: "black", grau: "gray",
+  orange: "orange", blue: "blue", red: "red", green: "green", black: "black", gray: "gray", grey: "gray" };
+const NOTE_SIZES = { klein: "small", normal: "normal", groß: "large", gross: "large", small: "small", large: "large" };
 // Was in einen Mac-Ordner geschrieben werden darf (der Helfer prüft es noch einmal). .py seit 10.12.: Python-Dateien in
 // LaTeX-Ordnern sind Dokumente (ein Helfer von davor nimmt Lieferungen davon nur nicht an)
 export const WRITE_EXT = [".tex", ".bib", ".md", ".txt", ".sty", ".cls", ".bst", ".csv", ".py"];
@@ -219,14 +233,118 @@ export const projekteMethods = {
     this.sql.exec("DELETE FROM projekt_ops WHERE status IS NOT NULL AND created < ?", Date.now() / 1000 - 7 * 86400);
     const open = this.sql.exec("SELECT COUNT(*) AS n FROM projekt_ops WHERE status IS NULL").one().n;
     if (open >= MAX_OPEN_OPS) return fail("Zu viele offene Aufträge (schläft der Mac?)", "full", 429);
-    // Ein noch offener Auftrag für dieselbe Datei gilt nicht mehr: nur der letzte zählt
-    this.sql.exec("DELETE FROM projekt_ops WHERE k = ? AND status IS NULL AND json_extract(data, '$.pfad') = ?", p.k, pfad);
+    // Ein noch offener Auftrag für dieselbe Datei gilt nicht mehr: nur der letzte zählt. Angehängtes (anhaengen) bleibt und
+    // kommt in seiner Reihenfolge davor an
+    this.sql.exec("DELETE FROM projekt_ops WHERE k = ? AND kind = 'datei' AND status IS NULL AND json_extract(data, '$.pfad') = ?", p.k, pfad);
     const id = crypto.randomUUID();
     const nachricht = typeof body.nachricht === "string" ? body.nachricht.replace(/\s+/g, " ").trim().slice(0, 300) : "";
     this.sql.exec("INSERT INTO projekt_ops (id, k, kind, data, created) VALUES (?, ?, 'datei', ?, ?)",
       id, p.k, JSON.stringify({ pfad, inhalt: body.inhalt, nachricht, src: src || null }), Date.now() / 1000);
     this.broadcast(null, { type: "projekt" }, "helper");
     return json({ ok: true, id, ordner: p.ordner, pfad });
+  },
+
+  /// Ein Auftrag für den Helfer, der nichts Älteres ersetzt (anhaengen, notiz): alte Meldungen aufräumen, Grenze der
+  /// offenen Aufträge, eintragen, Helfer wecken. Gibt die id zurück oder eine fertige Antwort (Fehler)
+  queueProjectOp(p, kind, data) {
+    this.sql.exec("DELETE FROM projekt_ops WHERE status IS NOT NULL AND created < ?", Date.now() / 1000 - 7 * 86400);
+    const open = this.sql.exec("SELECT COUNT(*) AS n FROM projekt_ops WHERE status IS NULL").one().n;
+    if (open >= MAX_OPEN_OPS) return { response: fail("Zu viele offene Aufträge (schläft der Mac?)", "full", 429) };
+    const id = crypto.randomUUID();
+    // Eindeutige Zeit: Zwei Aufträge derselben Millisekunde kommen sonst nicht sicher in ihrer Reihenfolge an
+    const last = this.sql.exec("SELECT MAX(created) AS t FROM projekt_ops").one().t || 0;
+    const created = Math.max(Date.now() / 1000, last + 0.001);
+    this.sql.exec("INSERT INTO projekt_ops (id, k, kind, data, created) VALUES (?, ?, ?, ?, ?)",
+      id, p.k, kind, JSON.stringify(data), created);
+    this.broadcast(null, { type: "projekt" }, "helper");
+    return { id };
+  },
+
+  /// Text unten an eine Datei im Mac-Ordner (Wunsch 24.12., Sati in der Claude-App: nur das Neue schicken, statt die
+  /// ganze Datei neu zu schreiben): { pfad, text, nachricht, neu }. Der Helfer hängt es an den Stand an, den die Datei am
+  /// Mac gerade hat (der Spiegel hier kann älter sein). Mehrere Aufträge zur selben Datei bleiben alle und kommen in ihrer
+  /// Reihenfolge an. Die Datei muss es geben (laut Meldung des Helfers), außer mit neu: true
+  addAppendOp(name, body, src) {
+    const p = this.findProject(name);
+    if (!p) return fail(this.unknownProject(), "unknown", 404);
+    let pfad = safePath(body?.pfad);
+    if (!pfad) return fail(`pfad ungültig: relativ im Projekt, ohne .. und versteckte Ordner, Endung ${WRITE_EXT.join(" ")}, nie notizbuch.json`, "pfad", 400);
+    const text = typeof body.text === "string" ? body.text : typeof body.inhalt === "string" ? body.inhalt : "";
+    if (!text.trim()) return fail("text fehlt", "text", 400);
+    if (text.length > MAX_APPEND_CHARS) return fail("Zu viel auf einmal (höchstens 100 000 Zeichen)", "size", 413);
+    const neu = body.neu === true;
+    // Wie am Mac (APFS): Groß- und Kleinschreibung egal, dann in seiner Schreibweise. Eine gekürzte Meldung (sehr viele
+    // Dateien) nennt nicht alle: dann prüft nur der Helfer
+    const want = pfad.normalize("NFC").toLocaleLowerCase("de");
+    const known = p.dateien.find((f) => String(f.pfad).normalize("NFC").toLocaleLowerCase("de") === want);
+    if (known) pfad = known.pfad;
+    else if (!neu && !p.gekuerzt) {
+      const list = p.dateien.map((f) => f.pfad).slice(0, 40);
+      return fail(`${pfad} gibt es im Mac-Ordner von „${p.ordner}“ nicht (Textdateien: ${list.join(", ") || "keine"}). ` +
+        "Mit neu: true legt der Mac sie an.", "missing", 404);
+    }
+    const nachricht = typeof body.nachricht === "string" ? body.nachricht.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+    const q = this.queueProjectOp(p, "anhaengen", { pfad, inhalt: text, nachricht, ...(neu ? { neu: true } : {}), src: src || null });
+    if (q.response) return q.response;
+    return json({ ok: true, id: q.id, ordner: p.ordner, pfad });
+  },
+
+  /// Eine Notiz als Claudes Tinte in ein Notizbuch-Dokument des Ordners (Wunsch 24.12., Sati in der Claude-App: „so wie
+  /// Annotate“): { dokument, text, seite (ab 1), neue_seite, farbe, groesse }. Wohin genau, rechnet der Helfer aus den
+  /// Strichen aus (unter das zuletzt Geschriebene, nie darüber). Nur handschriftliche Dokumente: Auf einem PDF weiß er
+  /// nicht, wo gedruckter Text steht. Listen beschreibt notizbuch_liste_eintragen (sonst läse der Mac die Notiz als Eintrag)
+  addNoteOp(name, body, src) {
+    const p = this.findProject(name);
+    if (!p) return fail(this.unknownProject(), "unknown", 404);
+    const asked = String(body?.dokument ?? body?.titel ?? body?.title ?? "").trim();
+    const want = key(asked);
+    if (!want) return fail("dokument fehlt (Titel wie in notizbuch_projekte)", "title", 400);
+    const folder = key(p.ordner);
+    const docs = this.sql.exec("SELECT meta FROM docs").toArray().map((r) => JSON.parse(r.meta))
+      .filter((m) => !m.deleted && key(m.folder) === folder);
+    const hits = docs.filter((m) => key(m.title) === want);
+    if (!hits.length) {
+      return fail(`Im Ordner „${p.ordner}“ gibt es kein Dokument „${asked.slice(0, 120)}“. Dokumente: ` +
+        `${docs.map((m) => `„${m.title}“`).slice(0, 60).join(", ") || "keine"}.`, "missing", 404);
+    }
+    if (hits.length > 1) {
+      return fail(`Im Ordner „${p.ordner}“ heißen ${hits.length} Dokumente „${hits[0].title}“: Welches gemeint ist, weiß ich ` +
+        "nicht. Mathias kann eines in der App umbenennen.", "ambiguous", 409);
+    }
+    const meta = hits[0];
+    if ((meta.kind || "notebook") !== "notebook") {
+      return fail(`„${meta.title}“ ist ein PDF: Notizen als Tinte schreibt dieses Werkzeug nur in handschriftliche Dokumente ` +
+        "(Notizbücher), weil der Mac auf einem PDF nicht weiß, wo gedruckter Text steht.", "pdf", 409);
+    }
+    if (typeof this.listDocs === "function" && this.listDocs().has(meta.id)) {
+      return fail(`„${meta.title}“ ist eine Liste: Einträge kommen mit notizbuch_liste_eintragen darauf.`, "liste", 409);
+    }
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!text) return fail("text fehlt", "text", 400);
+    if (text.length > MAX_NOTE_CHARS) return fail("Notiz zu lang (höchstens 8000 Zeichen): in mehrere teilen", "size", 413);
+    let seite = null;
+    if (body.seite !== undefined && body.seite !== null && body.seite !== "") {
+      seite = Number(body.seite);
+      const pages = Math.max(1, Number(meta.pageCount) || 1);
+      if (!Number.isInteger(seite) || seite < 1) return fail("seite: eine ganze Zahl ab 1", "seite", 400);
+      if (seite > pages + 1) {
+        return fail(`„${meta.title}“ hat ${pages} Seite${pages === 1 ? "" : "n"} (seite höchstens ${pages + 1}, die leere danach).`,
+          "seite", 400);
+      }
+    }
+    const farbe = NOTE_COLORS[String(body.farbe ?? body.color ?? "").trim().toLocaleLowerCase("de")] || "blue";
+    const groesse = NOTE_SIZES[String(body.groesse ?? body.größe ?? body.size ?? "").trim().toLocaleLowerCase("de")] || "normal";
+    const q = this.queueProjectOp(p, "notiz", { doc: meta.id, titel: meta.title, inhalt: text, ...(seite ? { seite } : {}),
+      ...(body.neue_seite === true ? { neue_seite: true } : {}), farbe, groesse, src: src || null });
+    if (q.response) return q.response;
+    return json({ ok: true, id: q.id, ordner: p.ordner, titel: meta.title });
+  },
+
+  /// Stand eines Auftrags (der Connector wartet darauf): { id, kind, status, meldung }
+  projectOpStatus(id) {
+    const r = this.sql.exec("SELECT id, kind, status, meldung FROM projekt_ops WHERE id = ?", id).toArray()[0];
+    if (!r) return fail("Diesen Auftrag gibt es nicht (mehr)", "gone", 404);
+    return json({ id: r.id, kind: r.kind, status: r.status || "offen", meldung: r.meldung || null });
   },
 
   /// Aus der App: ein neuer Ordner wird ein iCloud-Projekt (der Helfer legt die Ordner an und meldet das Projekt)
@@ -440,6 +558,9 @@ export const projekteMethods = {
     if (!id && method === "GET") return json({ projekte: this.projectList(), ops: this.projectOps() });
     if (!id && method === "PUT") return this.putProjects(await safeJSON(request));
     if (id === "ops" && sub && method === "POST") return this.finishProjectOp(sub, await safeJSON(request));
+    if (id === "ops" && sub && method === "GET") return this.projectOpStatus(sub);
+    if (id && sub === "anhaengen" && method === "POST") return this.addAppendOp(id, await safeJSON(request), "api");
+    if (id && sub === "notiz" && method === "POST") return this.addNoteOp(id, await safeJSON(request), "api");
     if (id && sub === "dateien" && method === "PUT") return this.putProjectFiles(id, await safeJSON(request));
     if (id && sub === "dateien" && method === "GET") return this.projectFile(id, url.searchParams.get("pfad"));
     if (id && sub === "ops" && method === "POST") return this.addProjectOp(id, await safeJSON(request), "api");

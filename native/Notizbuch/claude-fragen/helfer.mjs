@@ -4495,6 +4495,8 @@ try {
       if (r.ok) setTimeout(() => LX.tick().catch((e) => log("LaTeX:", e.message)), 500);
       return r;
     },
+    // Notiz vom Connector als Claudes Tinte in ein Notizbuch des Ordners (Wunsch 24.12., Sati; annotate.mjs)
+    writeNote: INK?.writeNote ? (op) => INK.writeNote(op) : null,
   });
   PJ.wake("Start");
   setInterval(() => PJ.wake("Zeit"), 60000);

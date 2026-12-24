@@ -6,8 +6,10 @@
 // aus SECRET abgeleitet (siehe mcpKey), so muss niemand ein zweites Geheimnis eintragen. Er darf nur, was diese Werkzeuge
 // können: in den Eingang schicken, den Ausgang „claude“ lesen und aufräumen, Lernwörter ablegen und lesen, Listen
 // beschreiben, in Projekt-Ordner liefern (Dokumente, Quelltexte) und dort ein Dokument löschen, auf dem nichts steht
-// (seit 7.12.; Striche und Sprechblasen nie). An Sync, Striche und Fragen kommt er nicht. Zum Sperren eine Variable
-// MCP_VERSION setzen (andere Zeichenkette = neuer Schlüssel, der alte gilt dann nicht mehr).
+// (seit 7.12.; Striche und Sprechblasen nie), seit 24.12. Text unten an eine Datei eines Projekts hängen und eine Notiz
+// als Claudes Tinte in ein handschriftliches Dokument eines Projekts schreiben (für Sati in der Claude-App; die Striche
+// zeichnet der Helfer am Mac, gekennzeichnet wie bei Annotate). Sonst kommt er an Sync, Striche und Fragen nicht. Zum
+// Sperren eine Variable MCP_VERSION setzen (andere Zeichenkette = neuer Schlüssel, der alte gilt dann nicht mehr).
 //
 // Jede Werkzeug-Ausführung ist eine Anfrage an das Durable Object, wie ein curl-Aufruf aus BRIEFKASTEN.md.
 
@@ -25,6 +27,9 @@ const MAX_GH_FILES = 10;
 const UPLOAD_TTL = 3600;
 const MAX_LOG = 150;
 const MAX_LERN = 500;
+// So lange wartet ein Werkzeug, das der Mac ausführt (anhängen, Notiz), auf seine Meldung (ms; Variable MCP_WARTEN_MS).
+// Wach braucht er meist ein bis drei Sekunden; schläft er, kommt es später von selbst
+const WAIT_MS = 15000;
 
 const INSTRUCTIONS = `Notizbuch ist Mathias' Notiz-App auf iPad und iPhone (er schreibt dort mit dem Stift).
 - Notizen, Erklärungen, Antworten mit Formeln: notizbuch_markdown_senden (Markdown mit $…$ und $$…$$). Das ist der
@@ -66,7 +71,11 @@ ist. Wie der Mac mit dem Ordner arbeitet, steht hier; das musst du nicht erst he
 - Danach prüfen: notizbuch_projekte zeigt je Dokument aus_latex und gesetzt, und latex_fehler für jede .tex (oder jeden
   Code), die sich gerade nicht setzen lässt (im Notizbuch bleibt dann der letzte gute Stand).
 - notizbuch_projekt_dokument_entfernen löscht ein Dokument aus dem Ordner, nur wenn nichts darauf steht (sonst entscheidet
-  Mathias in der App). Ein Dokument aus LaTeX bleibt, solange seine .tex direkt im Mac-Ordner liegt (bei Code: seine .py).`;
+  Mathias in der App). Ein Dokument aus LaTeX bleibt, solange seine .tex direkt im Mac-Ordner liegt (bei Code: seine .py).
+- Nur etwas unten an eine Datei (ein Protokoll, ein neuer Eintrag): notizbuch_projekt_datei_anhaengen schickt nur das
+  Neue, statt die Datei ganz neu zu schreiben; der Mac hängt es an seinen aktuellen Stand an.
+- notizbuch_notiz_schreiben schreibt eine Notiz als Tinte in kleiner Handschrift in ein handschriftliches Dokument des
+  Ordners (wie Annotate in der App): ans Ende des Dokuments, unter das Geschriebene einer Seite oder auf eine neue Seite.`;
 
 const TOOLS = [
   {
@@ -298,7 +307,8 @@ const TOOLS = [
       "eine neue .py direkt in einem Ordner mit LaTeX-Dokumenten (Titel samt .py); eine neue .py in einem Unterordner " +
       "kommt ins Dokument dieses Unterordners (etwa „code › plotting (Python)“); das Layout (Ränder, oneside/twoside) " +
       "legt die .tex selbst fest. Eine bestehende Datei vorher mit notizbuch_projekt_datei_lesen holen. " +
-      "Ob es geklappt hat (gesetzt, latex_fehler): notizbuch_projekte.",
+      "Ob es geklappt hat (gesetzt, latex_fehler): notizbuch_projekte. Kommt nur unten etwas dazu (ein neuer Eintrag in " +
+      "einem Protokoll): notizbuch_projekt_datei_anhaengen.",
     inputSchema: {
       type: "object",
       properties: {
@@ -310,6 +320,57 @@ const TOOLS = [
       required: ["projekt", "pfad", "inhalt"],
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "notizbuch_projekt_datei_anhaengen",
+    title: "Text unten an eine Datei eines Projekts anhängen",
+    description:
+      "Hängt Text unten an eine Textdatei im Mac-Ordner eines Projekts an, etwa einen neuen Eintrag in ein Protokoll wie " +
+      "GESPRAECHE.md, ohne den Rest anzufassen: Du schickst nur das Neue. Der Mac fügt es an den Stand an, den die Datei " +
+      "dort gerade hat (auch wenn notizbuch_projekt_datei_lesen noch einen älteren zeigt), auf einer neuen Zeile; " +
+      "Leerzeilen davor (etwa vor einer Überschrift) schreibst du selbst an den Anfang von text. Mehrere Aufrufe kommen in " +
+      "ihrer Reihenfolge an. Die Datei muss es geben (Liste: notizbuch_projekt_datei_lesen ohne pfad), neu: true legt sie " +
+      "an. Wartet ein paar Sekunden auf den Mac und sagt, ob es angekommen ist.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projekt: { type: "string", description: "Notizbuch-Ordner des Projekts (siehe notizbuch_projekte)" },
+        pfad: { type: "string", description: "relativ im Mac-Ordner, etwa GESPRAECHE.md" },
+        text: { type: "string", description: "was unten dazukommt (UTF-8, höchstens 100 000 Zeichen)" },
+        nachricht: { type: "string", description: "kurz, was dazukommt (für den git-Commit, wo der Ordner git hat)" },
+        neu: { type: "boolean", description: "true: die Datei anlegen, wenn es sie noch nicht gibt" },
+      },
+      required: ["projekt", "pfad", "text"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "notizbuch_notiz_schreiben",
+    title: "Notiz ins Notizbuch schreiben (als Claudes Tinte)",
+    description:
+      "Schreibt eine Notiz in ein handschriftliches Dokument (Notizbuch, kein PDF) im Ordner eines Projekts, als Tinte in " +
+      "kleiner Handschrift wie Annotate in der App, Formeln gesetzt, ebenfalls als Striche. Mathias kann sie radieren, mit " +
+      "dem Lasso verschieben und mit „Remove Claude's Notes“ (lang auf den Radierer drücken) wieder entfernen. Wohin: " +
+      "ohne seite unter das zuletzt Geschriebene des Dokuments (reicht der Platz auf der Seite nicht, geht es auf der " +
+      "nächsten weiter); mit seite unter das zuletzt Geschriebene dieser Seite (folgen danach noch beschriebene Seiten, " +
+      "muss es auf diese Seite passen); neue_seite: true oben auf eine neue Seite nach der letzten beschriebenen. Nie über " +
+      "vorhandene Schrift. Schreib schlichtes Markdown: Absätze, Aufzählungen, **fett**, Formeln ($…$, $$…$$); keine " +
+      "Tabellen, Überschriften mit #, Links oder Bilder. Listen (Todo, Einkauf) nicht hiermit, sondern mit " +
+      "notizbuch_liste_eintragen. Wartet ein paar Sekunden auf den Mac und sagt, wo die Notiz steht.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projekt: { type: "string", description: "Notizbuch-Ordner des Projekts, etwa me (siehe notizbuch_projekte)" },
+        dokument: { type: "string", description: "Titel des Dokuments, wie notizbuch_projekte ihn zeigt" },
+        text: { type: "string", description: "die Notiz (Markdown, höchstens 8000 Zeichen)" },
+        seite: { type: "integer", description: "Seite ab 1 (wahlweise; ohne: ans Ende des Dokuments)" },
+        neue_seite: { type: "boolean", description: "true: oben auf eine neue Seite nach der letzten beschriebenen" },
+        farbe: { type: "string", description: "blau (Vorgabe), rot, grün, schwarz, grau oder orange" },
+        groesse: { type: "string", description: "klein, normal (Vorgabe) oder groß" },
+      },
+      required: ["projekt", "dokument", "text"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
     name: "notizbuch_projekt_dokument_entfernen",
@@ -604,7 +665,10 @@ async function callTool(name, a, { env, store, origin }) {
         const setzt = p.setzt === "alle" ? "alle .tex mit \\documentclass direkt im Mac-Ordner, dazu sein Python-Code (jede .py direkt " +
           "darin einzeln, je Unterordner mit .py ein Dokument)"
           : p.setzt === "keine" ? "keine (LaTeX ist hier abgeschaltet)" : Array.isArray(p.setzt) ? (p.setzt.length ? p.setzt : "keine") : undefined;
-        const ops = data.ops.filter((o) => o.k === p.k && o.kind !== "loeschen").map((o) => ({ pfad: o.pfad, status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
+        // Je Lieferung, was es war: eine Datei (pfad; angehängt: nur Text unten dazu) oder eine Notiz in ein Dokument
+        const what = (o) => (o.kind === "notiz" ? { notiz: o.titel, ...(o.seite ? { seite: o.seite } : {}) }
+          : { pfad: o.pfad, ...(o.kind === "anhaengen" ? { angehaengt: true } : {}) });
+        const ops = data.ops.filter((o) => o.k === p.k && o.kind !== "loeschen").map((o) => ({ ...what(o), status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
           zeit: new Date(o.created * 1000).toISOString() }));
         // In der App gelöscht, der Mac legt den Ordner gleich beiseite (Wunsch 10.12.): nichts mehr hineinliefern
         const weg = data.ops.some((o) => o.k === p.k && o.kind === "loeschen" && o.status === "offen");
@@ -647,6 +711,31 @@ async function callTool(name, a, { env, store, origin }) {
         JSON.stringify({ titel: str(a.titel, "titel") }), "application/json; charset=utf-8");
       return text(`„${data.title}“ ist aus dem Ordner „${data.ordner}“ gelöscht (auf seinen Geräten beim nächsten Abgleich).`);
     }
+    case "notizbuch_projekt_datei_anhaengen": {
+      if (typeof a.text !== "string" || !a.text.trim()) throw new Error("text fehlt");
+      const { data } = await postJSON(store, `/api/projekte/${encodeURIComponent(str(a.projekt, "projekt").trim())}/anhaengen`,
+        { pfad: a.pfad, text: a.text, nachricht: a.nachricht, neu: a.neu === true });
+      const done = await waitForOp(env, store, data.id);
+      if (done?.status === "erledigt") return text(`An ${data.pfad} im Mac-Ordner von „${data.ordner}“ angehängt (${done.meldung || "erledigt"}).`);
+      if (done?.status === "fehler") throw new Error(`Nicht angehängt: ${done.meldung || "Fehler am Mac"}`);
+      if (!done) throw new Error("Der Auftrag ist verschwunden (meldet der Mac das Projekt nicht mehr?). Siehe notizbuch_projekte.");
+      return text(`Der Text für ${data.pfad} (Ordner „${data.ordner}“) wartet auf den Mac (schläft er?): Er hängt ihn an, sobald ` +
+        "er wach ist, auch wenn du nichts mehr tust. Ob es geklappt hat, zeigt notizbuch_projekte unter lieferungen. Nicht noch " +
+        "einmal schicken, sonst steht er zweimal da.");
+    }
+    case "notizbuch_notiz_schreiben": {
+      const { data } = await postJSON(store, `/api/projekte/${encodeURIComponent(str(a.projekt, "projekt").trim())}/notiz`, {
+        dokument: str(a.dokument ?? a.titel, "dokument"), text: str(a.text, "text"), seite: a.seite, neue_seite: a.neue_seite === true,
+        farbe: a.farbe, groesse: a.groesse ?? a["größe"],
+      });
+      const done = await waitForOp(env, store, data.id);
+      if (done?.status === "erledigt") return text(done.meldung || `Steht in „${data.titel}“.`);
+      if (done?.status === "fehler") throw new Error(`Nicht geschrieben: ${done.meldung || "Fehler am Mac"}`);
+      if (!done) throw new Error("Der Auftrag ist verschwunden (meldet der Mac das Projekt nicht mehr?). Siehe notizbuch_projekte.");
+      return text(`Die Notiz für „${data.titel}“ wartet auf den Mac (schläft er?): Er schreibt sie, sobald er wach ist, auch wenn ` +
+        "du nichts mehr tust. Ob es geklappt hat, zeigt notizbuch_projekte unter lieferungen. Nicht noch einmal schicken, " +
+        "sonst steht sie zweimal da.");
+    }
     case "notizbuch_lernstand": {
       const { data } = await api(store, "GET", "/api/lernen");
       const words = data.words.filter((w) => !w.removed).map((w) => (w.satz ? { wort: w.wort, satz: w.satz } : { wort: w.wort }));
@@ -679,6 +768,26 @@ async function gitWay(env, store, a) {
 }
 
 const postJSON = (store, path, data) => api(store, "POST", path, JSON.stringify(data), "application/json; charset=utf-8");
+
+/// Auf den Helfer warten, der einen Projekt-Auftrag ausführt (anhängen, Notiz): bis er ihn als erledigt oder gescheitert
+/// meldet, höchstens MCP_WARTEN_MS (Vorgabe WAIT_MS). Gibt {status, meldung} zurück, status "offen", wenn die Zeit um ist
+/// (der Auftrag bleibt und kommt später), null, wenn es ihn nicht mehr gibt (etwa das Projekt inzwischen weg). Eine
+/// Anfrage, die scheitert, zählt wie „noch offen“: Der Auftrag bleibt ja
+async function waitForOp(env, store, id) {
+  const limit = Math.max(0, Math.min(60000, Number(env.MCP_WARTEN_MS ?? WAIT_MS) || 0));
+  const t0 = Date.now();
+  let last = { status: "offen", meldung: null };
+  for (let i = 0; ; i++) {
+    // Erst kurz (wach ist der Mac meist nach ein, zwei Sekunden fertig), dann jede Sekunde
+    await new Promise((r) => setTimeout(r, i < 6 ? 350 : 1000));
+    try {
+      const res = await store.fetch(new Request(`https://notizbuch.intern/api/projekte/ops/${encodeURIComponent(id)}`));
+      if (res.status === 404) return null;
+      if (res.ok) last = await res.json();
+    } catch {}
+    if (last.status !== "offen" || Date.now() - t0 >= limit) return last;
+  }
+}
 
 /// Ein Ticket abholen, von der Meldung von GitHub (via "hook", im Hintergrund) oder von notizbuch_github_abholen. Das
 /// Durable Object sorgt dafür, dass nur einer holt (gh_tickets); wer zu spät kommt, bekommt das Ergebnis des anderen.

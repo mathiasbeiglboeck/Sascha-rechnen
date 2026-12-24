@@ -131,6 +131,90 @@ export function notesToWires(notes, { heights, grow = false, font = loadTextFont
   return { wires, pages: hs.length, drawn, skipped, problems };
 }
 
+// ---------- Notiz vom Connector in ein Notizbuch (Wunsch 24.12., Sati in der Claude-App) ----------
+//
+// Sati spricht mit Mathias in der Claude-App und sieht seine Seiten nicht. Darum sagt sie nur, in welches Dokument (und
+// wahlweise auf welche Seite) die Notiz soll, und der Helfer sucht den Platz: unter dem zuletzt Geschriebenen, nie
+// darüber. Die Notiz wird Tinte wie bei Annotate (notesToWires, gekennzeichnet als Claudes).
+
+/// Karos der App (PageView.gridStep): Ränder und Abstände der Notizen in Notizbüchern
+const NB_GRID = PAGE_W / 30;
+
+/// Wohin eine Notiz in ein Notizbuch kommt. boxes: Rahmen aller Striche (boxesOf, Seitenpunkte des Dokuments);
+/// pageCount: Seiten laut Server; page: Seite ab 0 oder null (dann die letzte beschriebene); fresh: oben auf die Seite
+/// nach der letzten beschriebenen; height(width) → Höhe der gesetzten Notiz; line: ihr Zeilenabstand. Ergebnis {page, x,
+/// y (Oberkante, Seitenpunkte des Dokuments), width, flow (darf auf die folgenden Seiten weiterlaufen: danach ist nichts
+/// mehr beschrieben), pages (Seiten, die es schon gibt), below (unter Geschriebenem; sonst oben auf einer leeren Seite)}
+/// oder {error} (Text für Claude)
+export function placeInNotebook({ boxes, pageCount = 1, page = null, fresh = false, height, line = 18 }) {
+  const top = (i) => GAP + i * (A4_H + GAP);
+  // Unten so viel frei wie in notesToWires, wenn eine Notiz auf der nächsten Seite weitergeht
+  const limit = (i) => top(i) + A4_H * (1 - MARGIN / 2);
+  const at = (y) => Math.max(0, Math.floor((y - GAP / 2) / (A4_H + GAP)));
+  const bottom = new Map(), left = new Map();
+  for (const b of boxes || []) {
+    if (![b?.x0, b?.y0, b?.x1, b?.y1].every(Number.isFinite)) continue;
+    // Ein Strich über eine Seitengrenze zählt auf beiden Seiten
+    for (let i = at(b.y0), z = Math.min(at(b.y1), at(b.y0) + 50); i <= z; i++) {
+      if (b.y1 < top(i)) continue;
+      bottom.set(i, Math.max(bottom.get(i) ?? -Infinity, Math.min(b.y1, top(i) + A4_H)));
+      left.set(i, Math.min(left.get(i) ?? Infinity, b.x0));
+    }
+  }
+  const last = bottom.size ? Math.max(...bottom.keys()) : -1;
+  const total = Math.max(1, Math.floor(Number(pageCount)) || 1, last + 1);
+  let p;
+  if (fresh) p = last + 1;
+  else if (page === null || page === undefined) p = Math.max(last, 0);
+  else {
+    if (!Number.isInteger(page) || page < 0) return { error: "seite: eine ganze Zahl ab 1" };
+    if (page > total) {
+      return { error: `Das Dokument hat ${total} Seite${total === 1 ? "" : "n"}: seite höchstens ${total + 1} (die leere danach).` };
+    }
+    p = page;
+  }
+  // Nach dieser Seite ist nichts mehr beschrieben: Die Notiz darf auf der nächsten weitergehen (dort steht nichts)
+  const flow = p >= last;
+  const place = (i) => {
+    const used = bottom.has(i);
+    // Links bündig mit seiner Schrift auf der Seite (höchstens drei Karos eingerückt), auf einer leeren zwei Karos
+    const x = used ? Math.min(Math.max(left.get(i), NB_GRID), 3 * NB_GRID) : 2 * NB_GRID;
+    const y = used ? bottom.get(i) + 0.6 * NB_GRID : top(i) + 2 * NB_GRID;
+    return { x, y, width: PAGE_W - x - NB_GRID, below: used };
+  };
+  let spot = place(p);
+  const h = height(spot.width);
+  const room = limit(p) - spot.y;
+  if (h > room) {
+    if (!flow) {
+      const free = Math.max(0, Math.floor(room / line)), need = Math.max(1, Math.ceil(h / line));
+      const lines = (n) => `${n} Zeile${n === 1 ? "" : "n"}`;
+      return { error: `Auf Seite ${p + 1} ist unter dem Geschriebenen ${free ? `nur noch Platz für etwa ${lines(free)}` : "kein Platz mehr"}, ` +
+        `die Notiz braucht etwa ${lines(need)}, und danach kommen beschriebene Seiten. Kürzer fassen, ans Ende des Dokuments ` +
+        "(ohne seite) oder auf eine neue Seite (neue_seite)." };
+    }
+    // Unten nur ein Rest frei: gleich oben auf der nächsten (leeren) Seite beginnen statt mit ein, zwei Zeilen
+    if (room < Math.min(h, 3 * line)) {
+      p += 1;
+      spot = place(p);
+    }
+  }
+  return { page: p, ...spot, flow, pages: total };
+}
+
+/// Was Claude über eine geschriebene Notiz erfährt. plan: {title, first, last (Seiten ab 1), below, grow, pages,
+/// problems}; n: Zahl der Striche
+export function noteReport(plan, n) {
+  const span = plan.first === plan.last ? `${plan.first}` : plan.last === plan.first + 1 ? `${plan.first} und ${plan.last}`
+    : `${plan.first} bis ${plan.last}`;
+  const where = plan.first === plan.last
+    ? (plan.below ? `auf Seite ${span}, unter dem Geschriebenen` : `oben auf Seite ${span} (die war leer)`)
+    : `auf Seite ${span} (beginnt ${plan.below ? "unter dem Geschriebenen" : "oben"} auf Seite ${plan.first})`;
+  const grown = plan.grow ? ` Das Dokument hat jetzt ${plan.pages} Seiten.` : "";
+  const hint = plan.problems?.length ? ` Hinweis: ${plan.problems.slice(0, 2).join("; ").replace(/Notiz 1: /g, "")}.` : "";
+  return `Steht in „${plan.title}“ ${where}, als Claudes Tinte (${n} Striche).${grown}${hint}`;
+}
+
 /// Striche einer Notiz nach Zeilen: zusammenhängende Höhenbereiche (eine Zeile mit Formel ist eine Zeile)
 function groupLines(strokes) {
   const items = strokes.map((s) => {
@@ -579,6 +663,70 @@ export function create({ api, log, getConfig }) {
     return latexNotes(items, { ...opts, measure });
   }
 
+  /// Alle lebenden Striche eines Dokuments: Map id → Daten (JSON, ohne das PencilKit-Original pk)
+  async function allStrokes(doc) {
+    const strokes = new Map();
+    for (let since = 0, guard = 0; guard < 400; guard++) {
+      const r = (await api("GET", `/api/doc/${doc}/strokes?since=${since}&limit=1000&lite=1`)).data;
+      for (const ch of r.changes || []) {
+        if (ch.data) strokes.set(ch.id, ch.data);
+        else strokes.delete(ch.id);
+      }
+      if (!r.more) break;
+      since = r.last;
+    }
+    return strokes;
+  }
+
+  // Vorbereitete Notizen vom Connector je Auftrag: Scheitert der Server beim Zeichnen mittendrin, zeichnet der nächste
+  // Versuch dieselben Striche an dieselbe Stelle (gleiche Kennungen, nichts doppelt), statt unter die halbe Notiz
+  const planned = new Map();
+
+  /// Eine Notiz vom Connector (Wunsch 24.12., Sati in der Claude-App, „so wie Annotate“) als Claudes Tinte in ein
+  /// Notizbuch, unter das zuletzt Geschriebene (placeInNotebook). op: {id, doc, inhalt (Markdown), seite (ab 1),
+  /// neue_seite, farbe, groesse}. Ergebnis {ok, meldung} (die Meldung liest Claude)
+  async function writeNote(op) {
+    const c = cfg();
+    if (c.an === false) return { ok: false, meldung: "Am Mac ist die Tinte ausgeschaltet (config.json: \"tinte\": false)." };
+    for (const [id, p] of planned) if (Date.now() - p.at > 3600000) planned.delete(id);
+    let plan = planned.get(op.id);
+    if (!plan) {
+      const meta = (await api("GET", "/api/library")).data.docs?.find((d) => d.id === op.doc);
+      if (!meta || meta.deleted) return { ok: false, meldung: "Dieses Dokument gibt es nicht mehr." };
+      if ((meta.kind || "notebook") !== "notebook" || meta.hasPDF) {
+        return { ok: false, meldung: `„${meta.title}“ ist ein PDF: Notizen als Tinte gehen nur in handschriftliche Dokumente.` };
+      }
+      const text = String(op.inhalt ?? "").trim();
+      if (!text) return { ok: false, meldung: "Die Notiz ist leer." };
+      const size = ["small", "normal", "large"].includes(op.groesse) ? op.groesse : "normal";
+      const em = NOTE_EM[size];
+      const font = loadTextFont(TEXT_FONTS[c.schrift] ? c.schrift : DEFAULT_TEXT_FONT);
+      const math = await loadMath();
+      const pageCount = Math.max(1, Number(meta.pageCount) || 1);
+      const spot = placeInNotebook({
+        boxes: boxesOf(await allStrokes(op.doc)), pageCount, fresh: op.neue_seite === true,
+        page: Number.isInteger(op.seite) && op.seite >= 1 ? op.seite - 1 : null,
+        height: (width) => layoutNote(text, { width, em, font, math }).height, line: 1.42 * em,
+      });
+      if (spot.error) return { ok: false, meldung: spot.error };
+      const fr = frames(Array(spot.page + 1).fill(A4_H))[spot.page];
+      const note = { page: spot.page, x: spot.x / PAGE_W, y: (spot.y - fr.top) / fr.h, w: spot.width / PAGE_W, text,
+        color: op.farbe || "blue", size, em };
+      const seed = parseInt(String(op.id || "1").replace(/[^0-9a-f]/gi, "").slice(0, 6) || "1", 16) || 1;
+      const r = notesToWires([note], { heights: Array(spot.pages).fill(A4_H), grow: spot.flow, font, math,
+        pen: Number(c.stift) || 1, seed });
+      if (!r.wires.length) return { ok: false, meldung: "Nichts zu schreiben (die Notiz ergab keine Striche)." };
+      const used = r.wires.map((w) => strokePage(w));
+      plan = { doc: op.doc, wires: r.wires.map((w) => ({ id: strokeID(w), data: JSON.stringify(w) })), pages: r.pages,
+        grow: r.pages > pageCount, first: Math.min(...used), last: Math.max(...used), below: spot.below && spot.page === Math.min(...used) - 1,
+        title: meta.title, problems: r.problems, at: Date.now() };
+      planned.set(op.id, plan);
+    }
+    const n = await draw(plan);
+    planned.delete(op.id);
+    return { ok: true, meldung: noteReport(plan, n) };
+  }
+
   /// Claudes Tinte aus dem Dokument der Frage entfernen (Wunsch 9.12.): alle Striche mit "by":"claude", oder nur die
   /// auf den Seiten in request.pages (ab 1). Vorher kommen sie nach <dir>/claude-tinte-entfernt/<Zeit>.json (id und
   /// Daten je Strich, zum Zurückholen). Ergebnis {removed, total (Claudes Striche im Dokument), pagesUnknown}
@@ -623,5 +771,5 @@ export function create({ api, log, getConfig }) {
     return { removed: chosen.length, total: marked.length };
   }
 
-  return { wanted, prepare, draw, latexPlace, boxesOf, takeRemoval, removeInk, removalNote };
+  return { wanted, prepare, draw, latexPlace, boxesOf, takeRemoval, removeInk, removalNote, writeNote };
 }

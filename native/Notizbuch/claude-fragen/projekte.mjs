@@ -10,7 +10,10 @@
 //   von selbst neu) und meldet den Auftrag als erledigt,
 // - legt auf Wunsch aus der App iCloud-Projekte an („anlegen“) und darin neue .tex aus der Vorlage („tex“; latex.mjs),
 // - löscht auf Wunsch aus der App ein Projekt („loeschen“, Wunsch 10.12.): Dokumente sichern, Ordner beiseitelegen,
-//   Dokumente im Notizbuch löschen (latex.mjs removeProject).
+//   Dokumente im Notizbuch löschen (latex.mjs removeProject),
+// - hängt Text vom Connector unten an eine Datei („anhaengen“, Wunsch 24.12., Sati in der Claude-App: nur das Neue statt
+//   der ganzen Datei) und schreibt Notizen vom Connector als Claudes Tinte in ein Notizbuch des Ordners („notiz“; das
+//   Zeichnen macht annotate.mjs writeNote).
 // Es wacht auf, wenn der Server {type: "projekt"} schickt, und sonst jede Minute.
 
 import fs from "node:fs";
@@ -68,11 +71,22 @@ export function textFiles(dir) {
   return out.map((f, i) => [f, i]).sort((a, b) => later(a[0]) - later(b[0]) || a[1] - b[1]).map(([f]) => f).slice(0, MAX_FILES);
 }
 
+/// Text unten an eine Datei, wie „anhaengen“ ihn schreibt: auf einer eigenen Zeile (endet die Datei ohne Zeilenende,
+/// kommt eines davor) und mit Zeilenende am Schluss. last: das letzte Byte der Datei (null: leer oder neu)
+export function appendText(text, last) {
+  return (last !== null && last !== 0x0a ? "\n" : "") + text + (text.endsWith("\n") ? "" : "\n");
+}
+
 export function create({ api, log, projects, latexDocs, latexSetzt = null, commit, createProject = null, newTex = null,
-  removeProject = null, now = Date.now }) {
+  removeProject = null, writeNote = null, now = Date.now }) {
   let lastReport = "", lastReportAt = 0;
   const mirrored = new Map(); // Ordner (klein) → Map pfad → "size:modified", was der Server hat
   let running = false, again = false;
+  // Schon ausgeführte Aufträge, deren Meldung an den Server noch nicht durchkam (Auftrag-ID → Meldung): Ein neuer
+  // Versuch meldet nur noch einmal, statt ein zweites Mal anzuhängen oder zu zeichnen
+  const applied = new Map();
+  // Notizen, deren Zeichnen am Netz oder Server scheiterte: Auftrag-ID → Zahl der Versuche
+  const noteTries = new Map();
 
   async function step(why) {
     const list = projects();
@@ -80,7 +94,7 @@ export function create({ api, log, projects, latexDocs, latexSetzt = null, commi
     let ops = [];
     try {
       ops = ((await api("GET", "/api/projekte")).data.ops || [])
-        .filter((o) => o.status === "offen" && ["datei", "anlegen", "tex", "loeschen"].includes(o.kind));
+        .filter((o) => o.status === "offen" && ["datei", "anlegen", "tex", "loeschen", "anhaengen", "notiz"].includes(o.kind));
     } catch (e) {
       if (e.status === 404) return; // Server ohne Projekt-Ordner (noch nicht aktualisiert)
       throw e;
@@ -164,6 +178,35 @@ export function create({ api, log, projects, latexDocs, latexSetzt = null, commi
         `gesichert, ${r.geloescht} im Notizbuch gelöscht` : r.error);
     }
     if (!p) return done(false, "Diesen Projekt-Ordner gibt es am Mac nicht (mehr)");
+    // Schon ausgeführt, nur die Meldung kam nicht an: noch einmal melden
+    if (applied.has(op.id)) {
+      const a = applied.get(op.id);
+      await done(a.ok, a.meldung);
+      applied.delete(op.id);
+      return;
+    }
+    if (op.kind === "anhaengen") return append(p, op, done);
+    if (op.kind === "notiz") {
+      if (!writeNote) return done(false, "Dieser Helfer schreibt keine Notizen ins Notizbuch (Tinte aus)");
+      let r;
+      try {
+        r = await writeNote(op);
+        noteTries.delete(op.id);
+      } catch (e) {
+        // Server oder Netz weg: beim nächsten Durchgang noch einmal (dieselben Striche an dieselbe Stelle), höchstens
+        // fünfmal; anderes (etwa ein Fehler beim Setzen) gleich als Fehler, sonst hielte der Auftrag alle späteren auf
+        const net = e.status >= 500 || (!e.status && (/^fetch failed/.test(e.message || "") || ["TimeoutError", "AbortError"].includes(e.name)));
+        const n = (noteTries.get(op.id) || 0) + 1;
+        if (net && n < 5) {
+          noteTries.set(op.id, n);
+          throw e;
+        }
+        noteTries.delete(op.id);
+        r = { ok: false, meldung: `Nicht geschrieben (${e.status ? `Server ${e.status}${e.body?.error ? `: ${e.body.error}` : ""}` : `am Mac: ${e.message || e}`})` };
+      }
+      log(`Projekt ${p.name}: Notiz für „${op.titel}“: ${r.meldung}`);
+      return report(op, done, r.ok, r.meldung);
+    }
     if (op.kind === "tex") {
       if (!newTex) return done(false, "Dieser Helfer kann keine .tex anlegen");
       const r = newTex(p, op.name, typeof op.konto === "string" ? op.konto : null);
@@ -193,6 +236,65 @@ export function create({ api, log, projects, latexDocs, latexSetzt = null, commi
       log(`Projekt ${p.name}: ${rel} nicht geschrieben:`, e.message);
       return done(false, `Am Mac nicht geschrieben: ${e.code || e.message}`);
     }
+  }
+
+  /// Ausgeführt: melden. Kommt die Meldung nicht an (Netz weg), merkt applied sie sich für den nächsten Durchgang
+  async function report(op, done, ok, meldung) {
+    applied.set(op.id, { ok, meldung });
+    await done(ok, meldung);
+    applied.delete(op.id);
+  }
+
+  /// Text vom Connector unten an eine Datei („anhaengen“): an den Stand, den sie am Mac gerade hat (appendText). Ohne
+  /// neu nur an eine Datei, die es gibt; nie über einen symbolischen Link hinaus. Mit git wie eine Lieferung: der Stand
+  /// davor und das Angehängte je als Commit
+  async function append(p, op, done) {
+    const rel = safePath(op.pfad);
+    if (!rel || typeof op.inhalt !== "string" || !op.inhalt.trim()) return done(false, "Pfad oder Text ungültig");
+    const target = path.join(p.dir, rel);
+    let meldung;
+    try {
+      meldung = await appendFile(p, op, rel, target);
+    } catch (e) {
+      log(`Projekt ${p.name}: an ${rel} nicht angehängt:`, e.message);
+      return done(false, `Am Mac nicht angehängt: ${e.code || e.message}`);
+    }
+    if (meldung.fehler) return done(false, meldung.fehler);
+    return report(op, done, true, meldung.ok);
+  }
+
+  /// Der Teil von append, der die Datei anfasst: {ok: Meldung} oder {fehler}; wirft bei Fehlern der Platte
+  async function appendFile(p, op, rel, target) {
+    let st = null;
+    try { st = fs.lstatSync(target); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    if (!st && op.neu !== true) return { fehler: `${rel} gibt es im Mac-Ordner nicht (mehr); mit neu: true legt der Mac sie an` };
+    if (st?.isSymbolicLink()) return { fehler: "Ziel ist ein symbolischer Link" };
+    if (st && !st.isFile()) return { fehler: "Ziel ist keine Datei" };
+    const parent = path.dirname(target);
+    fs.mkdirSync(parent, { recursive: true });
+    const real = fs.realpathSync(parent);
+    if (real !== p.dir && !real.startsWith(p.dir + path.sep)) return { fehler: "Pfad zeigt aus dem Projekt hinaus" };
+    await commit(p, "Stand vor einer Lieferung über den Connector").catch(() => null);
+    // Das letzte Byte: endet die Datei ohne Zeilenende, beginnt das Neue trotzdem auf einer eigenen Zeile
+    let lastByte = null;
+    if (st && st.size > 0) {
+      const fd = fs.openSync(target, "r");
+      try {
+        const b = Buffer.alloc(1);
+        if (fs.readSync(fd, b, 0, 1, fs.fstatSync(fd).size - 1) === 1) lastByte = b[0];
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    // Anhängen (O_APPEND): kommt ans Ende, auch wenn gerade jemand anderes an die Datei schreibt
+    fs.appendFileSync(target, appendText(op.inhalt, lastByte));
+    const size = fs.statSync(target).size;
+    const hash = await commit(p, `Über den Connector: ${op.nachricht || `${rel} ergänzt`}`).catch(() => null);
+    log(`Projekt ${p.name}: an ${rel} angehängt (${op.inhalt.length} Zeichen${hash ? `, git ${hash}` : ""})`);
+    const big = size > 0.75 * MAX_FILE_BYTES
+      ? `; die Datei hat jetzt ${Math.round(size / 1000)} KB, ab ${MAX_FILE_BYTES / 1000} KB kann der Connector sie nicht mehr lesen`
+      : "";
+    return { ok: `${op.inhalt.length} Zeichen${st ? "" : ", Datei neu angelegt"}${hash ? `, git ${hash}` : ""}${big}` };
   }
 
   function wake(why) {
