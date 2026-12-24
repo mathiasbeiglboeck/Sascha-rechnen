@@ -160,6 +160,19 @@ const lf = pj?.lieferungen || [];
 ok(lf.some((x) => x.pfad === "notizen/neu.md" && x.angehaengt === true && x.status === "erledigt") &&
   lf.some((x) => x.pfad === "CLAUDE.md" && !x.angehaengt), "angehängt: true nur beim Angehängten", lf);
 
+console.log("notizbuch_projekte: PDFs gekennzeichnet, nur die letzten 20 Lieferungen");
+const before = (await ops()).length;
+for (let i = 0; i < 22; i++) {
+  const q = await api("POST", `/api/projekte/${ME}/anhaengen`, { json: { pfad: "SATI.md", text: `Zeile ${i}` } });
+  await finish(q.data.id, true, `Zeile ${i}`);
+}
+pj = JSON.parse(txt(await call("notizbuch_projekte", { projekt: ME })));
+pj = Array.isArray(pj) ? pj[0] : pj;
+ok(pj.lieferungen.length === 20 && pj.lieferungen.at(-1).meldung === "Zeile 21" && pj.lieferungen[0].meldung === "Zeile 2" &&
+  pj.lieferungen_davor === before + 2, "die neuesten 20, ältere gezählt", { n: pj.lieferungen.length, davor: pj.lieferungen_davor, before });
+ok(pj.dokumente.find((d) => d.titel === "Self-Therapy")?.pdf === true && pj.dokumente.find((d) => d.titel === NB)?.pdf === undefined,
+  "PDF: pdf: true, Notizbuch ohne", pj.dokumente);
+
 console.log("Anhängen: der Auftrag verschwindet (das Projekt meldet der Mac nicht mehr)");
 let pending = call("notizbuch_projekt_datei_anhaengen", { projekt: ME, pfad: "GESPRAECHE.md", text: "weg" });
 await waitFor(async () => (await open()).some((x) => x.inhalt === "weg"), 5000, 50);

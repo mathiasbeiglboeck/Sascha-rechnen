@@ -30,6 +30,8 @@ const MAX_LERN = 500;
 // So lange wartet ein Werkzeug, das der Mac ausführt (anhängen, Notiz), auf seine Meldung (ms; Variable MCP_WARTEN_MS).
 // Wach braucht er meist ein bis drei Sekunden; schläft er, kommt es später von selbst
 const WAIT_MS = 15000;
+// So viele Lieferungen je Projekt zeigt notizbuch_projekte (die neuesten; ältere nur gezählt)
+const MAX_LIEFERUNGEN = 20;
 
 const INSTRUCTIONS = `Notizbuch ist Mathias' Notiz-App auf iPad und iPhone (er schreibt dort mit dem Stift).
 - Notizen, Erklärungen, Antworten mit Formeln: notizbuch_markdown_senden (Markdown mit $…$ und $$…$$). Das ist der
@@ -252,11 +254,11 @@ const TOOLS = [
     title: "Projekt-Ordner im Notizbuch",
     description:
       "Die Projekt-Ordner in Mathias' Notizbuch: je Ordner der Name des Mac-Ordners, die Dokumente im Notizbuch-Ordner " +
-      "(aus_latex: aus welcher .tex oder .py der Mac es setzt, ein Ordner mit / am Ende für ein Dokument mit allen .py darin, " +
-      "gesetzt: wann zuletzt), latex_fehler (was sich gerade nicht setzen lässt, mit dem Fehler aus dem Log), setzt_latex " +
-      "(welche .tex der Ordner setzt: alle mit \\documentclass direkt im Mac-Ordner und dazu seinen Python-Code, nur die " +
-      "genannten, oder keine), die Textdateien " +
-      "im Mac-Ordner und die Lieferungen über den Connector.",
+      "(pdf: ein PDF, sonst handschriftlich; aus_latex: aus welcher .tex oder .py der Mac es setzt, ein Ordner mit / am Ende " +
+      "für ein Dokument mit allen .py darin, gesetzt: wann zuletzt), latex_fehler (was sich gerade nicht setzen lässt, mit " +
+      "dem Fehler aus dem Log), setzt_latex (welche .tex der Ordner setzt: alle mit \\documentclass direkt im Mac-Ordner und " +
+      "dazu seinen Python-Code, nur die genannten, oder keine), die Textdateien im Mac-Ordner und die letzten 20 " +
+      "Lieferungen über den Connector.",
     inputSchema: { type: "object", properties: { projekt: { type: "string", description: "nur dieses Projekt (optional)" } } },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -658,7 +660,9 @@ async function callTool(name, a, { env, store, origin }) {
         const docs = lib.docs.filter((d) => !d.deleted && String(d.folder || "").trim().toLocaleLowerCase("de") === p.k)
           .map((d) => {
             const tex = latex.get(String(d.id).toUpperCase());
-            return { titel: d.title, seiten: d.pageCount, ...(tex ? { aus_latex: tex.datei, ...(tex.gesetzt ? { gesetzt: tex.gesetzt } : {}) } : {}),
+            // pdf: ein PDF (auch aus LaTeX); in die anderen, handschriftlichen schreibt notizbuch_notiz_schreiben
+            return { titel: d.title, seiten: d.pageCount, ...((d.kind || "notebook") !== "notebook" ? { pdf: true } : {}),
+              ...(tex ? { aus_latex: tex.datei, ...(tex.gesetzt ? { gesetzt: tex.gesetzt } : {}) } : {}),
               ...(d.neu ? { neue_fassung_wartet: true } : {}) };
           });
         const fehler = p.latex.filter((x) => x.fehler).map((x) => ({ datei: x.datei, fehler: x.fehler }));
@@ -668,13 +672,16 @@ async function callTool(name, a, { env, store, origin }) {
         // Je Lieferung, was es war: eine Datei (pfad; angehängt: nur Text unten dazu) oder eine Notiz in ein Dokument
         const what = (o) => (o.kind === "notiz" ? { notiz: o.titel, ...(o.seite ? { seite: o.seite } : {}) }
           : { pfad: o.pfad, ...(o.kind === "anhaengen" ? { angehaengt: true } : {}) });
-        const ops = data.ops.filter((o) => o.k === p.k && o.kind !== "loeschen").map((o) => ({ ...what(o), status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
+        const all = data.ops.filter((o) => o.k === p.k && o.kind !== "loeschen");
+        // Nur die neuesten (in „me“ schreibt die Tagesregeln-App jeden Abend ein Dutzend Mal; Sati liest das mit)
+        const ops = all.slice(-MAX_LIEFERUNGEN).map((o) => ({ ...what(o), status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
           zeit: new Date(o.created * 1000).toISOString() }));
         // In der App gelöscht, der Mac legt den Ordner gleich beiseite (Wunsch 10.12.): nichts mehr hineinliefern
         const weg = data.ops.some((o) => o.k === p.k && o.kind === "loeschen" && o.status === "offen");
         return { projekt: p.ordner, mac_ordner: p.name, ...(weg ? { wird_geloescht: true } : {}),
           ...(setzt !== undefined ? { setzt_latex: setzt } : {}), dokumente: docs,
           ...(fehler.length ? { latex_fehler: fehler } : {}), dateien: p.dateien.map((f) => f.pfad), ...(ops.length ? { lieferungen: ops } : {}),
+          ...(all.length > ops.length ? { lieferungen_davor: all.length - ops.length } : {}),
           gemeldet: new Date(p.updated * 1000).toISOString() };
       }));
     }
