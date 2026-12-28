@@ -139,17 +139,20 @@ enum PhotoPDF {
     // MARK: Name
 
     /// Der Name des Dokuments: der Dateiname, wenn er etwas sagt (nicht „IMG_1234“ und dergleichen), sonst „Photo“ bzw.
-    /// „Photos“ mit Datum und Uhrzeit der Aufnahme (wie „Notes …“ bei einem neuen Notizbuch). Das Jahr nur, wenn es nicht
-    /// dieses ist: Mit Jahr kürzte die Karte in der Bibliothek den Namen in der Mitte („Photos 2…26 at 21:58“, Runde 409)
+    /// „Photos“ mit Datum und Uhrzeit der Aufnahme (wie „Notes …“ bei einem neuen Notizbuch), kurz wie in Wien üblich:
+    /// „Photos 28.12. 22:25“, das Jahr nur, wenn es nicht dieses ist. Die Karte in der Bibliothek zeigt etwa 19 Zeichen
+    /// und kürzte längere Namen in der Mitte, gerade beim Tag („Photos 2…ec at 22:25“, Runden 409 und 410)
     static func title(for photos: [Photo], file: URL? = nil, now: Date = Date()) -> String {
         if let file {
             let name = file.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty && !isCameraName(name) { return name }
         }
         let when = photos.first?.taken ?? now
-        let style = Date.FormatStyle.dateTime.day().month(.abbreviated).hour().minute()
-        let thisYear = Calendar.current.isDate(when, equalTo: now, toGranularity: .year)
-        return (photos.count == 1 ? "Photo " : "Photos ") + when.formatted(thisYear ? style : style.year())
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = Calendar.current.isDate(when, equalTo: now, toGranularity: .year)
+            ? "d.M. HH:mm" : "d.M.yyyy HH:mm"
+        return (photos.count == 1 ? "Photo " : "Photos ") + format.string(from: when)
     }
 
     /// Namen, die Kameras und Apps vergeben: IMG_1234, IMG_E1234, IMG-20261228-WA0001, DSC01234, PXL_20261228_…,
