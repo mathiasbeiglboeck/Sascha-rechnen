@@ -264,6 +264,27 @@ final class DocumentStore: ObservableObject {
         return doc
     }
 
+    /// Ein in der App erzeugtes PDF als neues PDF-Dokument, etwa aus Fotos (PhotoPDF, Wunsch 28.12.): danach wie ein
+    /// importiertes PDF, mit dem Namen `title`
+    func importGeneratedPDF(_ pdf: Data, title: String, inFolder: String? = nil) throws -> NoteDocument {
+        guard let provider = CGDataProvider(data: pdf as CFData), let made = CGPDFDocument(provider),
+              made.numberOfPages > 0 else {
+            throw ImportError(errorDescription: "No PDF came out of it")
+        }
+        let now = Date()
+        let doc = NoteDocument(id: UUID(), title: title, kind: .pdf, created: now, modified: now, pageCount: 0,
+                               layoutVersion: PageLayout.currentVersion, folder: inFolder)
+        try fm.createDirectory(at: folder(doc.id), withIntermediateDirectories: true)
+        do {
+            try pdf.write(to: pdfURL(doc.id), options: .atomic)
+        } catch {
+            try? fm.removeItem(at: folder(doc.id))
+            throw error
+        }
+        save(doc)
+        return doc
+    }
+
     func save(_ doc: NoteDocument) {
         if let data = try? JSONEncoder().encode(doc) {
             try? data.write(to: metaURL(doc.id), options: .atomic)

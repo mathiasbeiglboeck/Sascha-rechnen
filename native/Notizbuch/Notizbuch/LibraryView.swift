@@ -48,6 +48,8 @@ struct LibraryView: View {
     @State private var sendingPhotos = false
     /// Fotos, die nicht hinaufgingen: „Try Again“ schickt sie noch einmal, ohne neue Fotos
     @State private var unsentPhotos: UnsentPhotos?
+    /// So viele Foto-Dokumente (PhotoPDF, Wunsch 28.12.) werden gerade aus Fotos gemacht
+    @State private var preparingPhotos = 0
     /// Ordner, dessen „Share with …“ offen ist
     @State private var sharing: String?
     /// Kurzer Hinweis unten (verschwindet nach ein paar Sekunden), etwa nach einem Auftrag an den Mac
@@ -168,17 +170,7 @@ struct LibraryView: View {
             } message: {
                 Text(unsentPhotos?.error ?? "")
             }
-            .overlay {
-                if typesetting > 0 {
-                    ProgressView("Typesetting Markdown …")
-                        .padding(20)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-                } else if sendingPhotos {
-                    ProgressView("Sending photos …")
-                        .padding(20)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-                }
-            }
+            .overlay { progressOverlay }
             .alert("Could Not Import",
                    isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -388,16 +380,28 @@ struct LibraryView: View {
                 if Edition.isWalter && store.isIcloudProject(currentFolder) {
                     photoTexMenu
                 }
-                Button { importing = true } label: { Label("Import PDF or Markdown", systemImage: "doc.badge.plus") }
+                // Mathias' App (Wunsch 28.12.): Fotos als PDF-Dokument zum Bemalen
+                if !Edition.isWalter {
+                    photoDocMenu
+                }
+                Button { importing = true } label: {
+                    Label("Import PDF, Markdown or Image", systemImage: "doc.badge.plus")
+                }
                 Button {
                     tabs.open(store.createNotebook(inFolder: currentFolder))
                     Task { await sync.syncLibrary() }
                 } label: { Label("New Notebook", systemImage: "square.and.pencil") }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf] + MarkdownTypesetter.contentTypes) { result in
+        .fileImporter(isPresented: $importing,
+                      allowedContentTypes: [.pdf, .image] + MarkdownTypesetter.contentTypes) { result in
             do {
                 let url = try result.get()
+                // Ein Bild wird ein PDF mit einer weißen Seite (PhotoPDF)
+                if PhotoPDF.isImage(url) {
+                    importPhotoFile(url, inFolder: currentFolder)
+                    return
+                }
                 // Nach dem Inhalt: Was kein PDF ist, wird als Markdown gesetzt
                 if MarkdownTypesetter.isMarkdown(url) {
                     importMarkdown(url, inFolder: currentFolder)
@@ -428,6 +432,44 @@ struct LibraryView: View {
             askPhotoTexName(library: false)
         }
     }
+
+    /// Mathias' App (Wunsch 28.12.): ein neues PDF-Dokument aus Fotos, je Foto eine weiße A4-Seite zum Bemalen
+    /// (PhotoPDF). Antippen: aus der Mediathek wählen (ein eben aufgenommenes Foto liegt dort ganz unten); lange
+    /// drücken: auch gleich ein Foto aufnehmen oder Papierseiten scannen
+    private var photoDocMenu: some View {
+        Menu {
+            Button { addPhotos(.library) } label: { Label("Choose Photos", systemImage: "photo.on.rectangle") }
+            Button { addPhotos(.camera) } label: { Label("Take Photo", systemImage: "camera") }
+            Button { addPhotos(.scanner) } label: { Label("Scan Pages", systemImage: "doc.viewfinder") }
+        } label: {
+            Label("New Document from Photos", systemImage: "photo.badge.plus")
+        } primaryAction: {
+            addPhotos(.library)
+        }
+    }
+
+    /// Was gerade dauert: Markdown setzen, Fotos für den Mac hinaufschicken, Fotos zu einem PDF machen. Eine eigene
+    /// Eigenschaft, damit body dem Typprüfer nicht zu viel wird (siehe `overview`)
+    @ViewBuilder private var progressOverlay: some View {
+        if typesetting > 0 {
+            ProgressView("Typesetting Markdown …")
+                .padding(20)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        } else if sendingPhotos {
+            ProgressView("Sending photos …")
+                .padding(20)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        } else if preparingPhotos > 0 {
+            ProgressView("Preparing photos …")
+                .padding(20)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+}
+
+/// Woher die Fotos eines neuen Foto-Dokuments kommen (photoDocMenu)
+enum PhotoSource {
+    case library, camera, scanner
 }
 
 /// Was gerade gelöscht ist und sich noch zurückholen lässt: ein Dokument oder ein ganzer Ordner (Wunsch 10.12.)
@@ -593,6 +635,30 @@ extension LibraryView {
             photosTaken(PaperPhotos.samples(n), folder: folder, name: name)
             return
         }
+        // Nur für Tests im Simulator: notizbuch://debug/photodoc?n=2&kind=board|paper wie „New Document from Photos“ im
+        // geöffneten Ordner, mit n Probefotos (Tafel quer, Vorgabe, oder Zettel hoch); debug/photopick?source=library|
+        // camera|scanner öffnet die Auswahl wie der Knopf
+        if url.scheme == "notizbuch", url.host == "debug", url.path == "/photodoc" || url.path == "/photopick" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
+            if url.path == "/photopick" {
+                let source: PhotoSource = value("source") == "camera" ? .camera
+                    : value("source") == "scanner" ? .scanner : .library
+                NSLog("Bibliothek-Debug: photopick %@ in %@", value("source") ?? "library", currentFolder ?? "-")
+                addPhotos(source)
+                return
+            }
+            let board = value("kind") != "paper"
+            let images = board ? PaperPhotos.boardSamples(Int(value("n") ?? "") ?? 1)
+                : PaperPhotos.samples(Int(value("n") ?? "") ?? 1)
+            NSLog("Bibliothek-Debug: photodoc %ld %@ in %@", images.count, board ? "Tafel" : "Zettel",
+                  currentFolder ?? "-")
+            let now = Date()
+            makePhotoDocument(folder: currentFolder) {
+                images.compactMap { image in autoreleasepool { PhotoPDF.photo(image, taken: now) } }
+            }
+            return
+        }
         #endif
         // Nur für Tests im Simulator: notizbuch://debug/import?file=<Name in Dokumente> wie „Öffnen in“
         if url.scheme == "notizbuch", url.host == "debug", url.path == "/import",
@@ -670,14 +736,18 @@ extension LibraryView {
             return
         }
         #endif
-        // Nur Dateien (Info.plist bietet die App für PDF und Markdown an)
+        // Nur Dateien (Info.plist bietet die App für PDF, Markdown und Bilder an)
         guard url.isFileURL else { return }
         openFile(url)
     }
 
-    /// Eine Datei aus einer anderen App: PDF oder (nach dem Inhalt) Markdown, in einem neuen Tab, auch wenn gerade ein
-    /// Dokument offen ist
+    /// Eine Datei aus einer anderen App: PDF, Bild (wird ein PDF mit weißer Seite, PhotoPDF) oder (nach dem Inhalt)
+    /// Markdown, in einem neuen Tab, auch wenn gerade ein Dokument offen ist
     private func openFile(_ url: URL) {
+        if PhotoPDF.isImage(url) {
+            importPhotoFile(url, inFolder: nil)
+            return
+        }
         if MarkdownTypesetter.isMarkdown(url) {
             importMarkdown(url, inFolder: nil)
             return
@@ -686,6 +756,70 @@ extension LibraryView {
             tabs.open(try store.importPDF(from: url))
         } catch {
             importError = error.localizedDescription
+        }
+    }
+
+    /// Ein neues Foto-Dokument im geöffneten Ordner (photoDocMenu): Fotos aus der Mediathek (je Foto eine Seite, in der
+    /// gewählten Reihenfolge), ein Foto aus der Kamera (ohne Blitz, einschalten lässt er sich dort) oder Seiten aus dem
+    /// Scanner (gerade gerückt und zugeschnitten; ohne Kamera, im Simulator, die Mediathek)
+    private func addPhotos(_ source: PhotoSource) {
+        let folder = currentFolder
+        switch source {
+        case .library:
+            PhotoLibraryPicker.present(limit: PhotoPDF.maxCount) { files, temp in
+                guard !files.isEmpty else {
+                    try? FileManager.default.removeItem(at: temp)
+                    return
+                }
+                NSLog("Fotos: %ld aus der Mediathek für ein neues Dokument", files.count)
+                // Ohne Dateinamen: Die Mediathek liefert nur Namen wie IMG_1234, der Name wird Datum und Uhrzeit
+                makePhotoDocument(folder: folder) {
+                    defer { try? FileManager.default.removeItem(at: temp) }
+                    return files.compactMap { file in autoreleasepool { PhotoPDF.photo(contentsOf: file) } }
+                }
+            }
+        case .camera, .scanner:
+            PaperScanner.present(from: nil, camera: source == .camera) { images in
+                guard !images.isEmpty else { return }
+                let now = Date()
+                makePhotoDocument(folder: folder) {
+                    images.compactMap { image in autoreleasepool { PhotoPDF.photo(image, taken: now) } }
+                }
+            }
+        }
+    }
+
+    /// Ein Bild aus einer anderen App (Öffnen in, Teilen) oder aus „Import“: ein PDF mit einer weißen Seite
+    private func importPhotoFile(_ url: URL, inFolder folder: String?) {
+        makePhotoDocument(folder: folder, file: url) { [PhotoPDF.photo(contentsOf: url)].compactMap { $0 } }
+    }
+
+    /// Macht aus den Fotos (`load` läuft nicht auf dem Hauptthread) ein PDF mit je einer weißen A4-Seite und öffnet es
+    /// als neues Dokument in einem Tab. `file`: Name aus dem Dateinamen, wenn er etwas sagt
+    private func makePhotoDocument(folder: String?, file: URL? = nil,
+                                   _ load: @escaping @Sendable () -> [PhotoPDF.Photo]) {
+        preparingPhotos += 1
+        Task { @MainActor in
+            let started = Date()
+            let made = await Task.detached(priority: .userInitiated) { () -> (pdf: Data, title: String, count: Int)? in
+                let photos = load()
+                guard !photos.isEmpty else { return nil }
+                return (PhotoPDF.pdf(photos), PhotoPDF.title(for: photos, file: file), photos.count)
+            }.value
+            preparingPhotos -= 1
+            guard let made else {
+                importError = "Could not read the photo."
+                return
+            }
+            do {
+                let doc = try store.importGeneratedPDF(made.pdf, title: made.title, inFolder: folder)
+                NSLog("Fotos: Dokument „%@“, %ld Seiten, PDF %ld KB, %.1f s", made.title, made.count,
+                      made.pdf.count / 1024, Date().timeIntervalSince(started))
+                tabs.open(doc)
+                await sync.syncLibrary()
+            } catch {
+                importError = error.localizedDescription
+            }
         }
     }
 

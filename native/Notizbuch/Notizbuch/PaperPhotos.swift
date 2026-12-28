@@ -170,8 +170,9 @@ final class PaperScanner: NSObject, VNDocumentCameraViewControllerDelegate, PHPi
         presenter.present(controller, animated: true)
     }
 
-    /// Wer gerade ganz vorne ist (über `start`, sonst über dem Fenster)
-    private static func frontmost(from start: UIViewController?) -> UIViewController? {
+    /// Wer gerade ganz vorne ist (über `start`, sonst über dem Fenster). Auch für die Mediathek der Foto-Dokumente
+    /// (PhotoLibraryPicker)
+    static func frontmost(from start: UIViewController?) -> UIViewController? {
         var front = start?.viewIfLoaded?.window != nil ? start : nil
         if front == nil {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
