@@ -472,6 +472,25 @@ enum PhotoSource {
     case library, camera, scanner
 }
 
+/// Kopien, die iOS bei „Öffnen in“ und Teilen in Dokumente/Inbox der App legt: Nach dem Import sind sie doppelt, und
+/// die App muss sie selbst löschen (Runde 409: jedes geteilte Foto und PDF blieb sonst für immer liegen). Dateien
+/// anderswo (aus „Import“, Test-Links) bleiben unberührt
+enum InboxCopy {
+    static func discard(_ url: URL) {
+        guard url.isFileURL else { return }
+        let inbox = URL.documentsDirectory.appendingPathComponent("Inbox", isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        guard path.hasPrefix(inbox + "/") else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+            NSLog("Inbox: Kopie gelöscht: %@", url.lastPathComponent)
+        } catch {
+            NSLog("Inbox: Kopie nicht gelöscht: %@ (%@)", url.lastPathComponent, error.localizedDescription)
+        }
+    }
+}
+
 /// Was gerade gelöscht ist und sich noch zurückholen lässt: ein Dokument oder ein ganzer Ordner (Wunsch 10.12.)
 struct PendingDelete {
     let id = UUID()
@@ -752,6 +771,8 @@ extension LibraryView {
             importMarkdown(url, inFolder: nil)
             return
         }
+        // importPDF kopiert die Datei, die Kopie in der Inbox braucht es danach nicht mehr
+        defer { InboxCopy.discard(url) }
         do {
             tabs.open(try store.importPDF(from: url))
         } catch {
@@ -789,9 +810,13 @@ extension LibraryView {
         }
     }
 
-    /// Ein Bild aus einer anderen App (Öffnen in, Teilen) oder aus „Import“: ein PDF mit einer weißen Seite
+    /// Ein Bild aus einer anderen App (Öffnen in, Teilen) oder aus „Import“: ein PDF mit einer weißen Seite. Die Kopie,
+    /// die iOS dafür in die Inbox legt, ist gelesen danach überflüssig
     private func importPhotoFile(_ url: URL, inFolder folder: String?) {
-        makePhotoDocument(folder: folder, file: url) { [PhotoPDF.photo(contentsOf: url)].compactMap { $0 } }
+        makePhotoDocument(folder: folder, file: url) {
+            defer { InboxCopy.discard(url) }
+            return [PhotoPDF.photo(contentsOf: url)].compactMap { $0 }
+        }
     }
 
     /// Macht aus den Fotos (`load` läuft nicht auf dem Hauptthread) ein PDF mit je einer weißen A4-Seite und öffnet es
@@ -827,6 +852,7 @@ extension LibraryView {
     private func importMarkdown(_ url: URL, inFolder folder: String?) {
         typesetting += 1
         Task { @MainActor in
+            defer { InboxCopy.discard(url) }
             do {
                 let doc = try await store.importMarkdown(from: url, inFolder: folder)
                 typesetting -= 1

@@ -139,21 +139,24 @@ enum PhotoPDF {
     // MARK: Name
 
     /// Der Name des Dokuments: der Dateiname, wenn er etwas sagt (nicht „IMG_1234“ und dergleichen), sonst „Photo“ bzw.
-    /// „Photos“ mit Datum und Uhrzeit der Aufnahme (wie „Notes …“ bei einem neuen Notizbuch)
-    static func title(for photos: [Photo], file: URL? = nil) -> String {
+    /// „Photos“ mit Datum und Uhrzeit der Aufnahme (wie „Notes …“ bei einem neuen Notizbuch). Das Jahr nur, wenn es nicht
+    /// dieses ist: Mit Jahr kürzte die Karte in der Bibliothek den Namen in der Mitte („Photos 2…26 at 21:58“, Runde 409)
+    static func title(for photos: [Photo], file: URL? = nil, now: Date = Date()) -> String {
         if let file {
             let name = file.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty && !isCameraName(name) { return name }
         }
-        let when = photos.first?.taken ?? Date()
-        return (photos.count == 1 ? "Photo " : "Photos ") + when.formatted(date: .abbreviated, time: .shortened)
+        let when = photos.first?.taken ?? now
+        let style = Date.FormatStyle.dateTime.day().month(.abbreviated).hour().minute()
+        let thisYear = Calendar.current.isDate(when, equalTo: now, toGranularity: .year)
+        return (photos.count == 1 ? "Photo " : "Photos ") + when.formatted(thisYear ? style : style.year())
     }
 
-    /// Namen, die Kameras und Apps vergeben: IMG_1234, IMG_E1234, DSC01234, PXL_20261228_…, FullSizeRender, image,
-    /// eine UUID …
+    /// Namen, die Kameras und Apps vergeben: IMG_1234, IMG_E1234, IMG-20261228-WA0001, DSC01234, PXL_20261228_…,
+    /// FullSizeRender, Screenshot 2026-12-28 at …, WhatsApp Image 2026-…, image, eine UUID …
     static func isCameraName(_ name: String) -> Bool {
         let patterns = [
-            #"^(IMG|DSC|DSCF|DSCN|DSCI|_DSC|PXL|MVIMG|PANO|Photo|Foto|Bild|image|picture|FullSizeRender)([ _-]*[A-Z]?\d.*)?$"#,
+            #"^(IMG|DSC|DSCF|DSCN|DSCI|_DSC|PXL|MVIMG|PANO|Photo|Foto|Bild|image|picture|FullSizeRender|Screenshot|Bildschirmfoto|WhatsApp Image)([ _-]*[A-Z]?\d.*)?$"#,
             #"^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}.*$"#,
             #"^\d[\d _-]*$"#,
         ]
