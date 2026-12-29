@@ -32,8 +32,45 @@ enum HelperService {
             enable()
         } else {
             if isOn && !isEnabled && !needsApproval { register() }
-            ensureRunning()
+            replaceOutdatedHelper()
         }
+    }
+
+    /// After an update the helper of the old version keeps running if macOS started it at login. It
+    /// makes room for the new one; otherwise the new one would leave the work to it and quit.
+    private static func replaceOutdatedHelper() {
+        let outdated = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { app in
+            guard let started = startTime(of: app.processIdentifier), let built = helperBuildDate else { return false }
+            return started < built
+        }
+        guard isOn, !outdated.isEmpty else {
+            ensureRunning()
+            return
+        }
+        outdated.forEach { $0.terminate() }
+        waitUntilGone(outdated, tries: 25)
+    }
+
+    private static func waitUntilGone(_ apps: [NSRunningApplication], tries: Int) {
+        guard tries > 0, apps.contains(where: { !$0.isTerminated }) else {
+            ensureRunning()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { waitUntilGone(apps, tries: tries - 1) }
+    }
+
+    private static var helperBuildDate: Date? {
+        let file = helperURL.appendingPathComponent("Contents/MacOS/FotoschauHelper")
+        return (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    private static func startTime(of pid: pid_t) -> Date? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, UInt32(name.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
     }
 
     static func enable() {
