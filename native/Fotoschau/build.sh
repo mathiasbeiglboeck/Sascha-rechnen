@@ -60,31 +60,26 @@ codesign --force --sign "$IDENTITY" --timestamp=none --identifier de.beiglboeck.
 codesign --force --sign "$IDENTITY" --timestamp=none --identifier de.beiglboeck.fotoschau "$APP"
 codesign --verify --deep --strict "$APP"
 
-# Install: quit the running copies, replace the app, register it with Launch Services.
+# Install. Nothing that runs is stopped: an open Fotoschau has to be closed first, and the helper of the
+# old version keeps working until Fotoschau replaces it the next time it opens.
 if [[ ! -d "$DEST_DIR" || ! -w "$DEST_DIR" ]]; then
   echo "⚠︎ $DEST_DIR is not writable – installing into ~/Applications instead."
   DEST_DIR="$HOME/Applications"
   mkdir -p "$DEST_DIR"
 fi
-pkill -x FotoschauHelper 2>/dev/null || true
-pkill -x Fotoschau 2>/dev/null || true
-sleep 0.5
-rm -rf "$DEST_DIR/Fotoschau.app"
-ditto "$APP" "$DEST_DIR/Fotoschau.app"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-  -f "$DEST_DIR/Fotoschau.app" 2>/dev/null || true
-
-echo "✓ Installed $DEST_DIR/Fotoschau.app (build $NUMBER, $COMMIT)"
-codesign -dv "$DEST_DIR/Fotoschau.app" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier)=' | head -3 || true
-
-# Return in Finder (on unless switched off in Fotoschau's menu): macOS starts the login item only
-# at the next login, so start the new helper now, as Fotoschau does when it opens. Not for copies
-# installed elsewhere (their helper would take over Return in Finder).
-return_on="$(defaults read de.beiglboeck.fotoschau finderReturnOn 2>/dev/null || echo 0)"
-if [[ $return_on == 1 && ( $DEST_DIR == /Applications || $DEST_DIR == $HOME/Applications ) ]]; then
-  if open -g "$DEST_DIR/Fotoschau.app/Contents/Library/LoginItems/FotoschauHelper.app"; then
-    echo "✓ Return-in-Finder helper started"
-  else
-    echo "⚠︎ Could not start the Return-in-Finder helper: open Fotoschau once."
-  fi
+TARGET="${DEST_DIR:A}/Fotoschau.app"
+if pgrep -f "^$TARGET/Contents/MacOS/Fotoschau" > /dev/null; then
+  echo "⚠︎ Fotoschau is open. Quit it and run this again; nothing was installed."
+  exit 1
 fi
+rm -rf "$TARGET.new"
+ditto "$APP" "$TARGET.new"
+codesign --verify --deep --strict "$TARGET.new"
+rm -rf "$TARGET"
+mv "$TARGET.new" "$TARGET"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+  -f "$TARGET" 2>/dev/null || true
+
+echo "✓ Installed $TARGET (build $NUMBER, $COMMIT)"
+codesign -dv "$TARGET" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier)=' | head -3 || true
+echo "▸ Open Fotoschau once: it starts the new helper (Return in Finder, camera card)."

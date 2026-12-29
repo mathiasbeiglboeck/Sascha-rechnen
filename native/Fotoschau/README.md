@@ -65,9 +65,12 @@ Card Is Inserted“.
 - Jede Kopie wird aus der Mediathek zurückgelesen und per SHA-256 mit der Karte verglichen. Nur was gleich ist,
   gilt als importiert, und nur dann wird ein Foto mit „Import and Delete from Card“ auf der Karte gelöscht.
   Klappt etwas nicht, bleibt es auf der Karte.
-- **Videos bleiben immer auf der Karte.**
-- Was schon in der Mediathek ist, wird nicht noch einmal importiert (`imported.txt`; sonst gleicher Dateiname,
-  gleicher Aufnahmezeitpunkt, gleiche Größe bzw. Länge und dann der Vergleich).
+- **Videos bleiben immer auf der Karte.** Einmal importierte werden nicht mehr angeboten; sind nur noch solche
+  auf der Karte, kommt beim Einstecken keine Frage.
+- Was schon in der Mediathek ist, wird nicht noch einmal importiert. Fotoschau merkt sich in `imported.txt` je
+  Datei die SHA-256 und dazu Name, Größe und Datum. Was auf der Karte bleibt, erkennt es daran, ohne die Datei
+  noch einmal zu lesen; gelöscht wird nie ohne den vollen Vergleich. Anders Importiertes findet es über Name,
+  Größe bzw. Länge und Aufnahmezeit, dann entscheidet der Vergleich.
 - Fotos, die nach einem Import in der Mediathek gelöscht wurden, bleiben auf der Karte.
 - Videos, die macOS nicht abspielen kann (manche 4:2:2-Formate), werden nicht importiert, sondern gemeldet.
   Die Aufnahmezeit eines Sony-Videos kommt aus der kleinen XML-Datei daneben.
@@ -104,8 +107,8 @@ Ausschalten: Menü Fotoschau → „Open Photos with Return in Finder“. Protok
 zsh build.sh            # baut, signiert, installiert nach /Applications
 ```
 
-build.sh beendet Fotoschau und den Helfer und startet den neuen Helfer gleich wieder, wenn
-„Return im Finder“ eingeschaltet ist (macOS selbst startet ihn erst bei der nächsten Anmeldung).
+build.sh beendet nichts: Ist Fotoschau offen, installiert es nicht und sagt das. Der Helfer der alten
+Version läuft weiter, bis Fotoschau das nächste Mal geöffnet wird und ihn ersetzt.
 
 Selbsttest (ohne Tastatur, macht Bildschirmfotos der Zustände):
 

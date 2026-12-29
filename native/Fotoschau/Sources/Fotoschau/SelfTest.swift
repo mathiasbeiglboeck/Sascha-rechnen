@@ -396,6 +396,14 @@ enum SelfTest {
         _ = CGImageDestinationFinalize(destination)
     }
 
+    /// A question that is not on screen, as a picture.
+    private static func snapshot(_ alert: NSAlert, _ name: String) {
+        alert.layout()
+        guard let view = alert.window.contentView, let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: picture)
+        try? picture.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("\(name).png"))
+    }
+
     // MARK: - Photos library and camera card (with stand-ins)
 
     private static func librarySteps() -> [(TimeInterval, () -> Void)] {
@@ -580,6 +588,31 @@ enum SelfTest {
             check("import only leaves the card alone", report.photos.count == samples.count && report.videos == 1
                   && report.deleted == 0 && report.problems.isEmpty && left().count == samples.count,
                   "\(report.photos.count) photos, \(report.videos) video, \(left().count) photos on the card, \(report.problems)")
+            // Progress comes once for each file, and again for every part that is read.
+            var calls = 0
+            report = CardImporter().run(items, to: FolderDestination(folder: folder), history: history,
+                                        delete: { _ in false }) { _, _, _ in calls += 1 }
+            check("the next “Import Only” reads nothing again", report.already == items.count && calls == items.count,
+                  "\(report.already) already there, \(calls) progress calls")
+            check("a video that was imported is not offered again, photos are",
+                  CardImportController.pending(items, history).map(\.name) == items.dropLast().map(\.name), "")
+            let old = root.appendingPathComponent("imported-old.txt"), hash = try CardImporter.hash(of: video)
+            try Data("\(hash) C0001.MP4\n".utf8).write(to: old)
+            let known = ImportHistory(fileURL: old)
+            report = CardImporter().run(items.filter(\.isVideo), to: FolderDestination(folder: folder), history: known,
+                                        delete: { _ in false }) { _, _, _ in }
+            check("a video with another date is recognised by its content, and then by its name",
+                  report.already == 1 && CardImportController.pending(items, known).allSatisfy { !$0.isVideo }, "")
+
+            let question = CardImportController.question(items, earlier: 2, card: "Untitled", isReadOnly: false).alert
+            snapshot(question, "30-card-question")
+            check("the question about the card has no default button",
+                  question.buttons.map(\.title) == ["Import and Delete from Card", "Import Only", "Cancel"]
+                  && question.buttons[0].keyEquivalent.isEmpty && question.buttons[1].keyEquivalent.isEmpty,
+                  question.messageText + " " + question.informativeText)
+            let locked = CardImportController.question(items, earlier: 0, card: "Untitled", isReadOnly: true).alert
+            snapshot(locked, "31-card-locked")
+            check("a write-protected card: only import", locked.buttons.map(\.title) == ["Import Only", "Cancel"], locked.informativeText)
 
             history = ImportHistory(fileURL: root.appendingPathComponent("imported-\(round).txt"))
             try Data("x".utf8).write(to: folder.appendingPathComponent(first))

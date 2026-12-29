@@ -137,7 +137,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
                 HelperService.openAccessibilitySettings()
             }
         } else if status.automation == "denied" {
-            show("⚠️", "Fotoschau may not ask Finder for the selection: under Privacy & Security → Automation, switch on “Finder” below “Fotoschau”.",
+            show("⚠️", "Fotoschau may not ask Finder for the selection: under Privacy & Security → Automation, switch on “Finder” below “Fotoschau” or “Fotoschau Helper”.",
                  button: "Open Settings") {
                 HelperService.openAutomationSettings()
             }

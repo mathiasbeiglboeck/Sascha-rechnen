@@ -11,6 +11,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     private var lastWake = Date.distantPast
     /// True while Finder is asked again after "The Finder is busy" (one Return at a time).
     private var askingFinderAgain = false
+    private var isCheckingAutomation = false
     /// How often Finder is asked for the selection while it answers "busy", and how far apart.
     private static let busyTries = 5
     private static let busyPause: TimeInterval = 0.3
@@ -93,7 +94,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     private func cardInserted() {
         guard isPrimary,
               UserDefaults(suiteName: "de.beiglboeck.fotoschau")?.bool(forKey: "cardPromptOff") != true,
-              NSRunningApplication.runningApplications(withBundleIdentifier: "de.beiglboeck.fotoschau").isEmpty else { return }
+              !Self.fotoschauIsOpen else { return }
         HelperLog.write("Camera card inserted – opening Fotoschau.")
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.arguments = ["--card"]
@@ -141,7 +142,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
                 if keyTap.start() {
                     tapFailures = 0
                     HelperLog.write("Return key watcher on.")
-                    checkFinderAutomation()
+                    checkFinderAutomation(ask: true)
                 } else {
                     tapFailures += 1
                     if tapFailures == 1 || tapFailures % 30 == 0 {
@@ -157,14 +158,19 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         status.trusted = trusted
         status.tapActive = keyTap.isRunning
         status.publish()
+        // Fotoschau's window tells how to switch it on: notice when that was done.
+        if keyTap.isRunning && status.automation == "denied" && Self.fotoschauIsOpen { checkFinderAutomation(ask: false) }
     }
 
-    /// Asks "Fotoschau Helper wants to control Finder" right away, not at the first Return.
-    private func checkFinderAutomation() {
+    /// `ask`: "Fotoschau Helper wants to control Finder" right away, not at the first Return.
+    private func checkFinderAutomation(ask: Bool) {
+        guard !isCheckingAutomation else { return }
+        isCheckingAutomation = true
         DispatchQueue.global(qos: .utility).async {
-            let answer = FinderBridge.automationPermission(ask: true)
+            let answer = FinderBridge.automationPermission(ask: ask)
             DispatchQueue.main.async {
-                HelperLog.write("Finder automation: \(answer)")
+                self.isCheckingAutomation = false
+                if ask || answer != HelperStatus.shared.automation { HelperLog.write("Finder automation: \(answer)") }
                 HelperStatus.shared.automation = answer
                 HelperStatus.shared.publish()
             }
@@ -265,6 +271,10 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    private static var fotoschauIsOpen: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "de.beiglboeck.fotoschau").isEmpty
     }
 
     private static var fotoschauIsInFront: Bool {
