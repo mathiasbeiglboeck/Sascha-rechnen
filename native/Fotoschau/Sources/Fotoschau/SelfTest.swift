@@ -636,6 +636,19 @@ enum SelfTest {
             check("a disk with camera folders (a backup): nothing can be deleted from it",
                   disk.buttons.map(\.title) == ["Import Only", "Cancel"], disk.informativeText)
 
+            var done = CardImporter.Report()
+            done.photos = ["1", "2"]
+            done.videos = 1
+            done.deleted = 3
+            let result = CardImportController.result(done, deletes: true, automatic: true, isEjected: true)
+            snapshot(result, "32-result")
+            check("the result when the card was emptied and ejected", result.buttons.map(\.title) == ["OK", "Show Photos"],
+                  result.messageText + " " + result.informativeText)
+            done.problems = ["C0001.MP4: test"]
+            let half = CardImportController.result(done, deletes: true, automatic: true, isEjected: false)
+            check("the result when something stayed on the card",
+                  half.buttons.map(\.title) == ["Eject Card", "Eject and Show Photos", "Leave Card In"], half.informativeText)
+
             var report = try run(FolderDestination(folder: folder), history, delete: false)
             check("import only leaves the card alone", report.photos.count == samples.count && report.videos == 1
                   && report.deleted == 0 && report.problems.isEmpty && left().count == all && sonyFiles().count == 5,

@@ -58,8 +58,9 @@ Beim ersten Mal fragt macOS, ob Fotoschau auf die Fotos zugreifen darf.
 
 Steckt Mathias seine Sony A7C II per USB-Kabel an, öffnet der Helfer Fotoschau, die neuen Fotos und Videos
 kommen ohne Frage in die Mediathek, und was dort nachweislich identisch liegt, wird auf der Karte gelöscht
-(Entscheidung von Mathias, 29.12.2026). Am Ende steht da, was importiert und was gelöscht wurde. Ist die Karte
-leer, geht Fotoschau gleich wieder zu.
+(Entscheidung von Mathias, 29.12.2026). Am Ende steht da, was importiert und was gelöscht wurde. Ist dann nichts
+mehr auf der Karte, ist sie auch schon ausgeworfen, und die Kamera kann ab. War die Karte von Anfang an leer,
+geht Fotoschau gleich wieder zu.
 
 An der Kamera muss „MSC“ gewählt sein, nicht „MTP“ (fest einstellen: MENU → Setup → USB → USB Connection Mode →
 MassStorage(MSC), dann fragt sie nicht jedes Mal). Fotoschau merkt sich die USB-Seriennummer der ersten A7C II;

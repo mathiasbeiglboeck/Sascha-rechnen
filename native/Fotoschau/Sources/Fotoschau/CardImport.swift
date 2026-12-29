@@ -78,25 +78,35 @@ struct CameraCard {
 
     /// Blocking: call off the main thread. nil: the card or the cable can be pulled out.
     func eject() -> Error? {
+        func volumes() -> [URL] {
+            FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? []
+        }
+        func isRoot(_ volume: URL) -> Bool { volume.standardizedFileURL.path == root.standardizedFileURL.path }
         func unmount(_ volume: URL, _ options: FileManager.UnmountOptions) -> Error? {
             let result = Box<Error?>(PhotoLibrary.LibraryError.failed("It did not answer.")), finished = DispatchSemaphore(value: 0)
             FileManager.default.unmountVolume(at: volume, options: options) { error in
                 result.value = error
                 finished.signal()
             }
-            _ = finished.wait(timeout: .now() + 60)
+            _ = finished.wait(timeout: .now() + 20)
             return result.value
         }
         // A Sony on the cable also shows a small read-only disk of its own (PMHOME). If that one stays, macOS
         // complains when the cable is pulled out.
         if let serial = USBDevice(volume: root)?.serial {
-            for volume in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? []
-            where volume.standardizedFileURL.path != root.standardizedFileURL.path
-                && CameraCard(root: volume).isReadOnly && USBDevice(volume: volume)?.serial == serial {
+            for volume in volumes() where !isRoot(volume) && CameraCard(root: volume).isReadOnly
+                && USBDevice(volume: volume)?.serial == serial {
                 _ = unmount(volume, [.withoutUI])
             }
         }
-        return unmount(root, [.allPartitionsAndEjectDisk, .withoutUI])
+        var problem: Error?
+        for attempt in 0..<4 {
+            // Right after the import a file may still be open somewhere.
+            if attempt > 0 { Thread.sleep(forTimeInterval: 1) }
+            problem = unmount(root, [.allPartitionsAndEjectDisk, .withoutUI])
+            if problem == nil || !volumes().contains(where: isRoot) { return nil }
+        }
+        return problem
     }
 
     /// All photos, then all videos, each ordered by name.
@@ -640,6 +650,11 @@ final class CardImportController {
                                       delete: deletes) { number, name, fraction in
                 DispatchQueue.main.async { panel.update("\(number + 1) of \(items.count)   \(name)", fraction: fraction) }
             }
+            // Nothing is left on the card: eject it, then the camera can be unplugged right away. (Not otherwise:
+            // should the camera show its card again after that, the import must not start over and over.)
+            let isEmptied = automatic && report.deleted == items.count
+            if isEmptied { DispatchQueue.main.async { panel.finish("Ejecting the card …") } }
+            let isEjected = isEmptied && card.eject() == nil
             DispatchQueue.main.async {
                 ProcessInfo.processInfo.endActivity(activity)
                 // Nothing to tell: say so for a moment, there is nothing to click.
@@ -653,14 +668,14 @@ final class CardImportController {
                     return
                 }
                 panel.close()
-                self.show(report, card, deletes: deletes, automatic: automatic, finish)
+                self.show(report, card, deletes: deletes, automatic: automatic, isEjected: isEjected, finish)
             }
         }
     }
 
-    private func show(_ report: CardImporter.Report, _ card: CameraCard, deletes: Bool, automatic: Bool,
-                      _ finish: @escaping ([String]?) -> Void) {
-        let new = Self.count(report.photos.count, report.videos)
+    /// What was imported and what was deleted. `isEjected`: that happened already, only unplugging is left.
+    static func result(_ report: CardImporter.Report, deletes: Bool, automatic: Bool, isEjected: Bool) -> NSAlert {
+        let new = count(report.photos.count, report.videos)
         var lines = [new.isEmpty ? "Nothing new was imported." : "\(new) imported and compared."]
         if report.already > 0 { lines.append("\(report.already) already in your library.") }
         if deletes {
@@ -676,23 +691,31 @@ final class CardImportController {
         if report.deleted > 0 && !automatic {
             lines.append("\nIf the camera reports a problem with its image database: “Recover Image DB” in its menu. That deletes no photos or videos.")
         }
+        if isEjected { lines.append("\nYou can unplug the camera now.") }
         let alert = NSAlert()
         alert.alertStyle = report.problems.isEmpty ? .informational : .warning
         alert.messageText = report.stopped ? "Import stopped" : "Import finished"
         alert.informativeText = lines.joined(separator: "\n")
-        alert.addButton(withTitle: "Eject Card")
-        if !report.photos.isEmpty { alert.addButton(withTitle: "Eject and Show Photos") }
-        alert.addButton(withTitle: "Leave Card In")
+        alert.addButton(withTitle: isEjected ? "OK" : "Eject Card")
+        if !report.photos.isEmpty { alert.addButton(withTitle: isEjected ? "Show Photos" : "Eject and Show Photos") }
+        if !isEjected { alert.addButton(withTitle: "Leave Card In") }
+        return alert
+    }
+
+    private func show(_ report: CardImporter.Report, _ card: CameraCard, deletes: Bool, automatic: Bool,
+                      isEjected: Bool, _ finish: @escaping ([String]?) -> Void) {
+        let alert = Self.result(report, deletes: deletes, automatic: automatic, isEjected: isEjected)
         let choice = Self.title(alert.runModal(), alert)
+        let shown = choice.hasSuffix("Show Photos") ? report.photos : nil
         guard choice.hasPrefix("Eject") else {
-            finish(nil)
+            finish(shown)
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let problem = card.eject()
             DispatchQueue.main.async {
                 if let problem { self.message("The card could not be ejected", problem.localizedDescription) }
-                finish(choice == "Eject and Show Photos" ? report.photos : nil)
+                finish(shown)
             }
         }
     }
