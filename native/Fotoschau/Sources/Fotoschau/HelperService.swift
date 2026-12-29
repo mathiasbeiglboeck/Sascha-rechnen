@@ -36,6 +36,11 @@ enum HelperService {
         }
     }
 
+    /// True while the old helper is gone and the new one not started yet. Quitting then would leave the Mac
+    /// without a helper, so Fotoschau waits for `onReplaced`.
+    private(set) static var isReplacing = false
+    static var onReplaced: (() -> Void)?
+
     /// After an update the helper of the old version keeps running if macOS started it at login. It
     /// makes room for the new one; otherwise the new one would leave the work to it and quit.
     private static func replaceOutdatedHelper() {
@@ -47,13 +52,17 @@ enum HelperService {
             ensureRunning()
             return
         }
+        isReplacing = true
         outdated.forEach { $0.terminate() }
         waitUntilGone(outdated, tries: 25)
     }
 
     private static func waitUntilGone(_ apps: [NSRunningApplication], tries: Int) {
         guard tries > 0, apps.contains(where: { !$0.isTerminated }) else {
-            ensureRunning()
+            ensureRunning {
+                isReplacing = false
+                onReplaced?()
+            }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { waitUntilGone(apps, tries: tries - 1) }
@@ -98,13 +107,17 @@ enum HelperService {
 
     /// Starts the helper now (also when macOS did not accept it as a login item:
     /// then it runs from the moment Fotoschau is opened).
-    static func ensureRunning() {
-        guard isOn, !isRunning else { return }
+    static func ensureRunning(then done: @escaping () -> Void = {}) {
+        guard isOn, !isRunning else {
+            done()
+            return
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.addsToRecentItems = false
         NSWorkspace.shared.openApplication(at: helperURL, configuration: configuration) { _, error in
             if let error { NSLog("Fotoschau: could not start the helper: \(error.localizedDescription)") }
+            DispatchQueue.main.async(execute: done)
         }
     }
 

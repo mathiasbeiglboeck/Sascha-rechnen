@@ -68,15 +68,24 @@ if [[ ! -d "$DEST_DIR" || ! -w "$DEST_DIR" ]]; then
   mkdir -p "$DEST_DIR"
 fi
 TARGET="${DEST_DIR:A}/Fotoschau.app"
-if pgrep -f "^$TARGET/Contents/MacOS/Fotoschau" > /dev/null; then
-  echo "⚠︎ Fotoschau is open. Quit it and run this again; nothing was installed."
-  exit 1
-fi
+trap 'rm -rf "$WORK" "$TARGET.new"' EXIT
+stop_if_open() {
+  if pgrep -f "^$TARGET/Contents/MacOS/Fotoschau" > /dev/null; then
+    echo "⚠︎ Fotoschau is open. Quit it and run this again; nothing was installed."
+    exit 1
+  fi
+}
+stop_if_open
 rm -rf "$TARGET.new"
 ditto "$APP" "$TARGET.new"
 codesign --verify --deep --strict "$TARGET.new"
-rm -rf "$TARGET"
-mv "$TARGET.new" "$TARGET"
+stop_if_open      # copying and checking took a moment
+if [[ -e "$TARGET" ]]; then mv "$TARGET" "$WORK/old.app"; fi
+if ! mv "$TARGET.new" "$TARGET"; then
+  if [[ -e "$WORK/old.app" ]]; then mv "$WORK/old.app" "$TARGET"; fi
+  echo "⚠︎ Could not replace $TARGET; the old version is back."
+  exit 1
+fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
   -f "$TARGET" 2>/dev/null || true
 

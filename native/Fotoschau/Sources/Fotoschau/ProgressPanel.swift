@@ -35,6 +35,7 @@ final class ProgressPanel: NSObject {
         ])
         window.center()
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()       // the camera may be connected while another app is in front
     }
 
     func update(_ text: String, fraction: Double) {

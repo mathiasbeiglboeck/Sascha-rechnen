@@ -56,9 +56,15 @@ struct CameraCard {
         (try? root.resourceValues(forKeys: [.volumeIsRemovableKey]))?.volumeIsRemovable ?? false
     }
 
-    /// The lock switch of the card is on.
-    var isReadOnly: Bool {
+    private var isReadOnly: Bool {
         (try? root.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly ?? false
+    }
+
+    /// Why nothing may be deleted from it; nil when it may.
+    var keepsFiles: String? {
+        if !isRemovable { return "“\(name)” is a disk, not a camera card, so nothing is deleted from it." }
+        if isReadOnly { return "The card is write-protected (its small lock switch), so everything stays on it." }
+        return nil
     }
 
     /// Cards in the Mac, real ones first. Reads the disks: call off the main thread.
@@ -68,6 +74,29 @@ struct CameraCard {
             .filter { $0.path.hasPrefix("/Volumes/") && isCard($0) }
             .map { CameraCard(root: $0) }
         return cards.filter(\.isRemovable) + cards.filter { !$0.isRemovable }
+    }
+
+    /// Blocking: call off the main thread. nil: the card or the cable can be pulled out.
+    func eject() -> Error? {
+        func unmount(_ volume: URL, _ options: FileManager.UnmountOptions) -> Error? {
+            let result = Box<Error?>(PhotoLibrary.LibraryError.failed("It did not answer.")), finished = DispatchSemaphore(value: 0)
+            FileManager.default.unmountVolume(at: volume, options: options) { error in
+                result.value = error
+                finished.signal()
+            }
+            _ = finished.wait(timeout: .now() + 60)
+            return result.value
+        }
+        // A Sony on the cable also shows a small read-only disk of its own (PMHOME). If that one stays, macOS
+        // complains when the cable is pulled out.
+        if let serial = USBDevice(volume: root)?.serial {
+            for volume in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? []
+            where volume.standardizedFileURL.path != root.standardizedFileURL.path
+                && CameraCard(root: volume).isReadOnly && USBDevice(volume: volume)?.serial == serial {
+                _ = unmount(volume, [.withoutUI])
+            }
+        }
+        return unmount(root, [.allPartitionsAndEjectDisk, .withoutUI])
     }
 
     /// All photos, then all videos, each ordered by name.
@@ -453,7 +482,7 @@ struct USBDevice {
 
     /// Mathias' own camera: the first Sony A7C II that was connected. From then on only its serial number counts.
     var isOwnCamera: Bool {
-        let key = "ownCamera", defaults = UserDefaults.standard
+        let key = "ownCamera", defaults = CardAction.settings
         if let own = defaults.string(forKey: key) { return own == serial }
         guard name.contains("ILCE-7CM2") else { return false }
         defaults.set(serial, forKey: key)
@@ -462,17 +491,19 @@ struct USBDevice {
 }
 
 /// What happens when a camera or a card is connected (menu Fotoschau). Without asking only for Mathias' own
-/// camera on the USB cable; cards, sticks and other cameras are always asked about.
+/// camera on the USB cable; cards, sticks and other cameras are always asked about. That his camera's card is
+/// emptied without asking, once each copy was compared, is his decision of 29 December 2026.
 enum CardAction: String, CaseIterable {
     case ask, importOnly, importAndDelete, nothing
 
     /// Also read by the helper, which opens Fotoschau when a card is inserted.
     private static let key = "cardAction"
+    /// Another place in the self-test.
+    static var settings = UserDefaults.standard
 
-    /// Deleting without asking is off until Mathias switches it on.
     static var current: CardAction {
-        get { UserDefaults.standard.string(forKey: key).flatMap { CardAction(rawValue: $0) } ?? .importOnly }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+        get { settings.string(forKey: key).flatMap { CardAction(rawValue: $0) } ?? .importAndDelete }
+        set { settings.set(newValue.rawValue, forKey: key) }
     }
 
     var title: String {
@@ -502,7 +533,13 @@ final class CardImportController {
     /// `volume`: which one, if known.
     /// `onDone(ids)`: the imported photos should be shown; nil: nothing to show.
     func start(automatic: Bool, volume: URL? = nil, onDone: @escaping ([String]?) -> Void) {
-        guard !isBusy else { return }
+        guard !isBusy else {
+            // Another one is being imported or a message is open: this card comes after that.
+            if automatic {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.start(automatic: true, volume: volume, onDone: onDone) }
+            }
+            return
+        }
         isBusy = true
         let finish: ([String]?) -> Void = { [weak self] ids in
             self?.isBusy = false
@@ -518,7 +555,7 @@ final class CardImportController {
             DispatchQueue.main.async {
                 guard let card, let items else {
                     if !automatic {
-                        self.message("No camera card found", "Insert the memory card, or connect the camera with a USB cable and choose “MSC” on it (not “MTP”). Then try again.")
+                        self.message("No camera card found", "Insert the memory card, or connect the camera with a USB cable and choose “MSC” on it (not “MTP”). If it is connected already, disconnect it and connect it once more.")
                     }
                     finish(nil)
                     return
@@ -533,7 +570,7 @@ final class CardImportController {
                     finish(nil)
                 case .success(let items):
                     if automatic, let deletes = CardAction.deletesUnasked(device) {
-                        self.run(card, items, deletes: deletes && !card.isReadOnly, automatic: true, finish)
+                        self.run(card, items, deletes: deletes && card.keepsFiles == nil, automatic: true, finish)
                     } else {
                         self.ask(card, items, finish)
                     }
@@ -548,22 +585,18 @@ final class CardImportController {
         return parts.compactMap { $0 }.joined(separator: " and ")
     }
 
-    /// The question before the import, with a checkbox for the videos.
-    static func question(_ items: [CardItem], card: String, isReadOnly: Bool) -> (alert: NSAlert, withVideos: NSButton) {
+    /// The question before the import, with a checkbox for the videos. `keepsFiles`: why nothing may be deleted.
+    static func question(_ items: [CardItem], card: String, keepsFiles: String?) -> (alert: NSAlert, withVideos: NSButton) {
         let photos = items.filter { !$0.isVideo }, videos = items.filter(\.isVideo)
-        var text = "They go into your Photos library; what is already there is not imported again. Each copy is read back and compared with the card."
-        text += isReadOnly
-            ? "\n\nThe card is write-protected (its small lock switch), so everything stays on it."
-            : "\n\n“Import and Delete” deletes each photo and video from the card once its copy is safe. That can't be undone."
-
         let alert = NSAlert()
         alert.messageText = "Import \(count(photos.count, videos.count)) from “\(card)”?"
-        alert.informativeText = text
+        alert.informativeText = "They go into your Photos library; what is already there is not imported again. Each copy is read back and compared.\n\n"
+            + (keepsFiles ?? "“Import and Delete” deletes each photo and video from the card once its copy is safe. That can't be undone.")
         let size = ByteCountFormatter.string(fromByteCount: videos.reduce(0) { $0 + $1.size }, countStyle: .file)
         let withVideos = NSButton(checkboxWithTitle: "Include \(count(0, videos.count)) (\(size))", target: nil, action: nil)
         withVideos.state = .on
         if !videos.isEmpty && !photos.isEmpty { alert.accessoryView = withVideos }
-        if !isReadOnly { alert.addButton(withTitle: "Import and Delete from Card") }
+        if keepsFiles == nil { alert.addButton(withTitle: "Import and Delete from Card") }
         alert.addButton(withTitle: "Import Only")
         alert.addButton(withTitle: "Cancel")
         // Only a click: the question may pop up while something is being typed.
@@ -572,8 +605,8 @@ final class CardImportController {
     }
 
     private func ask(_ card: CameraCard, _ items: [CardItem], _ finish: @escaping ([String]?) -> Void) {
-        NSApp.activate()
-        let (alert, withVideos) = Self.question(items, card: card.name, isReadOnly: card.isReadOnly)
+        Self.comeForward()
+        let (alert, withVideos) = Self.question(items, card: card.name, keepsFiles: card.keepsFiles)
         let choice = Self.title(alert.runModal(), alert)
         guard choice != "Cancel" else {
             finish(nil)
@@ -597,7 +630,7 @@ final class CardImportController {
 
     private func importItems(_ card: CameraCard, _ items: [CardItem], deletes: Bool, automatic: Bool,
                              _ finish: @escaping ([String]?) -> Void) {
-        NSApp.activate()
+        Self.comeForward()
         let importer = CardImporter()
         // Videos can take a while: the Mac must not go to sleep meanwhile.
         let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Importing from the camera card")
@@ -620,12 +653,12 @@ final class CardImportController {
                     return
                 }
                 panel.close()
-                self.show(report, card, deletes: deletes, finish)
+                self.show(report, card, deletes: deletes, automatic: automatic, finish)
             }
         }
     }
 
-    private func show(_ report: CardImporter.Report, _ card: CameraCard, deletes: Bool,
+    private func show(_ report: CardImporter.Report, _ card: CameraCard, deletes: Bool, automatic: Bool,
                       _ finish: @escaping ([String]?) -> Void) {
         let new = Self.count(report.photos.count, report.videos)
         var lines = [new.isEmpty ? "Nothing new was imported." : "\(new) imported and compared."]
@@ -640,7 +673,7 @@ final class CardImportController {
             lines.append("\nNot imported or not deleted because of a problem (all still on the card): \(report.problems.count)")
             lines += report.problems.prefix(5)
         }
-        if report.deleted > 0 {
+        if report.deleted > 0 && !automatic {
             lines.append("\nIf the camera reports a problem with its image database: “Recover Image DB” in its menu. That deletes no photos or videos.")
         }
         let alert = NSAlert()
@@ -651,14 +684,23 @@ final class CardImportController {
         if !report.photos.isEmpty { alert.addButton(withTitle: "Eject and Show Photos") }
         alert.addButton(withTitle: "Leave Card In")
         let choice = Self.title(alert.runModal(), alert)
-        if choice.hasPrefix("Eject") {
-            do {
-                try NSWorkspace.shared.unmountAndEjectDevice(at: card.root)
-            } catch {
-                message("The card could not be ejected", error.localizedDescription)
+        guard choice.hasPrefix("Eject") else {
+            finish(nil)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let problem = card.eject()
+            DispatchQueue.main.async {
+                if let problem { self.message("The card could not be ejected", problem.localizedDescription) }
+                finish(choice == "Eject and Show Photos" ? report.photos : nil)
             }
         }
-        finish(choice == "Eject and Show Photos" ? report.photos : nil)
+    }
+
+    /// Also when Fotoschau is hidden (⌘H): the camera was just connected.
+    private static func comeForward() {
+        NSApp.unhide(nil)
+        NSApp.activate()
     }
 
     private static func title(_ response: NSApplication.ModalResponse, _ alert: NSAlert) -> String {
@@ -667,7 +709,7 @@ final class CardImportController {
     }
 
     private func message(_ title: String, _ text: String) {
-        NSApp.activate()
+        Self.comeForward()
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text

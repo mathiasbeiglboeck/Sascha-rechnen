@@ -78,7 +78,8 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             // After sleep macOS mounts a card again that was in the Mac all the time: no question then.
             guard let self, Date().timeIntervalSince(self.lastWake) > 20,
                   let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
-            // Not on the main thread: macOS may first ask whether the helper may look at the card.
+            // Only whether the folders are there. What is in them reads Fotoschau: it has the permission for
+            // cards, the helper would have to ask for its own.
             DispatchQueue.global(qos: .userInitiated).async {
                 let removable = (try? volume.resourceValues(forKeys: [.volumeIsRemovableKey]))?.volumeIsRemovable ?? false
                 let isCard = ["DCIM", "PRIVATE/M4ROOT"].contains {

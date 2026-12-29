@@ -56,21 +56,27 @@ Beim ersten Mal fragt macOS, ob Fotoschau auf die Fotos zugreifen darf.
 
 ## Kamera und Speicherkarte
 
-Steckt Mathias seine Sony A7C II per USB-Kabel an, öffnet der Helfer Fotoschau, und die neuen Fotos und Videos
-kommen ohne Frage in die Mediathek. An der Kamera muss „MSC“ gewählt sein, nicht „MTP“ (fest einstellen: MENU →
-Setup → USB → USB Connection Mode → MassStorage(MSC), dann fragt sie nicht jedes Mal). Fotoschau merkt sich die
-USB-Seriennummer der ersten A7C II; nur diese eine Kamera zählt. Bei allen anderen Kameras, Speicherkarten und
-USB-Sticks mit Kamera-Ordnern fragt es vorher. Von Hand geht es mit ⌘I, dann fragt es immer.
+Steckt Mathias seine Sony A7C II per USB-Kabel an, öffnet der Helfer Fotoschau, die neuen Fotos und Videos
+kommen ohne Frage in die Mediathek, und was dort nachweislich identisch liegt, wird auf der Karte gelöscht
+(Entscheidung von Mathias, 29.12.2026). Am Ende steht da, was importiert und was gelöscht wurde. Ist die Karte
+leer, geht Fotoschau gleich wieder zu.
 
-Menü Fotoschau → „When a Camera Is Connected“: fragen, von der Sony ohne Frage importieren (Voreinstellung), von
-der Sony ohne Frage importieren und auf der Karte löschen, oder nichts tun. Löschen ohne Frage ist aus, bis
-Mathias es einschaltet.
+An der Kamera muss „MSC“ gewählt sein, nicht „MTP“ (fest einstellen: MENU → Setup → USB → USB Connection Mode →
+MassStorage(MSC), dann fragt sie nicht jedes Mal). Fotoschau merkt sich die USB-Seriennummer der ersten A7C II;
+nur diese eine Kamera zählt. Bei allen anderen Kameras, Speicherkarten und USB-Sticks mit Kamera-Ordnern fragt
+es vorher. Von Hand geht es mit ⌘I, dann fragt es immer.
+
+Menü Fotoschau → „When a Camera Is Connected“: fragen, von der Sony ohne Frage importieren, von der Sony ohne
+Frage importieren und auf der Karte löschen (Voreinstellung), oder nichts tun.
 
 - Fotos kommen aus `DCIM`, Videos aus `DCIM` und bei Sony aus `PRIVATE/M4ROOT/CLIP` (die kleinen Proxy-Kopien
   in `SUB` nicht). Ein Häkchen in der Frage lässt die Videos weg; ihre Größe steht daneben.
 - Jede Kopie wird aus der Mediathek zurückgelesen und per SHA-256 mit der Karte verglichen. Nur was gleich ist,
   gilt als importiert, und nur dann löscht „Import and Delete from Card“ das Foto oder Video auf der Karte.
-  Klappt etwas nicht, bleibt es auf der Karte.
+  Klappt etwas nicht, bleibt es auf der Karte. Von einer Festplatte mit Kamera-Ordnern (etwa einer Sicherung)
+  und von einem Netzlaufwerk löscht Fotoschau nie.
+- Meldet die Kamera danach ein Problem mit ihrer Bilddatenbank: „Recover Image DB“ im Kameramenü, das löscht
+  keine Fotos oder Videos.
 - Mit einem Sony-Video verschwinden auch seine Begleitdateien (Beschreibung `C0001M01.XML`, Vorschaubild, Proxy).
 - Was schon in der Mediathek ist, wird nicht noch einmal importiert. Fotoschau merkt sich in `imported.txt` je
   Datei die SHA-256 und dazu Name, Größe und Datum. Was auf der Karte bleibt („Import Only“), erkennt es daran,

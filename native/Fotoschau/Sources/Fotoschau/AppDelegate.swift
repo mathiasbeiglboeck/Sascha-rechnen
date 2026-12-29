@@ -28,13 +28,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // After sleep macOS mounts a card again that was in the Mac all the time: no question then.
             guard let self, CardAction.current != .nothing, Date().timeIntervalSince(self.lastWake) > 20,
                   let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
-            self.importCard(automatic: true, volume: volume)
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard CameraCard(root: volume).isRemovable, CameraCard.isCard(volume) else { return }
+                DispatchQueue.main.async { self.importCard(automatic: true, volume: volume) }
+            }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.lastWake = Date() }
         // The helper opened Fotoschau because a camera or a card was connected ("--card=/Volumes/Untitled").
         if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--card") }) {
+            openedForCard = true
             importCard(automatic: true, volume: argument.split(separator: "=", maxSplits: 1).dropFirst().first
                 .map { URL(fileURLWithPath: String($0), isDirectory: true) })
             return
@@ -63,14 +67,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     // MARK: - Photos library and camera card
 
     private var lastWake = Date.distantPast
+    /// Opened by the helper for a card, nothing else was shown since: quits when the import is over.
+    private var openedForCard = false
 
     private func importCard(automatic: Bool, volume: URL? = nil) {
         CardImportController.shared.start(automatic: automatic, volume: volume) { [weak self] ids in
             guard let self else { return }
             if let ids {
                 self.showLibrary(PhotoLibrary.shared.assets(withIDs: ids).map(PhotoLibrary.shared.photo(for:)), title: "Imported")
-            } else if !NSApp.windows.contains(where: { $0.isVisible || $0.isMiniaturized }) {
-                NSApp.terminate(nil)        // it was only opened for the card
+            } else if self.openedForCard && !NSApp.windows.contains(where: { $0.isVisible || $0.isMiniaturized }) {
+                NSApp.terminate(nil)
             }
         }
     }
@@ -175,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func show(_ load: (ViewerWindowController) -> Void) {
+        openedForCard = false
         let controller: ViewerWindowController
         if let viewer {
             controller = viewer
@@ -193,6 +200,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // Closing a progress window must not end the app before its result is shown.
         !isSelfTest && !CardImportController.shared.isBusy && cleanupScan == nil
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard HelperService.isReplacing else { return .terminateNow }
+        // Not .terminateLater: called from a block on the main queue it would block the ones that replace the helper.
+        HelperService.onReplaced = { NSApp.terminate(nil) }
+        return .terminateCancel
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {

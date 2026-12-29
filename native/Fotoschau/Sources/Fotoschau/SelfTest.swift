@@ -537,20 +537,28 @@ enum SelfTest {
         guard finished.wait(timeout: .now() + 20) == .success, writer.status == .completed else { throw writer.error ?? failed }
     }
 
-    /// Without asking only Mathias' own camera on the USB cable, and nothing is deleted unless he switched it on.
+    /// Without asking only Mathias' own camera on the USB cable.
     private static func cardActionChecks() {
-        for key in ["cardAction", "ownCamera"] { UserDefaults.standard.removeObject(forKey: key) }     // put back in finish()
+        // Settings of its own: a test that breaks off must not leave a made-up camera behind as Mathias' own.
+        let name = "de.beiglboeck.fotoschau.selftest"
+        guard let settings = UserDefaults(suiteName: name) else { return check("settings for the camera test", false, "") }
+        settings.removePersistentDomain(forName: name)
+        CardAction.settings = settings
+        defer {
+            CardAction.settings = .standard
+            settings.removePersistentDomain(forName: name)
+        }
         let own = USBDevice(name: "ILCE-7CM2", serial: "A1"), same = USBDevice(name: "ILCE-7CM2", serial: "B2")
         let stick = USBDevice(name: "Flash Disk", serial: "C3")
         check("a USB stick is never imported without asking", CardAction.deletesUnasked(stick) == nil, "")
-        check("the Sony A7C II is imported without asking, but not deleted from the card",
-              CardAction.deletesUnasked(own) == false, "\(CardAction.current)")
+        check("the card of the own Sony A7C II is imported and emptied without asking",
+              CardAction.deletesUnasked(own) == true, "\(CardAction.current)")
         check("another Sony A7C II, a stick and a card in the Mac's slot: ask",
               CardAction.deletesUnasked(same) == nil && CardAction.deletesUnasked(stick) == nil && CardAction.deletesUnasked(nil) == nil
               && USBDevice(volume: URL(fileURLWithPath: "/")) == nil, "")
-        CardAction.current = .importAndDelete
-        check("deleting without asking only when switched on, and only for the own camera",
-              CardAction.deletesUnasked(own) == true && CardAction.deletesUnasked(same) == nil && CardAction.deletesUnasked(nil) == nil, "")
+        CardAction.current = .importOnly
+        check("“Import Without Asking” deletes nothing, and only the own camera is not asked about",
+              CardAction.deletesUnasked(own) == false && CardAction.deletesUnasked(same) == nil && CardAction.deletesUnasked(nil) == nil, "")
         CardAction.current = .ask
         check("“Ask What to Do” asks also about the own camera", CardAction.deletesUnasked(own) == nil, "")
     }
@@ -617,15 +625,16 @@ enum SelfTest {
                   CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3600.5))
                   && !CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3607)), "")
 
-            let question = CardImportController.question(items, card: "Untitled", isReadOnly: false).alert
+            let question = CardImportController.question(items, card: "Untitled", keepsFiles: nil).alert
             snapshot(question, "30-card-question")
             check("the question about the card has no default button",
                   question.buttons.map(\.title) == ["Import and Delete from Card", "Import Only", "Cancel"]
                   && question.buttons[0].keyEquivalent.isEmpty && question.buttons[1].keyEquivalent.isEmpty,
                   question.messageText + " " + question.informativeText)
-            let locked = CardImportController.question(items, card: "Untitled", isReadOnly: true).alert
-            snapshot(locked, "31-card-locked")
-            check("a write-protected card: only import", locked.buttons.map(\.title) == ["Import Only", "Cancel"], locked.informativeText)
+            let disk = CardImportController.question(items, card: "Backup", keepsFiles: card.keepsFiles).alert
+            snapshot(disk, "31-disk-question")
+            check("a disk with camera folders (a backup): nothing can be deleted from it",
+                  disk.buttons.map(\.title) == ["Import Only", "Cancel"], disk.informativeText)
 
             var report = try run(FolderDestination(folder: folder), history, delete: false)
             check("import only leaves the card alone", report.photos.count == samples.count && report.videos == 1
