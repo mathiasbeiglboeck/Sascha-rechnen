@@ -4,10 +4,12 @@ import Vision
 
 /// How an image is judged. Works on any CGImage, so the self-test can check it.
 enum PhotoJudge {
-    /// Below this even the sharpest part of the photo is soft.
-    static let blurLimit: Float = 60
-    /// Feature-print distance (revision 2) below which two photos count as nearly the same.
-    static let similarLimit: Float = 0.35
+    /// Below this even the sharpest part of the photo is soft. (Measured: sharp photos 69 and more,
+    /// clearly blurred copies at most 4.)
+    static let blurLimit: Float = 25
+    /// Feature-print distance (revision 2) below which two photos of one series count as nearly the
+    /// same. (Measured: slightly moved copies at most 0.30, different pictures 0.83 and more.)
+    static let similarLimit: Float = 0.45
 
     /// Sharpness of the sharpest regions: variance of the Laplacian per tile (8 × 8 tiles), 95th
     /// percentile. A sharp face in front of a soft background therefore counts as sharp.

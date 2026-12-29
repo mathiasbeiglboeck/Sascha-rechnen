@@ -394,6 +394,9 @@ final class CardImportController {
             lines.append("\nStill on the card because of a problem: \(report.problems.count)")
             lines += report.problems.prefix(5)
         }
+        if report.deleted > 0 {
+            lines.append("\nIf the camera reports a problem with its image database: “Recover Image DB” in its menu. That deletes no photos.")
+        }
         let alert = NSAlert()
         alert.alertStyle = report.problems.isEmpty ? .informational : .warning
         alert.messageText = report.stopped ? "Import stopped" : "Import finished"
