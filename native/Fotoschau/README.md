@@ -94,7 +94,8 @@ Das erledigt ein kleiner Helfer ohne Fenster („Fotoschau Helper“, liegt in d
 Erlaubnisse, die nur Mathias geben kann:
 
 1. **Bedienungshilfen** (Privacy & Security → Accessibility): „Fotoschau Helper“ einschalten
-   (der Eintrag gehört dem Helfer selbst). Damit sieht er die Return-Taste.
+   (der Eintrag gehört dem Helfer selbst). Damit sieht er die Return-Taste, und zwar nur, solange der Finder
+   vorne ist. Was in anderen Programmen getippt wird, läuft nie durch ihn.
 2. **Automation**: Die Frage „“Fotoschau” wants access to control “Finder”“ mit „Allow“
    beantworten (später: Privacy & Security → Automation → Fotoschau → Finder). Damit fragt
    der Helfer den Finder, welche Dateien markiert sind. Dafür muss die Haupt-App

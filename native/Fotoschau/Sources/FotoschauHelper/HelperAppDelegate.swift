@@ -59,6 +59,12 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         keyTap = ReturnKeyTap(frontmost: frontmost) { [weak self] finderPID in
             self?.returnPressedInFinder(finderPID: finderPID)
         }
+        frontmost.onChange = { [weak self] in
+            guard let self else { return }
+            self.updateKeyTap()
+            // Maybe it was allowed in System Settings meanwhile.
+            if self.finderIsInFront && HelperStatus.shared.automation == "denied" { self.checkFinderAutomation(ask: false) }
+        }
         askForAccessibilityOnce()
         HelperStatus.shared.publish(force: true)
         poll()
@@ -124,7 +130,15 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
-    /// Every 2 s: key watcher on when Accessibility is allowed, off as soon as it is taken away
+    private var finderIsInFront: Bool { frontmost.current.bundleID == ReturnKeyTap.finderBundleID }
+
+    /// Keys pass through the helper only while Finder is in front, and not at all when Finder may not be asked
+    /// for the selection.
+    private func updateKeyTap() {
+        keyTap?.setListening(finderIsInFront && HelperStatus.shared.automation != "denied")
+    }
+
+    /// Every 2 s: key watcher ready when Accessibility is allowed, gone as soon as it is taken away
     /// (an active tap without the permission could stall the keyboard).
     private func poll() {
         guard let keyTap else { return }
@@ -142,7 +156,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             if !keyTap.isRunning {
                 if keyTap.start() {
                     tapFailures = 0
-                    HelperLog.write("Return key watcher on.")
+                    HelperLog.write("Return key watcher ready (on only while Finder is in front).")
                     checkFinderAutomation(ask: true)
                 } else {
                     tapFailures += 1
@@ -155,6 +169,8 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             keyTap.stop()
             HelperLog.write("Accessibility was switched off – key watcher off.")
         }
+        frontmost.refresh()
+        updateKeyTap()
         let status = HelperStatus.shared
         status.trusted = trusted
         status.tapActive = keyTap.isRunning
@@ -174,6 +190,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
                 if ask || answer != HelperStatus.shared.automation { HelperLog.write("Finder automation: \(answer)") }
                 HelperStatus.shared.automation = answer
                 HelperStatus.shared.publish()
+                self.updateKeyTap()
             }
         }
     }
@@ -206,6 +223,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             if error.isNotPermitted {
                 status.automation = "denied"
                 status.publish()
+                updateKeyTap()
             }
             ReturnKeyTap.repostReturn(to: finderPID)
         case .success(let urls):

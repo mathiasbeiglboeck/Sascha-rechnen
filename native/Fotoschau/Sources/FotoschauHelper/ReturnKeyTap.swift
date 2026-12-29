@@ -5,7 +5,9 @@ import ApplicationServices
 /// while Finder is in front and not busy with a text field (renaming, search),
 /// a dialog or a sheet. Caught presses go to `onReturn` on the main thread;
 /// the press itself is held back from Finder. The tap runs on its own thread,
-/// so the helper's main thread (AppleScript) can never slow down typing.
+/// so the helper's main thread (AppleScript) can never slow down typing. And it is
+/// only on while Finder is in front (`setListening`): what is typed in other apps
+/// never passes through here.
 final class ReturnKeyTap {
     /// Marks key events the helper posts itself (Return handed back to Finder).
     static let marker: Int64 = 0x466F_746F   // "Foto"
@@ -19,6 +21,7 @@ final class ReturnKeyTap {
     private let lock = NSLock()
     private var port: CFMachPort?
     private var runLoop: CFRunLoop?
+    private var isListening = false
     /// Only touched on the tap thread.
     private var lastHandled: UInt64 = 0
     private var lastPassLog: UInt64 = 0
@@ -36,7 +39,17 @@ final class ReturnKeyTap {
         return port != nil
     }
 
-    /// Creates the tap. Fails (false) without Accessibility permission.
+    /// On while Finder is in front, off in every other app.
+    func setListening(_ on: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard on != isListening else { return }
+        isListening = on
+        // Its thread not ready yet: `setRunLoop` switches it on.
+        if let port, runLoop != nil { CGEvent.tapEnable(tap: port, enable: on) }
+    }
+
+    /// Creates the tap (still off). Fails (false) without Accessibility permission.
     func start() -> Bool {
         if isRunning { return true }
         let mask = CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue)
@@ -48,8 +61,10 @@ final class ReturnKeyTap {
                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
             return false
         }
+        CGEvent.tapEnable(tap: tap, enable: false)      // macOS creates it switched on
         lock.lock()
         port = tap
+        runLoop = nil
         lock.unlock()
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             stop()
@@ -57,9 +72,8 @@ final class ReturnKeyTap {
         }
         let thread = Thread { [weak self] in
             guard let loop = CFRunLoopGetCurrent() else { return }
-            self?.setRunLoop(loop)
             CFRunLoopAddSource(loop, source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
+            self?.setRunLoop(loop)
             CFRunLoopRun()
         }
         thread.name = "Fotoschau Return key"
@@ -86,16 +100,17 @@ final class ReturnKeyTap {
         lock.lock()
         runLoop = loop
         lock.unlock()
+        reenable()
     }
 
+    /// Never switches it off here: macOS reports that as well, and this would answer again.
     private func reenable() {
         lock.lock()
-        let tap = port
-        lock.unlock()
-        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        defer { lock.unlock() }
+        if let port, isListening { CGEvent.tapEnable(tap: port, enable: true) }
     }
 
-    /// Runs on the tap thread for every key press in the whole system: keep it quick.
+    /// Runs on the tap thread for every key press while Finder is in front: keep it quick.
     fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(event)
         switch type {
@@ -181,7 +196,9 @@ enum FinderFocus {
         }
         var element = value as! AXUIElement
 
+        let deadline = DispatchTime.now() + 0.5         // meanwhile every key waits
         for depth in 0..<12 {
+            guard DispatchTime.now() < deadline else { return "Finder answers too slowly" }
             let (roleError, role) = string(element, kAXRoleAttribute)
             guard roleError == .success, let role else { return "no role (AX error \(roleError.rawValue))" }
             let (_, subrole) = string(element, kAXSubroleAttribute)

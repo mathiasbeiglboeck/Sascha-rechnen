@@ -6,15 +6,21 @@ final class FrontmostTracker {
     private var bundleID: String?
     private var pid: pid_t = 0
     private var observer: NSObjectProtocol?
+    /// Another app came to the front (main thread).
+    var onChange: (() -> Void)?
 
     init() {
-        set(NSWorkspace.shared.frontmostApplication)
+        refresh()
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
             self?.set(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+            self?.onChange?()
         }
     }
+
+    /// In case a notification was missed (main thread).
+    func refresh() { set(NSWorkspace.shared.frontmostApplication) }
 
     deinit {
         if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
