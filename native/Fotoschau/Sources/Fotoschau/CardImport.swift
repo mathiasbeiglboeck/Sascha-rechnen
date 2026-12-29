@@ -19,6 +19,15 @@ struct CardItem {
         let second = Int(modified.timeIntervalSince1970) % 3600
         return CardImporter.text(SHA256.hash(data: Data("\(name) \(size) \(second)".utf8)))
     }
+
+    /// What a Sony camera keeps besides a video (C0001.MP4): its description, its thumbnail and, if switched
+    /// on, a small proxy copy. Useless without the video, so they leave the card with it.
+    var companions: [URL] {
+        let clips = url.deletingLastPathComponent(), sony = clips.deletingLastPathComponent()
+        guard isVideo, clips.lastPathComponent == "CLIP", sony.lastPathComponent == "M4ROOT" else { return [] }
+        let clip = url.deletingPathExtension().lastPathComponent
+        return ["CLIP/\(clip)M01.XML", "THMBNL/\(clip)T01.JPG", "SUB/\(clip)S03.MP4"].map { sony.appendingPathComponent($0) }
+    }
 }
 
 /// A camera memory card: a volume with a DCIM folder (photos) or Sony's PRIVATE/M4ROOT (videos).
@@ -332,10 +341,10 @@ final class CardImporter {
         }
     }
 
-    /// Blocking: call off the main thread. `delete`: may this one leave the card once it is safe?
+    /// Blocking: call off the main thread. `delete`: take each file off the card once its copy is safe.
     /// `progress`: number of the file, its name, and how much of everything is done (0…1).
     func run(_ items: [CardItem], to destination: PhotoDestination, history: ImportHistory,
-             delete: (CardItem) -> Bool, progress: (Int, String, Double) -> Void) -> Report {
+             delete: Bool, progress: (Int, String, Double) -> Void) -> Report {
         var report = Report()
         let total = Double(max(1, items.reduce(0) { $0 + $1.size }))
         var before: Int64 = 0
@@ -347,7 +356,7 @@ final class CardImporter {
                 do {
                     if isCancelled { return true }
                     // Imported before, and it stays on the card anyway: no need to read it again.
-                    if !delete(item), let known = history[item.key] {
+                    if !delete, let known = history[item.key] {
                         if destination.exists(known) { report.already += 1 } else { report.removedInLibrary += 1 }
                         return false
                     }
@@ -374,7 +383,7 @@ final class CardImporter {
     }
 
     private func handle(_ item: CardItem, _ hash: String, _ destination: PhotoDestination, _ history: ImportHistory,
-                        _ delete: (CardItem) -> Bool, _ report: inout Report) throws {
+                        _ delete: Bool, _ report: inout Report) throws {
         var id: String?
         var isCompared = false
         if let known = history[hash] {
@@ -397,7 +406,7 @@ final class CardImporter {
         }
         if id != nil {
             report.already += 1
-            guard isCompared || delete(item) else { return }
+            guard isCompared || delete else { return }
         }
         let isNew = id == nil
         let stored = try id ?? destination.add(item)
@@ -408,9 +417,10 @@ final class CardImporter {
         history.remember(item, hash, stored)
         if isNew && item.isVideo { report.videos += 1 }
         if isNew && !item.isVideo { report.photos.append(stored) }
-        guard delete(item) else { return }
+        guard delete else { return }
         try FileManager.default.removeItem(at: item.url)
         report.deleted += 1
+        item.companions.forEach { try? FileManager.default.removeItem(at: $0) }
     }
 }
 
@@ -425,17 +435,9 @@ final class CardImportController {
         set { UserDefaults.standard.set(!newValue, forKey: promptOffKey) }
     }
 
-    /// May “Import and Delete from Card” delete it? Videos stay on the card (whether they may go is up to Mathias).
-    private static func mayDelete(_ item: CardItem) -> Bool { !item.isVideo }
-
-    /// Where something is left to do. A video that was imported stays on the card and is not offered again.
-    static func pending(_ items: [CardItem], _ history: ImportHistory) -> [CardItem] {
-        items.filter { mayDelete($0) || history[$0.key] == nil }
-    }
-
     private(set) var isBusy = false
 
-    /// Looks for a card and asks. `automatic`: a card was just inserted (says nothing if nothing is left to do);
+    /// Looks for a card and asks. `automatic`: a card was just inserted (says nothing if it is empty);
     /// `volume`: which one, if known.
     /// `onDone(ids)`: the imported photos should be shown; nil: nothing to show.
     func start(automatic: Bool, volume: URL? = nil, onDone: @escaping ([String]?) -> Void) {
@@ -450,32 +452,25 @@ final class CardImportController {
                 ($0.isRemovable || !automatic)
                     && (volume == nil || $0.root.standardizedFileURL.path == volume?.standardizedFileURL.path)
             }
-            let found = card.map { card in Result { try card.items() } }
-            let history = ImportHistory()
+            let items = card.map { card in Result { try card.items() } }
             DispatchQueue.main.async {
-                guard let card, let found else {
+                guard let card, let items else {
                     if !automatic {
                         self.message("No camera card found", "Insert the memory card of the camera and try again.")
                     }
                     finish(nil)
                     return
                 }
-                switch found {
+                switch items {
                 case .failure(let error):
                     self.message("“\(card.name)” can't be read",
                                  "\(error.localizedDescription)\n\nIf macOS did not allow it: Privacy & Security → Files & Folders → Fotoschau → Removable Volumes.")
                     finish(nil)
-                case .success(let all):
-                    let items = Self.pending(all, history)
-                    if !items.isEmpty {
-                        self.ask(card, items, earlier: all.count - items.count, history, finish)
-                        return
-                    }
-                    if !automatic {
-                        self.message("Nothing to import from “\(card.name)”", all.isEmpty
-                                     ? "There are no photos or videos on the card." : "The videos on the card were imported earlier.")
-                    }
+                case .success(let items) where items.isEmpty:
+                    if !automatic { self.message("Nothing to import from “\(card.name)”", "There are no photos or videos on the card.") }
                     finish(nil)
+                case .success(let items):
+                    self.ask(card, items, finish)
                 }
             }
         }
@@ -487,27 +482,22 @@ final class CardImportController {
         return parts.compactMap { $0 }.joined(separator: " and ")
     }
 
-    /// The question before the import, with a checkbox for the videos. `earlier`: videos imported before.
-    static func question(_ items: [CardItem], earlier: Int, card: String, isReadOnly: Bool) -> (alert: NSAlert, withVideos: NSButton) {
+    /// The question before the import, with a checkbox for the videos.
+    static func question(_ items: [CardItem], card: String, isReadOnly: Bool) -> (alert: NSAlert, withVideos: NSButton) {
         let photos = items.filter { !$0.isVideo }, videos = items.filter(\.isVideo)
-        let canDelete = !isReadOnly && items.contains(where: mayDelete)
         var text = "They go into your Photos library; what is already there is not imported again. Each copy is read back and compared with the card."
-        if isReadOnly {
-            text += "\n\nThe card is write-protected (its small lock switch), so everything stays on it."
-        } else if canDelete {
-            text += "\n\n“Import and Delete” deletes a photo from the card once its copy is safe. That can't be undone."
-        }
-        if !videos.isEmpty || earlier > 0 { text += "\n\nVideos stay on the card." }
-        if earlier > 0 { text += " \(count(0, earlier)) imported earlier \(earlier == 1 ? "is" : "are") left out." }
+        text += isReadOnly
+            ? "\n\nThe card is write-protected (its small lock switch), so everything stays on it."
+            : "\n\n“Import and Delete” deletes each photo and video from the card once its copy is safe. That can't be undone."
 
         let alert = NSAlert()
         alert.messageText = "Import \(count(photos.count, videos.count)) from “\(card)”?"
         alert.informativeText = text
         let size = ByteCountFormatter.string(fromByteCount: videos.reduce(0) { $0 + $1.size }, countStyle: .file)
-        let withVideos = NSButton(checkboxWithTitle: "Import \(count(0, videos.count)) too (\(size))", target: nil, action: nil)
+        let withVideos = NSButton(checkboxWithTitle: "Include \(count(0, videos.count)) (\(size))", target: nil, action: nil)
         withVideos.state = .on
         if !videos.isEmpty && !photos.isEmpty { alert.accessoryView = withVideos }
-        if canDelete { alert.addButton(withTitle: "Import and Delete from Card") }
+        if !isReadOnly { alert.addButton(withTitle: "Import and Delete from Card") }
         alert.addButton(withTitle: "Import Only")
         alert.addButton(withTitle: "Cancel")
         // Only a click: the question may pop up while something is being typed.
@@ -515,10 +505,9 @@ final class CardImportController {
         return (alert, withVideos)
     }
 
-    private func ask(_ card: CameraCard, _ items: [CardItem], earlier: Int, _ history: ImportHistory,
-                     _ finish: @escaping ([String]?) -> Void) {
+    private func ask(_ card: CameraCard, _ items: [CardItem], _ finish: @escaping ([String]?) -> Void) {
         NSApp.activate()
-        let (alert, withVideos) = Self.question(items, earlier: earlier, card: card.name, isReadOnly: card.isReadOnly)
+        let (alert, withVideos) = Self.question(items, card: card.name, isReadOnly: card.isReadOnly)
         let choice = Self.title(alert.runModal(), alert)
         guard choice != "Cancel" else {
             finish(nil)
@@ -531,19 +520,18 @@ final class CardImportController {
                 finish(nil)
                 return
             }
-            self.run(card, chosen, history, deletes: choice == "Import and Delete from Card", finish)
+            self.run(card, chosen, deletes: choice == "Import and Delete from Card", finish)
         }
     }
 
-    private func run(_ card: CameraCard, _ items: [CardItem], _ history: ImportHistory, deletes: Bool,
-                     _ finish: @escaping ([String]?) -> Void) {
+    private func run(_ card: CameraCard, _ items: [CardItem], deletes: Bool, _ finish: @escaping ([String]?) -> Void) {
         let importer = CardImporter()
         // Videos can take a while: the Mac must not go to sleep meanwhile.
         let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Importing from the camera card")
         let panel = ProgressPanel(title: "Importing from “\(card.name)”") { importer.cancel() }
         DispatchQueue.global(qos: .userInitiated).async {
-            let report = importer.run(items, to: LibraryDestination(), history: history,
-                                      delete: { deletes && Self.mayDelete($0) }) { number, name, fraction in
+            let report = importer.run(items, to: LibraryDestination(), history: ImportHistory(),
+                                      delete: deletes) { number, name, fraction in
                 DispatchQueue.main.async { panel.update("\(number + 1) of \(items.count)   \(name)", fraction: fraction) }
             }
             DispatchQueue.main.async {
@@ -568,7 +556,7 @@ final class CardImportController {
             lines += report.problems.prefix(5)
         }
         if report.deleted > 0 {
-            lines.append("\nIf the camera reports a problem with its image database: “Recover Image DB” in its menu. That deletes no photos.")
+            lines.append("\nIf the camera reports a problem with its image database: “Recover Image DB” in its menu. That deletes no photos or videos.")
         }
         let alert = NSAlert()
         alert.alertStyle = report.problems.isEmpty ? .informational : .warning

@@ -547,78 +547,91 @@ enum SelfTest {
         let card = CameraCard(root: root)
         let shots = root.appendingPathComponent("DCIM/100MSDCF", isDirectory: true)
         let sony = root.appendingPathComponent("PRIVATE/M4ROOT", isDirectory: true)
-        let video = sony.appendingPathComponent("CLIP/C0001.MP4")
+        let film = root.appendingPathComponent("film.mp4"), clip = "C0001.MP4"
         var round = 0
-        /// All photos on the card again, and an empty library.
+        /// All photos and the video on the card again, and an empty library.
         func fresh() throws -> (URL, ImportHistory) {
             round += 1
-            try? manager.removeItem(at: shots)
-            try manager.createDirectory(at: shots, withIntermediateDirectories: true)
+            for folder in [shots, sony] where manager.fileExists(atPath: folder.path) { try manager.removeItem(at: folder) }
+            for folder in [shots] + ["CLIP", "SUB", "THMBNL"].map({ sony.appendingPathComponent($0, isDirectory: true) }) {
+                try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
             for sample in samples { try manager.copyItem(at: sample, to: shots.appendingPathComponent(sample.lastPathComponent)) }
             try Data("junk".utf8).write(to: shots.appendingPathComponent("._" + samples[0].lastPathComponent))
+            try manager.copyItem(at: film, to: sony.appendingPathComponent("CLIP/" + clip))
+            try manager.copyItem(at: film, to: sony.appendingPathComponent("SUB/C0001S03.MP4"))
+            try Data("thumbnail".utf8).write(to: sony.appendingPathComponent("THMBNL/C0001T01.JPG"))
+            for name in ["C0001M01.XML", "C0002M01.XML"] {
+                try Data("<NonRealTimeMeta><Duration value=\"25\"/><CreationDate value=\"2026-12-24T19:03:05+01:00\"/></NonRealTimeMeta>".utf8)
+                    .write(to: sony.appendingPathComponent("CLIP/" + name))
+            }
             let folder = root.appendingPathComponent("library-\(round)", isDirectory: true)
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
             return (folder, ImportHistory(fileURL: root.appendingPathComponent("imported-\(round).txt")))
         }
-        func left() -> [String] { ((try? card.items()) ?? []).filter { !$0.isVideo }.map(\.name) }
-        func run(_ destination: FolderDestination, _ history: ImportHistory, delete: Bool) throws -> CardImporter.Report {
-            CardImporter().run(try card.items(), to: destination, history: history,
-                               delete: { delete && !$0.isVideo }) { _, _, _ in }
+        /// Photos and videos that are still on the card.
+        func left() -> [String] { ((try? card.items()) ?? []).map(\.name) }
+        /// Everything in the camera's video folders.
+        func sonyFiles() -> [String] {
+            ((try? manager.subpathsOfDirectory(atPath: sony.path)) ?? []).filter { $0.contains("/") }.sorted()
         }
-        let first = samples[0].lastPathComponent
+        func run(_ destination: FolderDestination, _ history: ImportHistory, delete: Bool) throws -> CardImporter.Report {
+            CardImporter().run(try card.items(), to: destination, history: history, delete: delete) { _, _, _ in }
+        }
+        let first = samples[0].lastPathComponent, all = samples.count + 1
+        let moment = Date(timeIntervalSince1970: 1_798_135_385)        // 24.12.2026 18:03:05 UTC
         do {
-            for name in ["CLIP", "SUB"] {
-                try manager.createDirectory(at: sony.appendingPathComponent(name), withIntermediateDirectories: true)
-            }
-            try makeVideo(at: video)
-            try Data("<NonRealTimeMeta><Duration value=\"25\"/><CreationDate value=\"2026-12-24T19:03:05+01:00\"/></NonRealTimeMeta>".utf8)
-                .write(to: sony.appendingPathComponent("CLIP/C0001M01.XML"))
-            try manager.copyItem(at: video, to: sony.appendingPathComponent("SUB/C0001S03.MP4"))
-
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            try makeVideo(at: film)
             var (folder, history) = try fresh()
             let items = try card.items()
             check("the card is recognised: photos and the video, not its small proxy copy",
-                  CameraCard.isCard(root) && items.count == samples.count + 1 && items.last?.name == "C0001.MP4"
+                  CameraCard.isCard(root) && items.count == all && items.last?.name == clip
                   && items.filter(\.isVideo).count == 1, items.map(\.name).joined(separator: ", "))
-            let info = CaptureInfo.video(video)
+            let info = CaptureInfo.video(film)
             check("length of the video", info?.isPlayable == true && abs((info?.duration ?? 0) - 1) < 0.1,
                   "\(info?.duration ?? -1) s, playable \(info?.isPlayable ?? false)")
+            let exif = [kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifDateTimeOriginal as String: "2026:12:24 18:03:05"]]
+            let shot = CaptureInfo.date(ofPhoto: exif), filmed = CaptureInfo.date(ofVideo: items[all - 1].url)
+            check("the capture times are read", shot == moment && filmed == moment,
+                  "\(shot?.description ?? "none"), video \(filmed?.description ?? "none")")
+            check("the same moment in another time zone is recognised",
+                  CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3600.5))
+                  && !CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3607)), "")
 
-            var report = try run(FolderDestination(folder: folder), history, delete: false)
-            check("import only leaves the card alone", report.photos.count == samples.count && report.videos == 1
-                  && report.deleted == 0 && report.problems.isEmpty && left().count == samples.count,
-                  "\(report.photos.count) photos, \(report.videos) video, \(left().count) photos on the card, \(report.problems)")
-            // Progress comes once for each file, and again for every part that is read.
-            var calls = 0
-            report = CardImporter().run(items, to: FolderDestination(folder: folder), history: history,
-                                        delete: { _ in false }) { _, _, _ in calls += 1 }
-            check("the next “Import Only” reads nothing again", report.already == items.count && calls == items.count,
-                  "\(report.already) already there, \(calls) progress calls")
-            check("a video that was imported is not offered again, photos are",
-                  CardImportController.pending(items, history).map(\.name) == items.dropLast().map(\.name), "")
-            let old = root.appendingPathComponent("imported-old.txt"), hash = try CardImporter.hash(of: video)
-            try Data("\(hash) C0001.MP4\n".utf8).write(to: old)
-            let known = ImportHistory(fileURL: old)
-            report = CardImporter().run(items.filter(\.isVideo), to: FolderDestination(folder: folder), history: known,
-                                        delete: { _ in false }) { _, _, _ in }
-            check("a video with another date is recognised by its content, and then by its name",
-                  report.already == 1 && CardImportController.pending(items, known).allSatisfy { !$0.isVideo }, "")
-
-            let question = CardImportController.question(items, earlier: 2, card: "Untitled", isReadOnly: false).alert
+            let question = CardImportController.question(items, card: "Untitled", isReadOnly: false).alert
             snapshot(question, "30-card-question")
             check("the question about the card has no default button",
                   question.buttons.map(\.title) == ["Import and Delete from Card", "Import Only", "Cancel"]
                   && question.buttons[0].keyEquivalent.isEmpty && question.buttons[1].keyEquivalent.isEmpty,
                   question.messageText + " " + question.informativeText)
-            let locked = CardImportController.question(items, earlier: 0, card: "Untitled", isReadOnly: true).alert
+            let locked = CardImportController.question(items, card: "Untitled", isReadOnly: true).alert
             snapshot(locked, "31-card-locked")
             check("a write-protected card: only import", locked.buttons.map(\.title) == ["Import Only", "Cancel"], locked.informativeText)
+
+            var report = try run(FolderDestination(folder: folder), history, delete: false)
+            check("import only leaves the card alone", report.photos.count == samples.count && report.videos == 1
+                  && report.deleted == 0 && report.problems.isEmpty && left().count == all && sonyFiles().count == 5,
+                  "\(report.photos.count) photos, \(report.videos) video, \(left().count) still on the card, \(report.problems)")
+            // Progress comes once for each file, and again for every part that is read.
+            var calls = 0
+            report = CardImporter().run(items, to: FolderDestination(folder: folder), history: history, delete: false) { _, _, _ in
+                calls += 1
+            }
+            check("the next “Import Only” reads nothing again", report.already == all && calls == all,
+                  "\(report.already) already there, \(calls) progress calls")
+            let old = root.appendingPathComponent("imported-old.txt"), hash = try CardImporter.hash(of: film)
+            try Data("\(hash) \(clip)\n".utf8).write(to: old)
+            let known = ImportHistory(fileURL: old), isNewKey = known[items[all - 1].key] == nil
+            report = CardImporter().run([items[all - 1]], to: FolderDestination(folder: folder), history: known, delete: false) { _, _, _ in }
+            check("a video with another date is recognised by its content, and then by its name",
+                  report.already == 1 && isNewKey && known[items[all - 1].key] == clip, "")
 
             history = ImportHistory(fileURL: root.appendingPathComponent("imported-\(round).txt"))
             try Data("x".utf8).write(to: folder.appendingPathComponent(first))
             report = try run(FolderDestination(folder: folder), history, delete: true)
             check("nothing is imported twice, and a photo with a broken copy stays on the card",
-                  report.photos.isEmpty && report.videos == 0 && report.deleted == samples.count - 1
+                  report.photos.isEmpty && report.videos == 0 && report.deleted == all - 1
                   && report.problems.count == 1 && left() == [first],
                   "\(report.deleted) deleted, left: \(left()), \(report.problems)")
 
@@ -630,44 +643,46 @@ enum SelfTest {
             (folder, history) = try fresh()
             report = try run(FolderDestination(folder: folder, damaged: first), history, delete: true)
             check("import and delete: only complete copies leave the card",
-                  report.photos.count == samples.count - 1 && report.deleted == samples.count - 1
+                  report.photos.count == samples.count - 1 && report.videos == 1 && report.deleted == all - 1
                   && report.problems.count == 1 && left() == [first], "\(report.deleted) deleted, left: \(left())")
-            let complete = (samples.dropFirst() + [video]).allSatisfy {
-                manager.contentsEqual(atPath: $0.path, andPath: folder.appendingPathComponent($0.lastPathComponent).path)
-            }
-            check("the copies are identical, also the video", complete && report.videos == 1, "")
-            check("the video is still on the card", manager.fileExists(atPath: video.path), "")
+            let copies = samples.dropFirst().map { ($0, $0.lastPathComponent) } + [(film, clip)]
+            check("the copies are identical, also the video", copies.allSatisfy {
+                manager.contentsEqual(atPath: $0.0.path, andPath: folder.appendingPathComponent($0.1).path)
+            }, "")
+            check("the video's small extra files leave the card with it, nothing else does",
+                  sonyFiles() == ["CLIP/C0002M01.XML"], sonyFiles().joined(separator: ", "))
             report = try run(FolderDestination(folder: folder), history, delete: true)
             check("the next try replaces the broken copy and then deletes the photo from the card",
                   report.photos.count == 1 && report.deleted == 1 && left().isEmpty, "\(report.problems)")
 
             (folder, history) = try fresh()
-            for sample in samples { try manager.copyItem(at: sample, to: folder.appendingPathComponent(sample.lastPathComponent)) }
+            report = try run(FolderDestination(folder: folder, damaged: clip), history, delete: true)
+            check("a video with a broken copy stays on the card with its extra files",
+                  report.videos == 0 && report.deleted == samples.count && report.problems.count == 1
+                  && left() == [clip] && sonyFiles().count == 5, "left: \(left()), \(sonyFiles().count) files, \(report.problems)")
+
+            (folder, history) = try fresh()
+            for (file, name) in samples.map({ ($0, $0.lastPathComponent) }) + [(film, clip)] {
+                try manager.copyItem(at: file, to: folder.appendingPathComponent(name))
+            }
             report = try run(FolderDestination(folder: folder, pointsToCard: true), history, delete: true)
-            check("a library that only points to the card keeps the photos there",
-                  report.deleted == 0 && report.problems.count == samples.count && left().count == samples.count,
-                  "\(report.problems.count) problems")
+            check("a library that only points to the card keeps everything there",
+                  report.deleted == 0 && report.problems.count == all && left().count == all, "\(report.problems.count) problems")
             report = try run(FolderDestination(folder: folder), history, delete: true)
-            check("photos imported earlier by other means are recognised, compared and deleted from the card",
-                  report.photos.isEmpty && report.already == samples.count + 1 && report.deleted == samples.count && left().isEmpty,
+            check("what was imported earlier by other means is recognised, compared and deleted from the card",
+                  report.photos.isEmpty && report.videos == 0 && report.already == all && report.deleted == all && left().isEmpty,
                   "\(report.already) already there, \(report.deleted) deleted")
 
             (folder, history) = try fresh()
             let importer = CardImporter()
-            report = importer.run(try card.items(), to: FolderDestination(folder: folder), history: history,
-                                  delete: { !$0.isVideo }) { number, _, _ in if number == 1 { importer.cancel() } }
-            check("Stop stops: the rest stays on the card", report.stopped && report.deleted == 1
-                  && left().count == samples.count - 1, "\(report.deleted) deleted, \(left().count) left")
+            report = importer.run(try card.items(), to: FolderDestination(folder: folder), history: history, delete: true) { number, _, _ in
+                if number == 1 { importer.cancel() }
+            }
+            check("Stop stops: the rest stays on the card", report.stopped && report.deleted == 1 && left().count == all - 1,
+                  "\(report.deleted) deleted, \(left().count) left")
         } catch {
             check("card test runs", false, error.localizedDescription)
         }
-        let moment = Date(timeIntervalSince1970: 1_798_135_385)        // 24.12.2026 18:03:05 UTC
-        let exif = [kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifDateTimeOriginal as String: "2026:12:24 18:03:05"]]
-        check("the capture times are read", CaptureInfo.date(ofPhoto: exif) == moment && CaptureInfo.date(ofVideo: video) == moment,
-              "\(CaptureInfo.date(ofPhoto: exif)?.description ?? "none"), video \(CaptureInfo.date(ofVideo: video)?.description ?? "none")")
-        check("the same moment in another time zone is recognised",
-              CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3600.5))
-              && !CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3607)), "")
         try? manager.removeItem(at: root)
     }
 

@@ -63,15 +63,14 @@ Card Is Inserted“.
 - Fotos kommen aus `DCIM`, Videos aus `DCIM` und bei Sony aus `PRIVATE/M4ROOT/CLIP` (die kleinen Proxy-Kopien
   in `SUB` nicht). Ein Häkchen in der Frage lässt die Videos weg; ihre Größe steht daneben.
 - Jede Kopie wird aus der Mediathek zurückgelesen und per SHA-256 mit der Karte verglichen. Nur was gleich ist,
-  gilt als importiert, und nur dann wird ein Foto mit „Import and Delete from Card“ auf der Karte gelöscht.
+  gilt als importiert, und nur dann löscht „Import and Delete from Card“ das Foto oder Video auf der Karte.
   Klappt etwas nicht, bleibt es auf der Karte.
-- **Videos bleiben immer auf der Karte.** Einmal importierte werden nicht mehr angeboten; sind nur noch solche
-  auf der Karte, kommt beim Einstecken keine Frage.
+- Mit einem Sony-Video verschwinden auch seine Begleitdateien (Beschreibung `C0001M01.XML`, Vorschaubild, Proxy).
 - Was schon in der Mediathek ist, wird nicht noch einmal importiert. Fotoschau merkt sich in `imported.txt` je
-  Datei die SHA-256 und dazu Name, Größe und Datum. Was auf der Karte bleibt, erkennt es daran, ohne die Datei
-  noch einmal zu lesen; gelöscht wird nie ohne den vollen Vergleich. Anders Importiertes findet es über Name,
-  Größe bzw. Länge und Aufnahmezeit, dann entscheidet der Vergleich.
-- Fotos, die nach einem Import in der Mediathek gelöscht wurden, bleiben auf der Karte.
+  Datei die SHA-256 und dazu Name, Größe und Datum. Was auf der Karte bleibt („Import Only“), erkennt es daran,
+  ohne die Datei noch einmal zu lesen; gelöscht wird nie ohne den vollen Vergleich. Anders Importiertes findet es
+  über Name, Größe bzw. Länge und Aufnahmezeit, dann entscheidet der Vergleich.
+- Was nach einem Import in der Mediathek gelöscht wurde, bleibt auf der Karte.
 - Videos, die macOS nicht abspielen kann (manche 4:2:2-Formate), werden nicht importiert, sondern gemeldet.
   Die Aufnahmezeit eines Sony-Videos kommt aus der kleinen XML-Datei daneben.
 
