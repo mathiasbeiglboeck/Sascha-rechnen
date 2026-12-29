@@ -68,6 +68,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             ("K", "crop and straighten (Return = done, Esc = cancel)"),
             ("L  ·  R", "turn the photo left  ·  right (90°)"),
             ("A  ·  ⇧A", "copy to “Auswahl”  ·  remove the copy again"),
+            ("S  ·  ⌘C", "share: WhatsApp, Signal, Telegram …  ·  copy"),
             ("E", "photo info (EXIF); again: short line; again: off"),
             ("⌫  ·  ⌘Z", "move the photo to the Trash  ·  put it back"),
             ("⌘L  ·  ⌘D", "Photos library  ·  suggest photos to delete"),

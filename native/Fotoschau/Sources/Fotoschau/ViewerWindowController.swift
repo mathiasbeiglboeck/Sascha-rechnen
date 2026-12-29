@@ -82,6 +82,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         }
         stage.info.mode = infoMode
         stage.onNeedsFull = { [weak self] in self?.loadLibraryFull() }
+        addShareButton(to: window)
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
@@ -145,6 +146,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
 
     func show(index newIndex: Int) {
         guard !photos.isEmpty else { return }
+        closeShareBar()
         index = max(0, min(newIndex, photos.count - 1))
         generation += 1
         let gen = generation
@@ -307,6 +309,10 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers ?? ""
 
+        if let shareBar {
+            if shareBar.handleKey(event) { return true }
+            closeShareBar()
+        }
         if mods == .command && chars.lowercased() == "f" {
             toggleFullScreen()
             return true
@@ -380,6 +386,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             cycleInfo()
         case "f", "F":
             toggleFavorite()
+        case "s", "S":
+            toggleShareBar()
         default:
             return false
         }
@@ -456,6 +464,80 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    // MARK: - Share
+
+    private(set) var shareBar: ShareBarView?
+    private lazy var sharer = PhotoSharer(view: stage.view) { [weak self] text, duration in
+        self?.stage.hud.show(text, duration: duration)
+    }
+
+    /// S (or the button in the title bar): the apps the photo can go to.
+    func toggleShareBar() {
+        if shareBar != nil {
+            closeShareBar()
+            return
+        }
+        guard cropEditor == nil, current != nil else { return }
+        let bar = ShareBarView(targets: ShareTarget.all(), onChoose: { [weak self] in self?.share(with: $0) },
+                               onClose: { [weak self] in self?.closeShareBar() })
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        stage.view.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.centerXAnchor.constraint(equalTo: stage.view.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: stage.view.bottomAnchor, constant: -28),
+        ])
+        stage.hud.hide()
+        shareBar = bar
+    }
+
+    private func closeShareBar() {
+        shareBar?.removeFromSuperview()
+        shareBar = nil
+    }
+
+    private func share(with target: ShareTarget) {
+        closeShareBar()
+        makeShareFile { [weak self] in self?.sharer.share($0, with: target) }
+    }
+
+    /// ⌘C: the photo for any other app, ⌘V pastes it there.
+    @objc func copy(_ sender: Any?) {
+        makeShareFile { [weak self] in
+            ShareFile.put($0, on: .general)
+            self?.stage.hud.show("Copied  ·  ⌘V pastes the photo")
+        }
+    }
+
+    private func makeShareFile(then use: @escaping (URL) -> Void) {
+        guard cropEditor == nil, let photo = current else { return }
+        // Only said when it takes a moment: a crop, or an original that is in iCloud.
+        let notice = DispatchWorkItem { [weak self] in self?.stage.hud.show("Preparing the photo …", duration: 60) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: notice)
+        ShareFile.make(of: photo) { [weak self] result in
+            notice.cancel()
+            guard let self else { return }
+            self.stage.hud.hide()
+            switch result {
+            case .success(let file): use(file)
+            case .failure(let error): self.stage.hud.show("Could not share: \(error.localizedDescription)", duration: 5)
+            }
+        }
+    }
+
+    private func addShareButton(to window: NSWindow) {
+        let button = NSButton(image: NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share") ?? NSImage(),
+                              target: self, action: #selector(shareButtonClicked(_:)))
+        button.isBordered = false
+        button.toolTip = "Share (S)"
+        button.setFrameSize(NSSize(width: 44, height: 28))
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .trailing
+        accessory.view = button
+        window.addTitlebarAccessoryViewController(accessory)
+    }
+
+    @objc private func shareButtonClicked(_ sender: Any?) { toggleShareBar() }
+
     // MARK: - Trash
 
     /// ⌫: moves the current photo to the Trash and shows the next one. Its copy in Auswahl and its crop stay.
@@ -520,6 +602,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func showEmpty() {
+        closeShareBar()
         generation += 1
         index = 0
         basePreview = nil
@@ -682,6 +765,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             NSSound.beep()
             return
         }
+        closeShareBar()
         let editor = CropEditorView(frame: stage.view.bounds)
         editor.autoresizingMask = [.width, .height]
         editor.configure(image: base, imageSize: photo.pixelSize, edit: photo.edit)

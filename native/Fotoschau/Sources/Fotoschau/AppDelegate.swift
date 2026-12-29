@@ -262,6 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func addToAuswahlAction(_ sender: Any?) { viewer?.addToAuswahl() }
     @objc func removeFromAuswahlAction(_ sender: Any?) { viewer?.removeFromAuswahl() }
     @objc func infoAction(_ sender: Any?) { viewer?.cycleInfo() }
+    @objc func shareAction(_ sender: Any?) { viewer?.toggleShareBar() }
     @objc func nextAction(_ sender: Any?) { viewer?.step(1) }
     @objc func previousAction(_ sender: Any?) { viewer?.step(-1) }
     @objc func fullScreenAction(_ sender: Any?) { viewer?.toggleFullScreen() }
@@ -290,8 +291,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
              #selector(cropAction(_:)), #selector(turnLeftAction(_:)), #selector(turnRightAction(_:)),
              #selector(addToAuswahlAction(_:)), #selector(removeFromAuswahlAction(_:)),
              #selector(infoAction(_:)), #selector(nextAction(_:)), #selector(previousAction(_:)),
-             #selector(fullScreenAction(_:)):
-            return viewer?.current != nil
+             #selector(fullScreenAction(_:)), #selector(shareAction(_:)):
+            // Not while another app's share window is open on the viewer: its letters are not for the photo.
+            return viewer?.current != nil && viewer?.window?.attachedSheet == nil
         case #selector(moveToTrashAction(_:)):
             guard let viewer, NSApp.keyWindow === viewer.window, viewer.cropEditor == nil else { return false }
             menuItem.title = viewer.isLibrary ? "Mark for Deletion" : "Move to Trash"
@@ -373,6 +375,7 @@ enum MainMenu {
         photo.addItem(.separator())
         photo.addItem(item("Copy to Auswahl", #selector(AppDelegate.addToAuswahlAction(_:)), "a", target: target))
         photo.addItem(item("Remove from Auswahl", #selector(AppDelegate.removeFromAuswahlAction(_:)), "a", modifiers: [.shift], target: target))
+        photo.addItem(item("Share…", #selector(AppDelegate.shareAction(_:)), "s", target: target))
         photo.addItem(.separator())
         photo.addItem(item("Favorite", #selector(AppDelegate.favoriteAction(_:)), "f", target: target))
         photo.addItem(.separator())

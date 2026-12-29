@@ -5,8 +5,8 @@ import ImageIO
 /// `Fotoschau --selftest <photos folder> <output folder>`
 ///
 /// Opens the photos, drives the viewer with simulated keys and checks zoom, EXIF,
-/// crop, Auswahl, ⌫/⌘Z and L/R, then the Photos library and the card import with stand-ins (never the
-/// real library or a real card). Writes report.json and PNG snapshots into the output folder.
+/// crop, Auswahl, ⌫/⌘Z, L/R and sharing (nothing is handed to another app), then the Photos library and
+/// the card import with stand-ins (never the real library or a real card). Writes report.json and PNG snapshots into the output folder.
 /// Auswahl, the crop store and the Trash point into the output folder, not to the Desktop
 /// or the real Trash; photos moved away with ⌫ are put back before the test ends.
 enum SelfTest {
@@ -50,7 +50,7 @@ enum SelfTest {
         }
         UserDefaults.standard.set(InfoOverlayView.Mode.off.rawValue, forKey: "infoMode")
         appDelegate.showViewer(with: urls)
-        run(steps() + librarySteps())
+        run(steps() + shareSteps() + librarySteps())
     }
 
     private static var viewer: ViewerWindowController? { delegate?.viewer }
@@ -358,13 +358,14 @@ enum SelfTest {
         }
     }
 
-    private static func press(_ chars: String, keyCode: UInt16 = 0, modifiers: NSEvent.ModifierFlags = []) {
+    private static func press(_ chars: String, keyCode: UInt16 = 0, modifiers: NSEvent.ModifierFlags = [],
+                              isRepeat: Bool = false) {
         guard let viewer, let window = viewer.window,
               let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
                                            timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: window.windowNumber, context: nil,
                                            characters: chars, charactersIgnoringModifiers: chars,
-                                           isARepeat: false, keyCode: keyCode) else { return }
+                                           isARepeat: isRepeat, keyCode: keyCode) else { return }
         _ = viewer.handleKey(event)
     }
 
@@ -402,6 +403,100 @@ enum SelfTest {
         guard let view = alert.window.contentView, let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: picture)
         try? picture.representation(using: .png, properties: [:])?.write(to: outDir.appendingPathComponent("\(name).png"))
+    }
+
+    // MARK: - Share
+
+    /// Chooses the first app in the share bar.
+    private static func shareFirst() {
+        values["shared"] = nil
+        press("s")
+        press(viewer?.shareBar?.targets.first?.key ?? "")
+    }
+
+    private static func shareSteps() -> [(TimeInterval, () -> Void)] {
+        [
+            (0.2, {
+                PhotoSharer.testRecorder = { target, file in
+                    values["sharedWith"] = target.title
+                    values["shared"] = file
+                }
+                press("s")
+            }),
+            (0.8, {
+                let targets = viewer?.shareBar?.targets ?? []
+                let photo = viewer?.current?.url
+                let ways = targets.map { target -> String in
+                    let way = target.service != nil ? "window here"
+                        : photo.map(target.opens) == true ? "opens the photo"
+                        : target.app != nil ? "copy, then ⌘V" : "share menu"
+                    return "\(target.key.uppercased()) \(target.title) (\(way))"
+                }
+                check("S opens the share bar, each app has a letter of its own",
+                      targets.count >= 2 && Set(targets.map(\.key)).count == targets.count, ways.joined(separator: ", "))
+                snapshot("33-share-bar")
+                press("s", isRepeat: true)
+                check("S held down chooses nothing", viewer?.shareBar != nil && values["shared"] == nil, "")
+                press("\u{1B}", keyCode: 53)
+                check("Esc closes the share bar", viewer?.shareBar == nil && !(viewer?.isFullScreen ?? true), "")
+                press("s")
+                press("s")
+                check("a second S closes it too (or chooses Signal, if it is installed)", viewer?.shareBar == nil, "")
+                press("s")
+                press("\u{F703}", keyCode: 124)
+                check("→ closes it and shows the next photo", viewer?.shareBar == nil && viewer?.index == 1,
+                      "index \(viewer?.index ?? -1)")
+                press("\u{F702}", keyCode: 123)
+            }),
+            (1.2, { shareFirst() }),
+            (1.5, {
+                guard let viewer, let photo = viewer.current else { return }
+                let file = values["shared"] as? URL
+                check("its letter shares an identical copy, not the original itself",
+                      file.map { $0 != photo.url && FileManager.default.contentsEqual(atPath: $0.path, andPath: photo.url.path) } ?? false,
+                      "\(values["sharedWith"] ?? "-"): \(file?.lastPathComponent ?? "-")")
+                if let file {
+                    let board = NSPasteboard(name: NSPasteboard.Name("de.beiglboeck.fotoschau.selftest"))
+                    ShareFile.put(file, on: board)
+                    let pasted = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])?.first as? URL
+                    let picture = board.data(forType: NSPasteboard.PasteboardType("public.jpeg"))
+                    check("a copied photo can be pasted as a file and as a picture",
+                          pasted?.path == file.path && picture == (try? Data(contentsOf: file)),
+                          "\(pasted?.lastPathComponent ?? "-"), \(picture?.count ?? 0) bytes")
+                    board.releaseGlobally()
+                }
+                let size = photo.ensurePixelSize()
+                viewer.apply(edit: PhotoEdit(quarterTurns: 1, angle: 0, crop: CGRect(x: 0, y: 0, width: size.height / 2, height: size.width / 4)),
+                             to: photo)
+                shareFirst()
+            }),
+            (4.0, {
+                guard let viewer, let photo = viewer.current, let edit = photo.edit else { return }
+                let size = (values["shared"] as? URL).flatMap(ImagePipeline.pixelSize(of:)) ?? .zero
+                check("a cropped and turned photo is shared as it looks",
+                      abs(size.width - edit.crop.width) <= 2 && abs(size.height - edit.crop.height) <= 2,
+                      "\(size), expected \(edit.crop.size)")
+                viewer.apply(edit: nil, to: photo)
+                // Photos from the iPhone are HEIC, which not every messenger takes.
+                let heic = outDir.appendingPathComponent("share-test.heic")
+                guard let image = ImagePipeline.decode(url: photo.url, maxPixel: 1200, preferEmbedded: false),
+                      let destination = CGImageDestinationCreateWithURL(heic as CFURL, "public.heic" as CFString, 1, nil) else { return }
+                CGImageDestinationAddImage(destination, image, nil)
+                guard CGImageDestinationFinalize(destination) else { return }
+                values["heicSize"] = NSStringFromSize(NSSize(width: image.width, height: image.height))
+                ShareFile.make(of: Photo(url: heic)) { values["heic"] = try? $0.get() }
+            }),
+            (4.0, {
+                let file = values["heic"] as? URL
+                let size = file.flatMap(ImagePipeline.pixelSize(of:)) ?? .zero
+                check("a HEIC photo goes out as a JPEG of the same size",
+                      file?.pathExtension == "jpg" && NSStringFromSize(size) == values["heicSize"] as? String,
+                      "\(file?.lastPathComponent ?? "-") \(size), expected \(values["heicSize"] ?? "-")")
+                for case let file as URL in [values["heic"], values["shared"]].compactMap({ $0 }) {
+                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                }
+            }),
+        ]
     }
 
     // MARK: - Photos library and camera card (with stand-ins)

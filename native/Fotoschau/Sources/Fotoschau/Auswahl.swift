@@ -210,7 +210,8 @@ enum ImageExporter {
         return outputType(for: source) == original ? source.pathExtension : "jpg"
     }
 
-    static func export(source: URL, edit: PhotoEdit, fullSize: CGSize, to dest: URL) throws {
+    /// `wanted`: that format instead of the original's (sharing).
+    static func export(source: URL, edit: PhotoEdit, fullSize: CGSize, to dest: URL, as wanted: UTType? = nil) throws {
         guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
             throw ExportError.unreadable
         }
@@ -230,7 +231,7 @@ enum ImageExporter {
                                                          highBitDepth: base.bitsPerComponent > 8) else {
             throw ExportError.renderFailed
         }
-        let type = outputType(for: source)
+        let type = wanted?.identifier ?? outputType(for: source)
         guard let destination = CGImageDestinationCreateWithURL(dest as CFURL, type as CFString, 1, nil) else {
             throw ExportError.writeFailed
         }

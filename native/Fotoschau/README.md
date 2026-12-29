@@ -15,6 +15,7 @@ Foto-Anschau-App für den Mac (macOS 14 oder neuer), gebaut für Mathias.
 | K | Rahmen zum Zuschneiden und Begradigen (Return = fertig, Esc = abbrechen) |
 | L · R | Foto um 90° nach links · nach rechts drehen |
 | A · ⇧A | Kopie in den Ordner „Auswahl“ am Schreibtisch · Kopie wieder entfernen |
+| S · ⌘C | Foto teilen (siehe unten) · kopieren, ⌘V fügt es in einem anderen Programm ein |
 | E | EXIF-Daten; zweites E: nur Blende, Belichtungszeit, ISO, Brennweite, Weißabgleich; drittes E: aus |
 | ⌫ · ⌘Z | Foto in den Papierkorb, das nächste kommt · zurücklegen (auch mehrmals) |
 
@@ -32,6 +33,28 @@ L/R drehen auch einen Zuschnitt mit: Es bleibt derselbe Ausschnitt.
 seine Kopie in „Auswahl“ und sein Zuschnitt bleiben. ⌘Z legt es an seinen Platz zurück,
 solange Fotoschau dieselben Fotos zeigt; danach im Papierkorb mit Rechtsklick → „Put Back“.
 Während der Zuschneide-Rahmen offen ist, tut ⌫ nichts.
+
+## Teilen
+
+S (oder der Teilen-Knopf rechts oben im Fenster) zeigt unten im Bild eine Leiste. Ein Klick oder der Buchstabe
+unter dem Symbol wählt das Programm, Esc schließt sie.
+
+| Taste | Programm | Was geschieht |
+|---|---|---|
+| W | WhatsApp | öffnet das Foto, dort den Chat wählen |
+| S · T | Signal · Telegram, sobald sie am Mac installiert sind | Fenster des Programms, oder Chat öffnen und ⌘V |
+| A · E · M | AirDrop · Mail · Messages | Fenster von macOS |
+| O | „Other …“ | Teilen-Menü von macOS (Notes, Reminders …) |
+
+- Von selbst gesendet wird nichts, das letzte Wort hat immer das andere Programm.
+- Fotoschau nimmt den kürzesten Weg, den das Programm anbietet: seine Teilen-Erweiterung, sonst öffnet es das Foto
+  (wie „Open With“ im Finder), sonst kommt es nur nach vorne. In den letzten beiden Fällen ist das Foto auch
+  kopiert, ⌘V im Chat geht also immer.
+- WhatsApp hat am Mac keine Teilen-Erweiterung und fehlt deshalb im Teilen-Menü von macOS, es öffnet aber Bilder
+  (nachgesehen am 29.12.2026, Version 26.45.75).
+- Weitergegeben wird eine Kopie, nie das Original. JPEG, PNG und GIF bleiben unverändert; HEIC, RAW und alles
+  andere wird ein JPEG in voller Größe, Zuschnitt und Drehung sind drin. Aufnahmedaten samt Ort bleiben in der Datei.
+- Die Kopien liegen im temporären Ordner (`Fotoschau-share`). Was älter als ein Tag ist, räumt das nächste Teilen weg.
 
 ## Mediathek (Apple Fotos)
 
