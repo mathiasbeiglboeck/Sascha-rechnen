@@ -16,7 +16,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
     /// Delete all marked photos (iOS asks once).
     var onDeleteMarked: (() -> Void)?
 
-    private(set) var tab: Tab
+    private(set) var shownTab: Tab
     private let startIndex: Int
     private let store = PhotoStore.shared
     private let marks = DeletionMarks.shared
@@ -37,7 +37,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
     private var lastWidth: CGFloat = 0
 
     init(tab: Tab, startIndex: Int) {
-        self.tab = tab
+        self.shownTab = tab
         self.startIndex = startIndex
         super.init(nibName: nil, bundle: nil)
     }
@@ -48,7 +48,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
         super.viewDidLoad()
         view.backgroundColor = .black
 
-        segmented.selectedSegmentIndex = tab.rawValue
+        segmented.selectedSegmentIndex = shownTab.rawValue
         segmented.addTarget(self, action: #selector(tabChanged), for: .valueChanged)
         navigationItem.titleView = segmented
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
@@ -127,7 +127,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
                                                name: .marksDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(storeChanged),
                                                name: .photoStoreDidChange, object: nil)
-        if tab == .marked { loadMarked() }
+        if shownTab == .marked { loadMarked() }
         updateBars()
     }
 
@@ -149,7 +149,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
             thumbnailSize = CGSize(width: side * scale, height: side * scale)
             layout.invalidateLayout()
         }
-        if !didScrollToStart, tab == .all, store.count > 0 {
+        if !didScrollToStart, shownTab == .all, store.count > 0 {
             didScrollToStart = true
             collectionView.layoutIfNeeded()
             let item = min(max(startIndex, 0), store.count - 1)
@@ -160,11 +160,11 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
     // MARK: - Tabs
 
     @objc private func tabChanged() {
-        tab = Tab(rawValue: segmented.selectedSegmentIndex) ?? .all
-        if tab == .marked { loadMarked() }
+        shownTab = Tab(rawValue: segmented.selectedSegmentIndex) ?? .all
+        if shownTab == .marked { loadMarked() }
         collectionView.reloadData()
         updateBars()
-        if tab == .all {
+        if shownTab == .all {
             collectionView.layoutIfNeeded()
             if store.count > 0 {
                 let item = min(max(startIndex, 0), store.count - 1)
@@ -188,7 +188,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
     private func updateBars() {
         let count = marks.count
         segmented.setTitle(count > 0 ? "Marked (\(Format.number(count)))" : "Marked", forSegmentAt: 1)
-        let marked = tab == .marked
+        let marked = shownTab == .marked
         deleteButton.isHidden = !marked
         hintLabel.isHidden = !marked || markedAssets.isEmpty
         deleteButton.isEnabled = count > 0
@@ -251,7 +251,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
     // MARK: - Changes
 
     @objc private func marksChanged() {
-        if tab == .marked {
+        if shownTab == .marked {
             var added = false
             for id in marks.order where !markedIDs.contains(id) {
                 markedIDs.append(id)
@@ -269,12 +269,12 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
     }
 
     @objc private func storeChanged(_ note: Notification) {
-        if tab == .marked {
+        if shownTab == .marked {
             markedAssets = store.assetsByDate(ids: markedIDs)
             markedIDs = markedAssets.map(\.localIdentifier)
         }
         let structural = note.userInfo?["structural"] as? Bool ?? true
-        if structural || tab == .marked {
+        if structural || shownTab == .marked {
             collectionView.reloadData()
         } else {
             for case let cell as GridCell in collectionView.visibleCells {
@@ -289,11 +289,11 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
     // MARK: - Data
 
     private var numberOfItems: Int {
-        tab == .all ? store.count : markedAssets.count
+        shownTab == .all ? store.count : markedAssets.count
     }
 
     private func asset(at index: Int) -> PHAsset? {
-        switch tab {
+        switch shownTab {
         case .all: return store.asset(at: index)
         case .marked: return index >= 0 && index < markedAssets.count ? markedAssets[index] : nil
         }
@@ -329,7 +329,7 @@ final class GridController: UIViewController, UICollectionViewDataSource, UIColl
         collectionView.deselectItem(at: indexPath, animated: false)
         guard let asset = asset(at: indexPath.item) else { return }
         let id = asset.localIdentifier
-        switch tab {
+        switch shownTab {
         case .all:
             show(id)
         case .marked:

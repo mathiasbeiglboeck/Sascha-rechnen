@@ -52,6 +52,8 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
     private let toast = ToastView()
     private let emptyLabel = UILabel()
     private var regularConstraints: [NSLayoutConstraint] = []
+    private var bottomBarBottom: NSLayoutConstraint!
+    private var bottomBarTrailing: NSLayoutConstraint!
     private var compactConstraints: [NSLayoutConstraint] = []
 
     private var isCompact: Bool { traitCollection.horizontalSizeClass == .compact }
@@ -186,9 +188,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
             topRight.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
             topRight.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            bottomBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -14),
             bottomBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
-            bottomBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
             bottomBar.heightAnchor.constraint(equalToConstant: 70),
             buttonRow.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
             buttonRow.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
@@ -201,11 +201,13 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
             badges.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 12),
             badges.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -16),
             toast.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -32),
             emptyLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
         ])
+        bottomBarBottom = bottomBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -14)
+        bottomBarTrailing = bottomBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16)
+        NSLayoutConstraint.activate([bottomBarBottom, bottomBarTrailing])
         let centered = titleGlass.centerXAnchor.constraint(equalTo: topBar.centerXAnchor)
         centered.priority = .defaultHigh
         centered.isActive = true
@@ -217,10 +219,13 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
         regularConstraints = [
             exifPill.centerYAnchor.constraint(equalTo: buttonRow.centerYAnchor),
             exifPill.trailingAnchor.constraint(lessThanOrEqualTo: buttonRow.leadingAnchor, constant: -16),
+            toast.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -16),
         ]
         compactConstraints = [
             exifPill.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -8),
             exifPill.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
+            // Above the EXIF line, so it stays readable.
+            toast.bottomAnchor.constraint(equalTo: exifPill.topAnchor, constant: -10),
         ]
         applySizeClass()
     }
@@ -228,6 +233,9 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
     private func applySizeClass() {
         NSLayoutConstraint.deactivate(isCompact ? regularConstraints : compactConstraints)
         NSLayoutConstraint.activate(isCompact ? compactConstraints : regularConstraints)
+        // iPad: away from the corner where iPadOS puts the handle for resizing the window.
+        bottomBarBottom.constant = isCompact ? -14 : -20
+        bottomBarTrailing.constant = isCompact ? -16 : -30
     }
 
     private func sizeClassChanged() {
@@ -381,7 +389,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
         markedBadge.isHidden = !marked
         let count = marks.count
         deleteButton.isHidden = count == 0
-        deleteButton.text = isCompact ? Format.number(count) : "Delete \(Format.number(count))"
+        deleteButton.text = "Delete \(Format.number(count))"
         deleteButton.accessibilityLabel = "Delete \(Format.photos(count)) marked for deletion"
         let camera = CameraImport.shared
         cameraButton.isHidden = !camera.hasCamera

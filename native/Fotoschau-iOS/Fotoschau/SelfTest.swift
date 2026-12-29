@@ -37,6 +37,8 @@ final class SelfTest {
     ]
 
     private let viewer: ViewerController
+    /// Kept: while the overview covers the viewer, the viewer has no window.
+    private weak var window: UIWindow?
     private let folder: URL
     private var pass = 0
     private var fail = 0
@@ -57,6 +59,7 @@ final class SelfTest {
     private typealias Step = (@escaping () -> Void) -> Void
 
     private func start() {
+        window = viewer.view.window
         log(BuildInfo.text)
         let size = viewer.view.bounds.size
         log("\(UIDevice.current.model) iOS \(UIDevice.current.systemVersion), \(Int(size.width))×\(Int(size.height)) pt, "
@@ -141,7 +144,7 @@ final class SelfTest {
                 }
             }
         }
-        one((1...6)[...])
+        one(Array(1...6)[...])
     }
 
     private func marking(_ next: @escaping () -> Void) {
@@ -411,7 +414,7 @@ final class SelfTest {
     }
 
     private func snapshot(_ name: String) {
-        guard let window = viewer.view.window else { return }
+        guard let window = window ?? viewer.view.window else { return }
         shots += 1
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

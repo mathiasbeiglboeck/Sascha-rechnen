@@ -168,10 +168,10 @@ enum ExifFormatter {
               let lon = number(gps[kCGImagePropertyGPSLongitude as String]) else { return nil }
         let latRef = gps[kCGImagePropertyGPSLatitudeRef as String] as? String ?? "N"
         let lonRef = gps[kCGImagePropertyGPSLongitudeRef as String] as? String ?? "E"
-        var text = String(format: "%.5f° %@, %.5f° %@", lat, latRef, lon, lonRef)
+        var text = String(format: "%.5f°\u{00A0}%@, %.5f°\u{00A0}%@", lat, latRef, lon, lonRef)
         if let alt = number(gps[kCGImagePropertyGPSAltitude as String]) {
             let below = int(gps[kCGImagePropertyGPSAltitudeRef as String]) == 1
-            text += String(format: ", %@%.0f m", below ? "−" : "", alt)
+            text += String(format: ", %@%.0f\u{00A0}m", below ? "−" : "", alt)
         }
         return text
     }
