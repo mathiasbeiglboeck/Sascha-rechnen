@@ -35,6 +35,12 @@
 // - notiz: eine Notiz als Claudes Tinte in ein handschriftliches Dokument des Ordners, wie Annotate in der App
 //   (POST …/<Ordner>/notiz). Wohin genau, rechnet der Helfer aus den Strichen aus (annotate.mjs placeInNotebook).
 // Auf beide wartet der Connector ein paar Sekunden (GET /api/projekte/ops/<id>), damit Claude gleich weiß, ob es klappte.
+//
+// Und für alle Projekte (Wunsch 29.12. aus dem Projekt „Elena“: eine kleine Änderung an einer langen .tex dauerte vier
+// Minuten, weil Claude die ganze Datei ausschreiben musste, und einmal überschrieb das Mathias' Änderungen von inzwischen):
+// - aendern: eine Stelle in einer Datei im Mac-Ordner ersetzen (POST …/<Ordner>/aendern {pfad, alter_text, neuer_text}).
+//   Der Helfer ersetzt sie in dem Stand, den die Datei am Mac gerade hat, nur wenn der alte Text dort genau einmal steht,
+//   und sagt sonst, wo er ihn gefunden hat. Auch darauf wartet der Connector ein paar Sekunden.
 
 import { clipTitle, markdownText, markdownTitle } from "./index.js";
 
@@ -47,6 +53,8 @@ const MAX_PDF_BYTES = 30 * 1024 * 1024;
 // Höchstens so viel auf einmal anhängen bzw. als eine Notiz schreiben (wie MAX_NOTE_CHARS im Helfer)
 export const MAX_APPEND_CHARS = 100000;
 export const MAX_NOTE_CHARS = 8000;
+// Alter und neuer Text einer Änderung (aendern) zusammen höchstens
+export const MAX_CHANGE_CHARS = 100000;
 // Farben und Größen einer Notiz, wie Claude sie nennt (Palette der App; annotate.mjs kennt dieselben)
 const NOTE_COLORS = { blau: "blue", rot: "red", grün: "green", gruen: "green", schwarz: "black", grau: "gray",
   orange: "orange", blue: "blue", red: "red", green: "green", black: "black", gray: "gray", grey: "gray" };
@@ -154,6 +162,8 @@ export const projekteMethods = {
             : Array.isArray(p.setzt) ? { setzt: p.setzt.filter((f) => typeof f === "string").slice(0, 50).map((f) => f.slice(0, 200)) } : {}),
           dateien: (Array.isArray(p.dateien) ? p.dateien : []).slice(0, 2000)
             .filter((x) => typeof x?.pfad === "string").map((x) => ({ pfad: x.pfad.slice(0, 300), size: Number(x.size) || 0, modified: Number(x.modified) || 0 })),
+          // Welche neueren Aufträge der Helfer ausführt (seit 29.12.: "aendern"); ältere Helfer melden nichts
+          ...(Array.isArray(p.kann) ? { kann: p.kann.filter((x) => typeof x === "string").slice(0, 20).map((x) => x.slice(0, 40)) } : {}),
         };
         let text = JSON.stringify(data);
         if (text.length > MAX_LIST_CHARS) {
@@ -273,18 +283,53 @@ export const projekteMethods = {
     if (!text.trim()) return fail("text fehlt", "text", 400);
     if (text.length > MAX_APPEND_CHARS) return fail("Zu viel auf einmal (höchstens 100 000 Zeichen)", "size", 413);
     const neu = body.neu === true;
-    // Wie am Mac (APFS): Groß- und Kleinschreibung egal, dann in seiner Schreibweise. Eine gekürzte Meldung (sehr viele
-    // Dateien) nennt nicht alle: dann prüft nur der Helfer
-    const want = pfad.normalize("NFC").toLocaleLowerCase("de");
-    const known = p.dateien.find((f) => String(f.pfad).normalize("NFC").toLocaleLowerCase("de") === want);
-    if (known) pfad = known.pfad;
+    const known = macPath(p, pfad);
+    if (known) pfad = known;
     else if (!neu && !p.gekuerzt) {
-      const list = p.dateien.map((f) => f.pfad).slice(0, 40);
-      return fail(`${pfad} gibt es im Mac-Ordner von „${p.ordner}“ nicht (Textdateien: ${list.join(", ") || "keine"}). ` +
+      return fail(`${pfad} gibt es im Mac-Ordner von „${p.ordner}“ nicht (Textdateien: ${fileList(p)}). ` +
         "Mit neu: true legt der Mac sie an.", "missing", 404);
     }
     const nachricht = typeof body.nachricht === "string" ? body.nachricht.replace(/\s+/g, " ").trim().slice(0, 300) : "";
     const q = this.queueProjectOp(p, "anhaengen", { pfad, inhalt: text, nachricht, ...(neu ? { neu: true } : {}), src: src || null });
+    if (q.response) return q.response;
+    return json({ ok: true, id: q.id, ordner: p.ordner, pfad });
+  },
+
+  /// Eine Stelle in einer Datei im Mac-Ordner ersetzen (Wunsch 29.12. aus dem Projekt „Elena“, für alle Projekte: nur
+  /// die Stelle schicken statt die ganze Datei auszuschreiben): { pfad, alter_text, neuer_text, nachricht }. Der Helfer
+  /// ersetzt sie in dem Stand, den die Datei am Mac gerade hat (der Spiegel hier kann älter sein; was Mathias inzwischen
+  /// geändert hat, bleibt), und nur, wenn der alte Text dort genau einmal steht. Mehrere Aufträge zur selben Datei kommen
+  /// in ihrer Reihenfolge an. Die Datei muss es geben, und der Helfer muss es können (er meldet kann: ["aendern"]; ein
+  /// älterer ließe den Auftrag liegen, und der Connector wartete umsonst)
+  addChangeOp(name, body, src) {
+    const p = this.findProject(name);
+    if (!p) return fail(this.unknownProject(), "unknown", 404);
+    if (!(Array.isArray(p.kann) && p.kann.includes("aendern"))) {
+      return fail("Der Helfer am Mac kann einzelne Stellen noch nicht ändern (er braucht ein Update, das macht Mathias). " +
+        "Bis dahin die ganze Datei mit notizbuch_projekt_datei_schreiben.", "helper", 409);
+    }
+    let pfad = safePath(body?.pfad);
+    if (!pfad) return fail(`pfad ungültig: relativ im Projekt, ohne .. und versteckte Ordner, Endung ${WRITE_EXT.join(" ")}, nie notizbuch.json`, "pfad", 400);
+    const alt = typeof body.alter_text === "string" ? body.alter_text : "";
+    const ersatz = typeof body.neuer_text === "string" ? body.neuer_text : null;
+    if (!alt) {
+      return fail("alter_text fehlt: die Stelle, die ersetzt werden soll, genau so, wie sie in der Datei steht (nur unten " +
+        "etwas anfügen: notizbuch_projekt_datei_anhaengen)", "alt", 400);
+    }
+    if (ersatz === null) return fail("neuer_text fehlt (leer: die Stelle löschen)", "neu", 400);
+    if (alt === ersatz) return fail("alter_text und neuer_text sind gleich: nichts zu ändern", "same", 400);
+    if (alt.length + ersatz.length > MAX_CHANGE_CHARS) {
+      return fail("Zu viel auf einmal (alter und neuer Text zusammen höchstens 100 000 Zeichen): in mehrere Änderungen " +
+        "teilen, oder eine ganz neue Fassung mit notizbuch_projekt_datei_schreiben", "size", 413);
+    }
+    const known = macPath(p, pfad);
+    if (known) pfad = known;
+    else if (!p.gekuerzt) {
+      return fail(`${pfad} gibt es im Mac-Ordner von „${p.ordner}“ nicht (Textdateien: ${fileList(p)}). Eine neue Datei: ` +
+        "notizbuch_projekt_datei_schreiben.", "missing", 404);
+    }
+    const nachricht = typeof body.nachricht === "string" ? body.nachricht.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+    const q = this.queueProjectOp(p, "aendern", { pfad, alt, ersatz, nachricht, src: src || null });
     if (q.response) return q.response;
     return json({ ok: true, id: q.id, ordner: p.ordner, pfad });
   },
@@ -419,10 +464,11 @@ export const projekteMethods = {
     const row = this.sql.exec("SELECT id, k, kind FROM projekt_ops WHERE id = ?", id).toArray()[0];
     if (!row) return json({ ok: true, gone: true });
     const status = body?.ok === false ? "fehler" : "erledigt";
-    const meldung = typeof body?.meldung === "string" ? body.meldung.slice(0, 500) : null;
+    // Bis 2000 Zeichen: Eine abgelehnte Änderung (aendern) zeigt, wie die Stelle in der Datei genau steht
+    const meldung = typeof body?.meldung === "string" ? body.meldung.slice(0, 2000) : null;
     this.ctx.storage.transactionSync(() => {
-      // Den Inhalt braucht danach niemand mehr
-      this.sql.exec("UPDATE projekt_ops SET status = ?, meldung = ?, data = json_remove(data, '$.inhalt') WHERE id = ?",
+      // Den Inhalt braucht danach niemand mehr (auch nicht alten und neuen Text einer Änderung)
+      this.sql.exec("UPDATE projekt_ops SET status = ?, meldung = ?, data = json_remove(data, '$.inhalt', '$.alt', '$.ersatz') WHERE id = ?",
         status, meldung, id);
       // Gelöscht: Das Projekt gibt es gleich nicht mehr (sonst zeigten die Apps es bis zur nächsten Meldung des Helfers
       // wieder, nun ohne loeschen)
@@ -452,7 +498,8 @@ export const projekteMethods = {
     if (same) {
       if (p.latex.some((x) => x.doc === String(same.id).toUpperCase())) {
         return fail(`„${same.title}“ setzt der Mac aus LaTeX (${p.latex.find((x) => x.doc === String(same.id).toUpperCase()).datei}). ` +
-          "Neue Fassung: die Quelle mit notizbuch_projekt_datei_schreiben ändern, der Mac setzt sie neu.", "latex", 409);
+          "Neue Fassung: die Quelle ändern (eine Stelle mit notizbuch_projekt_datei_aendern, ganz neu mit " +
+          "notizbuch_projekt_datei_schreiben), der Mac setzt sie neu.", "latex", 409);
       }
       const utf8 = isPDF ? null : new TextEncoder().encode(text);
       this.putBlob(`neu/${same.id}`, isPDF ? bytes : utf8.buffer.slice(utf8.byteOffset, utf8.byteOffset + utf8.byteLength),
@@ -560,6 +607,7 @@ export const projekteMethods = {
     if (id === "ops" && sub && method === "POST") return this.finishProjectOp(sub, await safeJSON(request));
     if (id === "ops" && sub && method === "GET") return this.projectOpStatus(sub);
     if (id && sub === "anhaengen" && method === "POST") return this.addAppendOp(id, await safeJSON(request), "api");
+    if (id && sub === "aendern" && method === "POST") return this.addChangeOp(id, await safeJSON(request), "api");
     if (id && sub === "notiz" && method === "POST") return this.addNoteOp(id, await safeJSON(request), "api");
     if (id && sub === "dateien" && method === "PUT") return this.putProjectFiles(id, await safeJSON(request));
     if (id && sub === "dateien" && method === "GET") return this.projectFile(id, url.searchParams.get("pfad"));
@@ -576,6 +624,17 @@ export const projekteMethods = {
     return fail("Unbekannte Adresse", "route", 404);
   },
 };
+
+/// Ein Pfad, wie der Mac ihn schreibt: Groß- und Kleinschreibung egal (wie APFS), dann in seiner Schreibweise; null,
+/// wenn der Helfer die Datei nicht gemeldet hat. Eine gekürzte Meldung (sehr viele Dateien, gekuerzt) nennt nicht alle:
+/// Dann prüft nur der Helfer
+function macPath(p, pfad) {
+  const want = pfad.normalize("NFC").toLocaleLowerCase("de");
+  return p.dateien.find((f) => String(f.pfad).normalize("NFC").toLocaleLowerCase("de") === want)?.pfad ?? null;
+}
+
+/// Die Textdateien eines Projekts für eine Fehlermeldung (die ersten 40)
+const fileList = (p) => p.dateien.map((f) => f.pfad).slice(0, 40).join(", ") || "keine";
 
 async function safeJSON(request) {
   try {

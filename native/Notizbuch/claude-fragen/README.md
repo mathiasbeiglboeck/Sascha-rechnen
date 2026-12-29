@@ -177,7 +177,12 @@ gleichzeitig möglich (alte Einträge mit `"art": "fragen"` gelten weiter):
   400 KB je Datei, 2,5 MB je Projekt, ohne Verstecktes) auf den Server, damit ein claude.ai-Projekt sie lesen kann, und
   schreibt Dateien, die es mit `notizbuch_projekt_datei_schreiben` schickt, in den Mac-Ordner: nie außerhalb (auch nicht
   über symbolische Links), nie `notizbuch.json`, mit git-Commit, wo es git gibt oder LaTeX gesetzt wird. Eine .tex setzt
-  der LaTeX-Modus danach von selbst neu. Markdown und PDFs (`notizbuch_projekt_ablegen`) gehen direkt in den
+  der LaTeX-Modus danach von selbst neu. Seit 29.12. (Wunsch aus dem Projekt „Elena“) ersetzt es auch nur eine Stelle
+  (`notizbuch_projekt_datei_aendern`, Auftrag „aendern“): im Stand, den die Datei am Mac gerade hat, nur wenn der alte Text
+  genau einmal darin steht (auch mit `\r\n` oder zerlegten Umlauten in der Datei), nur UTF-8, nie über Links; abgelehnt
+  sagt die Meldung, wo Ähnliches steht (anderer Leerraum, ab wo es abweicht, Datei am Mac neuer als der Spiegel), danach
+  spiegelt es die Datei gleich neu. Der Helfer meldet `kann: ["aendern"]`, sonst nimmt der Server den Auftrag nicht an.
+  Test: `test/aendern-helper-test.mjs`. Markdown und PDFs (`notizbuch_projekt_ablegen`) gehen direkt in den
   Notizbuch-Ordner; bei gleichem Titel übernimmt das erste Gerät mit der neuen App die neue Fassung (setzt Markdown,
   zählt Seiten), dann tauscht der Server das PDF.
 - **Stand des Setzens (seit 7.12.):** Die Meldung nennt je Haupt-.tex das Dokument, wann sie zuletzt gesetzt wurde

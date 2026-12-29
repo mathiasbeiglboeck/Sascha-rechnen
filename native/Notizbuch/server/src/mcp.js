@@ -8,7 +8,8 @@
 // beschreiben, in Projekt-Ordner liefern (Dokumente, Quelltexte) und dort ein Dokument löschen, auf dem nichts steht
 // (seit 7.12.; Striche und Sprechblasen nie), seit 24.12. Text unten an eine Datei eines Projekts hängen und eine Notiz
 // als Claudes Tinte in ein handschriftliches Dokument eines Projekts schreiben (für Sati in der Claude-App; die Striche
-// zeichnet der Helfer am Mac, gekennzeichnet wie bei Annotate). Sonst kommt er an Sync, Striche und Fragen nicht. Zum
+// zeichnet der Helfer am Mac, gekennzeichnet wie bei Annotate), seit 29.12. eine Stelle in einer Datei eines Projekts
+// ersetzen (alter → neuer Text, am Stand des Macs). Sonst kommt er an Sync, Striche und Fragen nicht. Zum
 // Sperren eine Variable MCP_VERSION setzen (andere Zeichenkette = neuer Schlüssel, der alte gilt dann nicht mehr).
 //
 // Jede Werkzeug-Ausführung ist eine Anfrage an das Durable Object, wie ein curl-Aufruf aus BRIEFKASTEN.md.
@@ -58,9 +59,10 @@ ist. Wie der Mac mit dem Ordner arbeitet, steht hier; das musst du nicht erst he
   Dateiname ohne .tex), sofern der Ordner LaTeX setzt (notizbuch_projekte: setzt_latex). Nach jeder Änderung setzt der
   Mac sie neu (meist binnen einer Minute, auch wenn sich eine Datei ändert, die sie mit \\input liest) und tauscht das PDF
   aus; seine handschriftlichen Notizen wandern mit ihren Zeilen mit. Neues Dokument, neue Fassung oder Variante = neue
-  .tex (notizbuch_projekt_datei_schreiben, ganzer Inhalt); Dateien ohne \\documentclass oder in Unterordnern sind
-  Bausteine, kein eigenes Dokument. Gezeigt wird das A4-PDF, jede Seite als eigene Seite mit abgeschnittenem oberem und
-  unterem Rand; alles übrige Layout (Seitenränder, oneside/twoside, Schriftgröße) bestimmt die .tex selbst. Eine
+  .tex (notizbuch_projekt_datei_schreiben, ganzer Inhalt); eine bestehende .tex ändern: notizbuch_projekt_datei_aendern
+  (siehe unten). Dateien ohne \\documentclass oder in Unterordnern sind Bausteine, kein eigenes Dokument. Gezeigt wird
+  das A4-PDF, jede Seite als eigene Seite mit abgeschnittenem oberem und unterem Rand; alles übrige Layout
+  (Seitenränder, oneside/twoside, Schriftgröße) bestimmt die .tex selbst. Eine
   Variante, die sich nur im Layout unterscheidet (etwa auf jeder Seite rechts ein breiter Rand für seine Notizen:
   oneside und geometry right=6.5cm), liest den Text der Hauptdatei mit \\input, statt ihn zu kopieren (Vorlage:
   antrag_full_v4_breiter_rand.tex im Projekt „Exciting Games LaTeX“). Nur Textdateien (.tex .bib .md .txt .sty .cls
@@ -69,11 +71,16 @@ ist. Wie der Mac mit dem Ordner arbeitet, steht hier; das musst du nicht erst he
   auf A4, rechts Platz für seine Notizen, die beim Neusetzen mit ihren Codezeilen mitwandern: jede .py direkt im Ordner
   als eigenes Dokument (Titel = Dateiname samt .py), und je Unterordner mit .py ein Dokument mit allen .py darin
   untereinander (aus_latex etwa „code/plotting/“, Titel „code › plotting (Python)“); eine neue .py dort kommt von selbst
-  dazu. Schreiben wie eine .tex (ganzer Inhalt); ausgeführt wird der Code am Mac nicht.
+  dazu. Schreiben und ändern wie eine .tex; ausgeführt wird der Code am Mac nicht.
 - Danach prüfen: notizbuch_projekte zeigt je Dokument aus_latex und gesetzt, und latex_fehler für jede .tex (oder jeden
   Code), die sich gerade nicht setzen lässt (im Notizbuch bleibt dann der letzte gute Stand).
 - notizbuch_projekt_dokument_entfernen löscht ein Dokument aus dem Ordner, nur wenn nichts darauf steht (sonst entscheidet
   Mathias in der App). Ein Dokument aus LaTeX bleibt, solange seine .tex direkt im Mac-Ordner liegt (bei Code: seine .py).
+- Eine bestehende Datei ändern (ein Wort, einen Satz, einen Absatz, eine Formel, einen Abschnitt): mit
+  notizbuch_projekt_datei_aendern nur die Stelle schicken (alter_text → neuer_text), nie dafür die ganze Datei neu
+  schreiben. Das dauert Sekunden (eine lange Datei ganz auszuschreiben dauert Minuten), und was Mathias oder der Claude
+  am Mac inzwischen geändert haben, bleibt: Der Mac ersetzt die Stelle in seinem aktuellen Stand. Mehrere Stellen: ein
+  Aufruf je Stelle.
 - Nur etwas unten an eine Datei (ein Protokoll, ein neuer Eintrag): notizbuch_projekt_datei_anhaengen schickt nur das
   Neue, statt die Datei ganz neu zu schreiben; der Mac hängt es an seinen aktuellen Stand an.
 - notizbuch_notiz_schreiben schreibt eine Notiz als Tinte in kleiner Handschrift in ein handschriftliches Dokument des
@@ -270,7 +277,8 @@ const TOOLS = [
       "dort schon ein Dokument mit diesem title, wird es eine neue Fassung davon: Das PDF wird ausgetauscht, seine " +
       "Notizen bleiben an ihrer Stelle auf den Seiten. Das ist ein fester Abzug: Was später noch geändert werden soll, " +
       "als .tex mit notizbuch_projekt_datei_schreiben in den Mac-Ordner (der Mac setzt sie selbst ins Notizbuch). Für " +
-      "Dokumente, die der Mac aus LaTeX setzt, statt dessen die Quelle mit notizbuch_projekt_datei_schreiben ändern. Ein " +
+      "Dokumente, die der Mac aus LaTeX setzt, statt dessen die Quelle ändern (eine Stelle mit " +
+      "notizbuch_projekt_datei_aendern, ganz neu mit notizbuch_projekt_datei_schreiben). Ein " +
       "großes PDF: notizbuch_hochlade_link, dann notizbuch_github_abholen mit projekt.",
     inputSchema: {
       type: "object",
@@ -299,10 +307,39 @@ const TOOLS = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "notizbuch_projekt_datei_aendern",
+    title: "Eine Stelle in einer Datei eines Projekts ändern",
+    description:
+      "Ändert eine Textdatei im Mac-Ordner eines Projekts an einer Stelle: alter_text wird durch neuer_text ersetzt, der " +
+      "Rest bleibt, wie er am Mac gerade ist (auch was Mathias oder der Claude am Mac inzwischen geändert haben). Für jede " +
+      "Änderung an einer bestehenden Datei (ein Wort, ein Satz, ein Absatz, eine Formel, ein Abschnitt) statt " +
+      "notizbuch_projekt_datei_schreiben: Du schickst nur die Stelle, das geht in Sekunden; eine lange Datei ganz " +
+      "auszuschreiben dauert Minuten. alter_text Zeichen für Zeichen so, wie er in der Datei steht (Leerzeichen, " +
+      "Zeilenumbrüche, Backslashes; siehe notizbuch_projekt_datei_lesen), und so lang, dass er nur an einer Stelle " +
+      "vorkommt. Steht er nicht oder mehrmals darin, ändert der Mac nichts und sagt, in welchen Zeilen er ihn (oder " +
+      "Ähnliches) gefunden hat. Mehrere Stellen: ein Aufruf je Stelle, sie kommen in ihrer Reihenfolge an. Mit git-Commit, " +
+      "wo der Ordner git hat; eine .tex oder .py setzt der Mac danach neu ins Notizbuch, Mathias' Notizen wandern mit. " +
+      "Wartet ein paar Sekunden auf den Mac und sagt, ob es geklappt hat und welche Zeilen es jetzt sind.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projekt: { type: "string", description: "Notizbuch-Ordner des Projekts (siehe notizbuch_projekte)" },
+        pfad: { type: "string", description: "relativ im Mac-Ordner, etwa kapitel/2.tex" },
+        alter_text: { type: "string", description: "die Stelle, genau wie sie jetzt in der Datei steht (muss genau einmal vorkommen)" },
+        neuer_text: { type: "string", description: "was an ihre Stelle kommt (leer: die Stelle löschen)" },
+        nachricht: { type: "string", description: "kurz, was sich ändert (für den git-Commit)" },
+      },
+      required: ["projekt", "pfad", "alter_text", "neuer_text"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: "notizbuch_projekt_datei_schreiben",
     title: "Datei in einen Projekt-Ordner schreiben",
     description:
-      "Schreibt eine Textdatei (ganzer neuer Inhalt) in den Mac-Ordner eines Projekts: Endung .tex .bib .md .txt .sty .cls " +
+      "Schreibt eine Textdatei mit ganzem neuem Inhalt in den Mac-Ordner eines Projekts, für eine neue Datei oder eine " +
+      "ganz neue Fassung. Eine bestehende Datei ändern: notizbuch_projekt_datei_aendern (nur die Stelle; Sekunden statt " +
+      "Minuten, und was sich am Mac inzwischen geändert hat, bleibt). Erlaubt: .tex .bib .md .txt .sty .cls " +
       ".bst .csv .py, nie notizbuch.json. Der Mac legt sie ab, sobald er wach ist (meist binnen Sekunden), mit einem " +
       "git-Commit (rückgängig machbar); eine .tex oder .py setzt er neu ins Notizbuch, Mathias' Notizen wandern mit. Eine " +
       "neue .tex mit \\documentclass direkt im Mac-Ordner wird ein neues Dokument (Titel = Dateiname ohne .tex), ebenso " +
@@ -669,12 +706,15 @@ async function callTool(name, a, { env, store, origin }) {
         const setzt = p.setzt === "alle" ? "alle .tex mit \\documentclass direkt im Mac-Ordner, dazu sein Python-Code (jede .py direkt " +
           "darin einzeln, je Unterordner mit .py ein Dokument)"
           : p.setzt === "keine" ? "keine (LaTeX ist hier abgeschaltet)" : Array.isArray(p.setzt) ? (p.setzt.length ? p.setzt : "keine") : undefined;
-        // Je Lieferung, was es war: eine Datei (pfad; angehängt: nur Text unten dazu) oder eine Notiz in ein Dokument
+        // Je Lieferung, was es war: eine Datei (pfad; angehängt: nur Text unten dazu; geändert: eine Stelle ersetzt) oder
+        // eine Notiz in ein Dokument
         const what = (o) => (o.kind === "notiz" ? { notiz: o.titel, ...(o.seite ? { seite: o.seite } : {}) }
-          : { pfad: o.pfad, ...(o.kind === "anhaengen" ? { angehaengt: true } : {}) });
+          : { pfad: o.pfad, ...(o.kind === "anhaengen" ? { angehaengt: true } : o.kind === "aendern" ? { geaendert: true } : {}) });
         const all = data.ops.filter((o) => o.k === p.k && o.kind !== "loeschen");
         // Nur die neuesten (in „me“ schreibt die Tagesregeln-App jeden Abend ein Dutzend Mal; Sati liest das mit)
-        const ops = all.slice(-MAX_LIEFERUNGEN).map((o) => ({ ...what(o), status: o.status, ...(o.meldung ? { meldung: o.meldung } : {}),
+        // Die Meldung gekürzt (eine abgelehnte Änderung kann lang sein; ganz stand sie in der Antwort des Werkzeugs)
+        const short = (m) => (m.length > 300 ? m.slice(0, 300) + "…" : m);
+        const ops = all.slice(-MAX_LIEFERUNGEN).map((o) => ({ ...what(o), status: o.status, ...(o.meldung ? { meldung: short(o.meldung) } : {}),
           zeit: new Date(o.created * 1000).toISOString() }));
         // In der App gelöscht, der Mac legt den Ordner gleich beiseite (Wunsch 10.12.): nichts mehr hineinliefern
         const weg = data.ops.some((o) => o.k === p.k && o.kind === "loeschen" && o.status === "offen");
@@ -729,6 +769,27 @@ async function callTool(name, a, { env, store, origin }) {
       return text(`Der Text für ${data.pfad} (Ordner „${data.ordner}“) wartet auf den Mac (schläft er?): Er hängt ihn an, sobald ` +
         "er wach ist, auch wenn du nichts mehr tust. Ob es geklappt hat, zeigt notizbuch_projekte unter lieferungen. Nicht noch " +
         "einmal schicken, sonst steht er zweimal da.");
+    }
+    case "notizbuch_projekt_datei_aendern": {
+      // Auch die Namen, die Claude von anderen Werkzeugen kennt (old_string/new_string), und kurze (alt/neu)
+      const pick = (...keys) => keys.map((k) => a[k]).find((v) => typeof v === "string");
+      const { data } = await postJSON(store, `/api/projekte/${encodeURIComponent(str(a.projekt, "projekt").trim())}/aendern`, {
+        pfad: a.pfad, alter_text: pick("alter_text", "alt", "old_string"), neuer_text: pick("neuer_text", "neu", "new_string"),
+        nachricht: a.nachricht,
+      });
+      const done = await waitForOp(env, store, data.id);
+      if (done?.status === "erledigt") {
+        const setzt = /\.(tex|py)$/i.test(data.pfad)
+          ? " Eine .tex oder .py setzt der Mac in etwa einer Minute neu ins Notizbuch (prüfen: notizbuch_projekte, gesetzt " +
+            "und latex_fehler)."
+          : "";
+        return text(`Geändert in ${data.pfad} im Mac-Ordner von „${data.ordner}“: ${done.meldung || "erledigt"}.${setzt}`);
+      }
+      if (done?.status === "fehler") throw new Error(`Nicht geändert: ${done.meldung || "Fehler am Mac"}`);
+      if (!done) throw new Error("Der Auftrag ist verschwunden (meldet der Mac das Projekt nicht mehr?). Siehe notizbuch_projekte.");
+      return text(`Die Änderung an ${data.pfad} (Ordner „${data.ordner}“) wartet auf den Mac (schläft er?): Er macht sie, ` +
+        "sobald er wach ist, auch wenn du nichts mehr tust, und nur, wenn alter_text dann noch genau einmal in der Datei " +
+        "steht. Ob es geklappt hat, zeigt notizbuch_projekte unter lieferungen. Nicht noch einmal schicken.");
     }
     case "notizbuch_notiz_schreiben": {
       const { data } = await postJSON(store, `/api/projekte/${encodeURIComponent(str(a.projekt, "projekt").trim())}/notiz`, {

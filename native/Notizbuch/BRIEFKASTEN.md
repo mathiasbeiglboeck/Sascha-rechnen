@@ -17,11 +17,15 @@ Ist in claude.ai der Connector „Notizbuch“ eingetragen, hat jeder Claude (Ch
 | `notizbuch_projekte` | die Projekt-Ordner: Dokumente (aus welcher .tex, wann gesetzt), LaTeX-Fehler, welche .tex der Ordner setzt, Textdateien am Mac, Lieferungen |
 | `notizbuch_projekt_ablegen` | Markdown oder PDF direkt in einen Projekt-Ordner; gleicher Titel = neue Fassung (PDF wird getauscht, Notizen bleiben) |
 | `notizbuch_projekt_datei_lesen` / `_schreiben` | Textdateien im Mac-Ordner eines Projekts (.tex, .md, …); eine geänderte .tex setzt der Mac neu |
+| `notizbuch_projekt_datei_aendern` | eine Stelle in einer solchen Datei ersetzen (alter → neuer Text, seit 29.12.): nur die Stelle statt der ganzen Datei, Sekunden statt Minuten; der Mac ersetzt sie in seinem aktuellen Stand und nur, wenn der alte Text genau einmal darin steht |
+| `notizbuch_projekt_datei_anhaengen` | Text unten an eine solche Datei (ein Protokoll, ein neuer Eintrag), am aktuellen Stand des Macs |
+| `notizbuch_notiz_schreiben` | eine Notiz als Claudes Tinte in ein handschriftliches Dokument eines Projekt-Ordners |
 | `notizbuch_projekt_dokument_entfernen` | ein Dokument aus einem Projekt-Ordner löschen, nur wenn nichts darauf steht (keine Striche, keine Sprechblasen) und es nicht aus einer .tex kommt |
 
 **Projekt-Ordner:** Gehört ein claude.ai-Projekt zu einem Notizbuch-Ordner (ein Satz in seinen Projekt-Anweisungen,
 etwa „Dein Notizbuch-Projekt ist SKR“, oder gleicher Name), liefert es mit `notizbuch_projekt_*` direkt dorthin statt
-nach „temp“. Für LaTeX-Dokumente ist die neue Fassung eine geänderte Quelle (`_datei_schreiben`): Der Mac setzt sie neu,
+nach „temp“. Für LaTeX-Dokumente ist die neue Fassung eine geänderte Quelle (eine Stelle mit `_datei_aendern`, ganz neu
+mit `_datei_schreiben`): Der Mac setzt sie neu,
 Mathias' Notizen wandern über SyncTeX mit. Jede .tex mit `\documentclass` direkt im Mac-Ordner ist ein eigenes Dokument
 (Titel = Dateiname), das Layout bestimmt die .tex selbst; eine reine Layout-Variante (etwa breiter Rand rechts für Notizen)
 liest den Text der Hauptdatei mit `\input`. Abgelegte PDFs und Markdown sind feste Abzüge. Das Wichtigste dazu steht in
