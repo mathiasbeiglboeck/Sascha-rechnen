@@ -226,6 +226,29 @@ if let neu = load("neuer-server.json") {
     }
 }
 
+print("Sterne an Ordnern (Wunsch 29.12.)")
+do {
+    var l = try lib(#"{"docs":[\#(good)],\#(extra),"favoriten":[{"ordner":"JUX","an":true,"t":1767000000000},{"ordner":"temp","an":false,"t":5}]}"#)
+    check(l.favoriten?.count == 2 && l.favoriten?.first?.ordner == "JUX" && l.favoriten?.first?.an == true
+          && l.favoriten?.first?.t == 1767000000000 && l.favoriten?.last?.an == false && l.problems.isEmpty,
+          "zwei Sterne gelesen (einer abgewählt)", "\(String(describing: l.favoriten))")
+    l = try lib(#"{"docs":[\#(good)]}"#)
+    check(l.favoriten == nil, "älterer Server ohne favoriten: nil (die hier gesetzten bleiben)")
+    l = try lib(#"{"docs":[\#(good)],"favoriten":[]}"#)
+    check(l.favoriten?.isEmpty == true, "leere Liste: [] (nicht nil, der Server kann Sterne)")
+    l = try lib(#"{"docs":[\#(good)],"favoriten":[{"ordner":"A","an":true,"t":1},null,{"ordner":"B","an":"ja","t":2},{"ordner":"C","t":3},7,{"ordner":"D","an":false,"t":4.5},"x",{"ordner":"E","an":true,"t":9}]}"#)
+    check(l.favoriten?.map(\.ordner) == ["A", "E"] && l.docs.count == 1 && l.problems.isEmpty,
+          "unlesbare Sterne fallen einzeln weg, der Rest gilt, Dokumente wie immer",
+          "\(String(describing: l.favoriten)) \(l.problems)")
+    l = try lib(#"{"docs":[\#(good)],"favoriten":{"ordner":"A"}}"#)
+    check(l.favoriten == nil && l.docs.count == 1 && l.problems == ["favoriten: nicht zu lesen, es bleibt der letzte Stand"],
+          "favoriten keine Liste: nil, die Dokumente trotzdem", "\(l.problems)")
+    let old = try decoder.decode(AltBibliothek.self, from: Data(#"{"docs":[\#(good)],"favoriten":[{"ordner":"JUX","an":true,"t":1}]}"#.utf8))
+    check(old.docs.count == 1, "eine ältere App liest die Bibliothek mit Sternen wie bisher")
+} catch {
+    check(false, "Sterne: wirft", "\(error)")
+}
+
 // Normalfall gleich schnell: 2000 gute Einträge, wie eine große Bibliothek
 let many = "{\"docs\":[" + (0..<2000).map { i in
     good.replacingOccurrences(of: A, with: String(format: "6F1E2D3C-4B5A-4987-8654-%012ld", i))

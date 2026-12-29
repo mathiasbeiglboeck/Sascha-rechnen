@@ -117,15 +117,16 @@ export const kontenMethods = {
     return k ? { id: k.id, admin: false, alle: false, wurzel: k.wurzel, name: k.name } : null;
   },
 
-  /// Was ein Konto (nicht das Hauptkonto) aufrufen darf: Bibliothek, Teilen, Nutzung, eigene Projekte anlegen, und alles
-  /// zu Dokumenten, die es sieht. Nicht: Helfer-Adressen, Briefkasten, Lernwörter, Listen, Konten
+  /// Was ein Konto (nicht das Hauptkonto) aufrufen darf: Bibliothek, Teilen, Nutzung, eigene Projekte anlegen, Sterne
+  /// an Ordnern (favoriten.js, nur die eigenen), und alles zu Dokumenten, die es sieht. Nicht: Helfer-Adressen,
+  /// Briefkasten, Lernwörter, Listen, Konten
   kontoDenied(who, area, id, sub, method) {
     if (["doc", "pdf", "md", "neu", "share"].includes(area)) {
       if (!id) return fail("Nicht erlaubt", "forbidden", 403);
       if (!this.docSichtbar(who, id)) return fail("Dieses Dokument gibt es nicht", "no-doc", 404);
       return null;
     }
-    if (["library", "ich", "freigaben", "nutzung", "projekte"].includes(area)) return null;
+    if (["library", "ich", "freigaben", "nutzung", "projekte", "favoriten"].includes(area)) return null;
     // Countdown (Wunsch 19.12. abends, Walters App): die Prognose der eigenen Fragen lesen (prognose filtert nach Konto)
     if (area === "asks" && id === "prognose" && !sub && method === "GET") return null;
     return fail("Nicht erlaubt", "forbidden", 403);

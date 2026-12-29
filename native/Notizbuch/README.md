@@ -46,6 +46,14 @@ Handschriftliche Notizen auf dünn grau kariertem A4 und Notizen auf PDFs, mit P
   mode "fotos" und vortrag "stelle" oder "ende" („ende“ gilt auch mit älterem Seitenstand). Walters App hat denselben
   Knopf für Papierzettel, ohne „At the End“. Testrunde test/vortrag/rc-runde.md.
 - Daten: `Dokumente/Notizbuch/<id>/` mit `meta.json`, `drawing.data` (PKDrawing über alle Seiten, 768 Punkte breites Seitenkoordinatensystem) und bei PDFs `source.pdf`. Der Ordner ist in der Dateien-App unter „Auf meinem iPad > Notizbuch“ sichtbar.
+- Übersicht, Ordner (Wunsch 29.12.): als **Liste** (Standard, eine schmale Zeile je Ordner: Stern, Zeichen der Ordnerart,
+  Name, rechts geteilt bzw. „kept 2 weeks“ und die Zahl der Dokumente) oder als Kacheln; umschalten mit dem Knopf links
+  oben neben dem Zahnrad (je Gerät gemerkt). Dokumente ohne Ordner stehen unter der Liste weiter als Kacheln. Jeder Ordner
+  hat einen **Stern** (Zeile links, Kachel oben links, auch im Menü beim langen Drücken): Ordner mit Stern stehen oben, in
+  der Liste in einem eigenen Block, unter sich wie die übrigen (temp zuerst, dann nach Namen). Die Sterne gelten je Konto
+  auf allen Geräten (Server `src/favoriten.js`, neueste Änderung gewinnt); ein älterer Server kennt sie nicht, dann
+  bleiben sie auf dem Gerät und gehen hinauf, sobald er sie kennt. Umbenennen nimmt den Stern mit, Auflösen und Löschen
+  nehmen ihn weg. Testrunde test/ordner-liste/rc-runde.md.
 - Übersicht, langes Drücken auf ein Dokument: Rename, Move to Folder, **Copy to Folder** (seit 7.12.: eine eigene Kopie mit
   neuer ID, Striche und PDF wie jetzt im Original, danach unabhängig; im selben Ordner heißt sie „<Name> copy“; meta.json
   trägt `copiedFrom`). Claudes Fragen und Antworten, Lücken und Teilen-Links bleiben beim Original, und die Kopie eines

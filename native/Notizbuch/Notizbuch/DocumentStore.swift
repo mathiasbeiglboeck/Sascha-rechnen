@@ -163,6 +163,91 @@ final class DocumentStore: ObservableObject {
         guard let folder else { return nil }
         return shares[Self.folderKey(folder)]
     }
+
+    // MARK: Ordner mit Stern
+
+    /// Ordner mit Stern (Wunsch 29.12.: „einen Favoritenstern, den ich antippen kann. Der sorgt dann dafür, dass sie oben
+    /// stehen“), klein geschrieben → letzter Stand, auch abgewählte (mit Zeit: die neueste Änderung gewinnt). Gemerkt für
+    /// den Start ohne Netz; der Server hält sie je Konto, auf allen seinen Geräten gleich (server/src/favoriten.js)
+    @Published private(set) var favorites: [String: FolderFavorite] = {
+        guard let data = UserDefaults.standard.data(forKey: "folderFavorites"),
+              let map = try? JSONDecoder().decode([String: FolderFavorite].self, from: data) else { return [:] }
+        return map
+    }()
+    /// Hier geändert und noch nicht beim Server (klein geschrieben). Ein älterer Server kennt keine Sterne: Dann warten sie
+    /// hier, bis er sie kennt, und gelten bis dahin nur auf diesem Gerät
+    private(set) var favoritesPending: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "folderFavoritesPending") ?? [])
+
+    func isFavorite(_ folder: String?) -> Bool {
+        guard let folder else { return false }
+        return favorites[Self.folderKey(folder)]?.an == true
+    }
+
+    /// Stern setzen oder abwählen; geht mit dem nächsten Abgleich der Bibliothek hinauf
+    func setFavorite(_ folder: String, _ on: Bool) {
+        let key = Self.folderKey(folder)
+        guard !key.isEmpty else { return }
+        // Später als der letzte bekannte Stand, auch wenn die Uhr dieses Geräts nachgeht: Sonst gälte die Änderung nicht
+        let now = Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
+        var next = favorites
+        next[key] = FolderFavorite(ordner: folder.trimmingCharacters(in: .whitespacesAndNewlines), an: on,
+                                   t: max(now, (favorites[key]?.t ?? 0) + 1))
+        var pending = favoritesPending
+        pending.insert(key)
+        saveFavorites(next, pending: pending)
+    }
+
+    /// Ein Ordner bekommt einen neuen Namen: Sein Stern geht mit
+    func moveFavorite(from old: String, to new: String) {
+        guard isFavorite(old), Self.folderKey(old) != Self.folderKey(new) else { return }
+        setFavorite(old, false)
+        setFavorite(new, true)
+    }
+
+    /// Was noch hinauf muss (der Server nimmt höchstens 200 auf einmal; der Rest geht beim nächsten Abgleich)
+    var pendingFavorites: [FolderFavorite] {
+        Array(favoritesPending.sorted().compactMap { favorites[$0] }.prefix(200))
+    }
+
+    /// Der Stand des Servers (aus der Bibliothek oder als Antwort aufs Hochladen): Je Ordner gilt die neueste Änderung,
+    /// gleich alt die des Servers (er behält dann seine). Was hier neuer ist, geht (wieder) hinauf; ebenso ein Stern, den
+    /// der Server gar nicht kennt (er war zu alt, oder ein anderer Server). Ein Abgewählter, den er nicht kennt, fällt weg
+    func mergeFavorites(_ remote: [FolderFavorite]) {
+        var next = favorites
+        var pending = favoritesPending
+        var seen = Set<String>()
+        for r in remote {
+            let key = Self.folderKey(r.ordner)
+            guard !key.isEmpty else { continue }
+            seen.insert(key)
+            if let local = next[key], local.t > r.t {
+                pending.insert(key)
+            } else {
+                next[key] = r
+                pending.remove(key)
+            }
+        }
+        for (key, local) in next where !seen.contains(key) {
+            if local.an {
+                pending.insert(key)
+            } else if !pending.contains(key) {
+                next[key] = nil
+            }
+        }
+        saveFavorites(next, pending: pending)
+    }
+
+    private func saveFavorites(_ next: [String: FolderFavorite], pending: Set<String>) {
+        if next != favorites {
+            favorites = next
+            UserDefaults.standard.set(try? JSONEncoder().encode(next), forKey: "folderFavorites")
+        }
+        if pending != favoritesPending {
+            favoritesPending = pending
+            UserDefaults.standard.set(pending.sorted(), forKey: "folderFavoritesPending")
+        }
+    }
     let root: URL
     private let fm = FileManager.default
     /// Schreibt Zeichnungen und den Sync-Stand im Hintergrund, der Reihe nach
