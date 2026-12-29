@@ -655,6 +655,7 @@ extension LibraryView {
     /// Ein Block der Liste: weiß, mit dünnen Linien zwischen den Zeilen (ab dem Namen)
     private func folderGroup(_ names: [String], counts: [String: Int]) -> some View {
         VStack(spacing: 0) {
+            // id = der Name (nicht die Stelle): „Zurück“ rollt zu ihm (scrollAfterFolderChange)
             ForEach(Array(names.enumerated()), id: \.element) { index, name in
                 folderRow(name, count: counts[name] ?? 0)
                 if index < names.count - 1 {
@@ -815,10 +816,11 @@ extension LibraryView {
         // Folder“, debug/docs (alle Dokumente ins Protokoll), debug/close (zurück zur Übersicht wie der Pfeil),
         // debug/deletefolder?name=<Ordner> wie „Delete Folder“, debug/undo wie „Undo“, debug/commit (endgültig,
         // ohne die Sekunden abzuwarten), debug/folders (die Ordner der Übersicht ins Protokoll), debug/favorite?name=
-        // <Ordner>&on=1|0 wie der Stern, debug/tiles?on=1|0 wie der Knopf Liste/Kacheln
+        // <Ordner>&on=1|0 wie der Stern, debug/tiles?on=1|0 wie der Knopf Liste/Kacheln, debug/emptyfolders?n=40 legt
+        // leere Ordner „Rolle 01“ … an, damit die Liste länger als der Schirm wird (&clear nimmt sie wieder weg)
         if url.scheme == "notizbuch", url.host == "debug",
            ["/open", "/folder", "/share", "/settings", "/copy", "/docs", "/close", "/deletefolder", "/undo", "/commit",
-            "/folders", "/favorite", "/tiles"].contains(url.path) {
+            "/folders", "/favorite", "/tiles", "/emptyfolders"].contains(url.path) {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
             let close = items.contains(where: { $0.name == "close" })
@@ -887,6 +889,15 @@ extension LibraryView {
             case "/tiles":
                 foldersAsTiles = value("on").map { $0 != "0" } ?? !foldersAsTiles
                 NSLog("Bibliothek-Debug: tiles %@", foldersAsTiles ? "Kacheln" : "Liste")
+            case "/emptyfolders":
+                if items.contains(where: { $0.name == "clear" }) {
+                    emptyFoldersRaw = emptyFolders.filter { !$0.hasPrefix("Rolle ") }.joined(separator: "\n")
+                } else {
+                    let n = min(max(value("n").flatMap { Int($0) } ?? 40, 1), 200)
+                    let made = (1...n).map { "Rolle " + String(format: "%02ld", $0) }.filter { !folders.contains($0) }
+                    emptyFoldersRaw = (emptyFolders + made).joined(separator: "\n")
+                }
+                NSLog("Bibliothek-Debug: emptyfolders, jetzt %ld Ordner", folders.count)
             default:
                 showSettings = !close
             }
