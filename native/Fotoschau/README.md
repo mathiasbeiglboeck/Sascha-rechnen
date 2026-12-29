@@ -108,7 +108,7 @@ vielen Fotos „Are you sure you want to open 46 items?“) und lässt dann den 
 öffnen, damit Fotoschau nach vorne kommt. Liegen die Fotos in Documents, Downloads oder iCloud
 Drive, fragt macOS dabei einmalig, ob Fotoschau dort lesen darf.
 
-Return bleibt beim Finder, wenn ein Name gerade bearbeitet wird, im Suchfeld, in Dialogen,
+Return bleibt, wo es hingehört, wenn ein Name gerade bearbeitet wird, im Suchfeld, in Dialogen, in Spotlight,
 mit gedrückter Sondertaste und wenn keine Fotos markiert sind (Ordner usw.: Umbenennen wie
 gewohnt). Fotos umbenennen: Rechtsklick → Umbenennen, oder auf den Namen klicken.
 Ausschalten: Menü Fotoschau → „Open Photos with Return in Finder“. Protokoll:

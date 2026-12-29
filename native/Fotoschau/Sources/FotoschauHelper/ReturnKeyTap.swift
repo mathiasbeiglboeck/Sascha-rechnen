@@ -129,6 +129,8 @@ final class ReturnKeyTap {
         guard event.flags.intersection(modifiers).isEmpty else { return pass }
         let front = frontmost.current
         guard front.bundleID == Self.finderBundleID, front.pid > 0 else { return pass }
+        // Return in Spotlight or another floating field is not for Finder.
+        if let owner = FinderFocus.keyboardOwner, owner != front.pid { return pass }
         // Renaming, typing in the search field, a dialog or sheet: Return belongs to Finder.
         let now = DispatchTime.now().uptimeNanoseconds
         if let reason = FinderFocus.reasonToLeaveReturn(pid: front.pid) {
@@ -183,6 +185,17 @@ enum FinderFocus {
         "AXSegmentedControl", "AXDateField", "AXColorWell",
     ]
     private static let dialogSubroles: Set<String> = ["AXDialog", "AXSystemDialog", "AXFloatingWindow"]
+
+    /// The app that gets the keys now. Spotlight and other floating fields get them although Finder stays in
+    /// front, and `FrontmostTracker` can be late while the helper waits for Finder. nil: no answer.
+    static var keyboardOwner: pid_t? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute as CFString,
+                                            &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        var pid: pid_t = 0
+        return AXUIElementGetPid(value as! AXUIElement, &pid) == .success ? pid : nil
+    }
 
     /// Why Return stays with Finder (text field, dialog, sheet – or no clear answer), for the log;
     /// nil: Fotoschau takes it.
