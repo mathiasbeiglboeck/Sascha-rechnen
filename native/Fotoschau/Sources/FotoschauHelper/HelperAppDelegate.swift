@@ -138,6 +138,15 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         keyTap?.setListening(finderIsInFront && HelperStatus.shared.automation != "denied")
     }
 
+    /// Finder may take seconds to answer. Meanwhile the main thread waits and would not notice that another app
+    /// came to the front: after one second no keys pass through the helper any more, until the next `poll`.
+    private func askingFinder<Answer>(_ ask: () -> Answer) -> Answer {
+        let tooLong = DispatchWorkItem { [keyTap] in keyTap?.setListening(false) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: tooLong)
+        defer { tooLong.cancel() }
+        return ask()
+    }
+
     /// Every 2 s: key watcher ready when Accessibility is allowed, gone as soon as it is taken away
     /// (an active tap without the permission could stall the keyboard).
     private func poll() {
@@ -206,7 +215,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     /// first Return): then it is asked again, up to `busyTries` times, before Return goes back to it.
     private func askFinderForSelection(finderPID: pid_t, attempt: Int, started: Date) {
         let status = HelperStatus.shared
-        let result = FinderBridge.selection()
+        let result = askingFinder { FinderBridge.selection() }
         let elapsed = Int(Date().timeIntervalSince(started) * 1000)
         let busyNote = attempt > 1 ? ", Finder was busy, answered at try \(attempt)" : ""
         switch result {
@@ -253,14 +262,15 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         configuration.activates = true
         NSWorkspace.shared.open(photos, withApplicationAt: appURL, configuration: configuration) { [weak self] _, error in
             DispatchQueue.main.async {
+                guard let self else { return }
                 if let error {
                     HelperLog.write("Handing the photos to Fotoschau failed (\(error.localizedDescription)) – Finder opens them.")
-                    if let finderError = FinderBridge.open(photos, with: appURL) {
+                    if let finderError = self.askingFinder({ FinderBridge.open(photos, with: appURL) }) {
                         HelperLog.write("Finder could not open them either (\(finderError)).")
                     }
                     return
                 }
-                self?.bringFotoschauForward(appURL, attempt: 1)
+                self.bringFotoschauForward(appURL, attempt: 1)
             }
         }
     }
@@ -269,13 +279,14 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     /// front? If not, Finder opens Fotoschau.app, which brings it forward.
     private func bringFotoschauForward(_ appURL: URL, attempt: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
             if HelperAppDelegate.fotoschauIsInFront {
                 if attempt == 1 { HelperLog.write("Fotoschau came to the front by itself.") }
                 return
             }
-            if let error = FinderBridge.bringToFront(appURL) {
+            if let error = self.askingFinder({ FinderBridge.bringToFront(appURL) }) {
                 if error.isBusy && attempt < 3 {
-                    self?.bringFotoschauForward(appURL, attempt: attempt + 1)
+                    self.bringFotoschauForward(appURL, attempt: attempt + 1)
                 } else {
                     HelperLog.write("Finder could not bring Fotoschau to the front (\(error)).")
                 }
