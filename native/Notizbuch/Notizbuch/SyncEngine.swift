@@ -648,6 +648,27 @@ final class SyncEngine: ObservableObject {
         await task.value
     }
 
+    /// Hier gesetzte oder abgewählte Sterne hinauf (PUT /api/favoriten); die Antwort ist der ganze Stand des Kontos.
+    /// Scheitert es, versucht es der nächste Abgleich, und die Bibliothek gleicht trotzdem weiter ab
+    private func pushFavorites() async {
+        let pending = store.pendingFavorites
+        guard !pending.isEmpty else { return }
+        struct Body: Encodable { var favoriten: [FolderFavorite] }
+        struct Reply: Decodable { var favoriten: FavoriteList }
+        do {
+            let data = try await request("PUT", "/api/favoriten", body: try JSONEncoder().encode(Body(favoriten: pending)))
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            store.mergeFavorites(reply.favoriten.items)
+            #if DEBUG
+            NSLog("Sterne-Debug: %ld hinauf, am Server %ld mit Stern: %@", pending.count,
+                  reply.favoriten.items.filter(\.an).count,
+                  reply.favoriten.items.filter(\.an).map(\.ordner).joined(separator: " | "))
+            #endif
+        } catch {
+            Log.sync.error("Sterne nicht hinauf: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     /// Nach dem Löschen oder Einfügen von Seiten in einem PDF: Diese Fassung muss vor den verschobenen Strichen
     /// auf den Server
     func notePDFUploadPending(_ id: UUID) {
@@ -708,6 +729,12 @@ final class SyncEngine: ObservableObject {
             }
             // Geteilte Ordner und Konto (seit 6.12.; ältere Server melden beides nicht, dann bleibt es leer)
             if let shares = library.freigaben { store.setShares(shares, account: library.konto) }
+            // Ordner mit Stern (seit 29.12.): der Stand des Kontos, dann was hier geändert wurde hinauf. Ältere Server
+            // melden keine; dann gelten die hier gesetzten nur auf diesem Gerät, bis der Server sie kennt
+            if let favorites = library.favoriten {
+                store.mergeFavorites(favorites)
+                await pushFavorites()
+            }
             var remoteByID: [UUID: RemoteMeta] = [:]
             for r in remote { remoteByID[r.id] = r }
             remoteSeqs = remoteByID.mapValues { $0.strokeSeq ?? 0 }

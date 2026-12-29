@@ -29,6 +29,7 @@ import { projekteMethods, setupProjekte } from "./projekte.js";
 import { HAUPT, kontenMethods, setupKonten, isKontoToken } from "./konten.js";
 import { lueckenMethods, setupLuecken } from "./luecken.js";
 import { githubMethods, handleGitHubPage, setupGitHub } from "./github.js";
+import { favoritenMethods, setupFavoriten } from "./favoriten.js";
 import { isPrivateData, markOpen } from "./privat.js";
 
 const CHUNK = 1024 * 1024;
@@ -250,6 +251,7 @@ export class Store extends DurableObject {
     setupKonten(this.sql);
     setupLuecken(this.sql);
     setupGitHub(this.sql);
+    setupFavoriten(this.sql);
     // Graue Schrift nur für Mathias (privat.js): seit wann, und einmalig Graues in Ordnern anderer Konten offen
     this.privatAnfang();
     // Lebenszeichen des Helfers am Mac: beantwortet, ohne das Objekt zu wecken (kostet so gut wie nichts)
@@ -355,12 +357,14 @@ export class Store extends DurableObject {
         return json({ ok: true });
       }
 
+      // Ordner mit Stern (favoriten.js, Wunsch 29.12.): je Konto; die Apps schicken ihre Änderungen
+      if (area === "favoriten" && !id) return await this.favoritenRoute(request, who);
       if (area === "library" && !id && method === "GET") {
         // Der Helfer am Mac (?alle=1) sieht alles mit echten Ordnernamen; die Apps nur ihr Konto und geteilte Ordner,
-        // dazu, welche ihrer Ordner geteilt sind (freigaben: Ordner → {von} bzw. {mit})
+        // dazu, welche ihrer Ordner geteilt sind (freigaben: Ordner → {von} bzw. {mit}) und welche einen Stern haben
         if (who.alle) return json({ docs: this.library(), projekte: this.projectFolders() });
         return json({ docs: this.libraryFor(who), projekte: this.projectFoldersFor(who), freigaben: this.freigabenFor(who),
-          konto: { id: who.id, name: who.name } });
+          konto: { id: who.id, name: who.name }, favoriten: this.favoritenFor(who) });
       }
       if (area === "library" && id && method === "PUT") {
         const body = await request.json();
@@ -2152,3 +2156,4 @@ Object.assign(Store.prototype, projekteMethods);
 Object.assign(Store.prototype, kontenMethods);
 Object.assign(Store.prototype, lueckenMethods);
 Object.assign(Store.prototype, githubMethods);
+Object.assign(Store.prototype, favoritenMethods);

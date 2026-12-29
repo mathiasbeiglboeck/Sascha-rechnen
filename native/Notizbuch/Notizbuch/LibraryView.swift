@@ -36,6 +36,8 @@ struct LibraryView: View {
     @State private var pendingSetup: SetupLink?
     /// Angelegte, aber noch leere Ordner (nur auf diesem Gerät; mit dem ersten Dokument gelten sie überall)
     @AppStorage("emptyFolders") private var emptyFoldersRaw = ""
+    /// Die Ordner als Kacheln statt als Liste (Wunsch 29.12.: die Liste ist der Standard; je Gerät gemerkt)
+    @AppStorage("foldersAsTiles") private var foldersAsTiles = false
     /// Name einer neuen LaTeX-Datei im geöffneten iCloud-Projekt
     @State private var askingTexName = false
     @State private var texName = ""
@@ -197,69 +199,7 @@ struct LibraryView: View {
     /// `overview`, sonst wird es dem Typprüfer zu viel
     private var overviewGrid: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 24)], spacing: 28) {
-                if currentFolder == nil {
-                    ForEach(folders, id: \.self) { name in
-                        FolderCard(name: name, count: shownDocs.filter { $0.folder == name }.count,
-                                   isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name),
-                                   isIcloud: store.isIcloudProject(name), share: store.share(name))
-                            .onTapGesture { currentFolder = name }
-                            .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
-                            .contextMenu {
-                                if name != DocumentStore.tempFolder {
-                                Button {
-                                    folderName = name
-                                    renamingFolder = name
-                                } label: { Label("Rename Folder", systemImage: "pencil") }
-                                // Ein bestehender Ordner wird iCloud-Projekt (Projekte am Mac bleiben, wie sie sind)
-                                if !store.isProject(name) && sync.isConfigured {
-                                    Button { requestIcloud(name) } label: {
-                                        Label("Make iCloud Project", systemImage: "icloud.and.arrow.up")
-                                    }
-                                }
-                                // Mit einem anderen Konto teilen (Wunsch 6.12.), oder einen geteilten wieder abgeben
-                                if sync.isConfigured {
-                                    Button { sharing = name } label: {
-                                        Label(store.share(name)?.von != nil ? "Shared with Me …" : "Share with …",
-                                              systemImage: "person.2")
-                                    }
-                                }
-                                Button(role: .destructive) { removeFolder(name) } label: {
-                                    Label("Dissolve Folder", systemImage: "folder.badge.minus")
-                                }
-                                // Wunsch 10.12.: den Ordner samt Dokumenten löschen, ohne Nachfrage, kurz „Undo“. Ein
-                                // Projekt-Ordner: Der Mac sichert die Dokumente und legt seinen Ordner beiseite. Nicht ein
-                                // Ordner, den ein anderes Konto mit diesem teilt („Remove from My Library“ unter „Shared
-                                // with Me …“; der Server löschte sonst nur, was dieses Konto darin angelegt hat)
-                                if store.share(name)?.von == nil {
-                                    Button(role: .destructive) { startDelete(folder: name) } label: {
-                                        Label("Delete Folder", systemImage: "trash")
-                                    }
-                                }
-                                }
-                            }
-                    }
-                }
-                ForEach(visibleDocs) { doc in
-                    DocCard(doc: doc)
-                        .onTapGesture { tabs.open(doc) }
-                        .draggable(doc.id.uuidString)
-                        .contextMenu {
-                            Button {
-                                newTitle = doc.title
-                                renaming = doc
-                            } label: { Label("Rename", systemImage: "pencil") }
-                            moveMenu(doc)
-                            copyMenu(doc)
-                            Button(role: .destructive) {
-                                startDelete(doc)
-                            } label: { Label("Delete", systemImage: "trash") }
-                        }
-                }
-            }
-            .padding(24)
-            .id(Self.topAnchor)
-
+            overviewItems
             if sync.isConfigured {
                 Text(syncLine)
                     .font(.caption)
@@ -269,15 +209,16 @@ struct LibraryView: View {
         }
     }
 
-    /// Ganz oben in der Übersicht (siehe `scrollAfterFolderChange`)
+    /// Oben am Raster der Karten. In einem offenen Ordner steht nur das Raster, also ist es dort ganz oben (siehe
+    /// `scrollAfterFolderChange`)
     private static let topAnchor = "library-top"
 
     /// Fehler 28.12. (iPad Pro, App 398): „Stochastik lehramt latex“ wirkte leer, auch nach einem Neustart der App, obwohl
     /// alle drei Dokumente richtig am Gerät lagen. Vermutete Ursache: Ein Ordner öffnet sich in derselben Bildlaufansicht
     /// wie die Übersicht. Ist die weit nach unten gerollt (der Ordner steht in der langen Liste weit unten), bleibt sie
     /// dort, wenn der Inhalt auf ein paar Karten schrumpft (bekannt von Lazy-Stacks), und die Karten liegen oben außer
-    /// Sicht, bis man wischt. Darum beim Öffnen eines Ordners nach ganz oben, beim Zurück zur Karte des Ordners, aus dem
-    /// man kommt. Erst nach dem Austausch der Karten, sonst gilt noch die alte Höhe
+    /// Sicht, bis man wischt. Darum beim Öffnen eines Ordners nach ganz oben, beim Zurück zur Zeile (oder Karte) des
+    /// Ordners, aus dem man kommt. Erst nach dem Austausch der Karten, sonst gilt noch die alte Höhe
     private func scrollAfterFolderChange(_ proxy: ScrollViewProxy, from old: String?, to new: String?) {
         DispatchQueue.main.async {
             if new != nil {
@@ -383,6 +324,17 @@ struct LibraryView: View {
                     Button { showLernen = true } label: { Label("Lernwörter üben", systemImage: "character.book.closed") }
                 }
             }
+            ToolbarItem(placement: .topBarLeading) {
+                // Wunsch 29.12.: Ordner als Liste (Standard) oder als Kacheln; das Zeichen zeigt, wohin es umschaltet
+                if currentFolder == nil {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { foldersAsTiles.toggle() }
+                    } label: {
+                        Label(foldersAsTiles ? "Show Folders as List" : "Show Folders as Tiles",
+                              systemImage: foldersAsTiles ? "list.bullet" : "square.grid.2x2")
+                    }
+                }
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 if currentFolder == nil {
                     Button {
@@ -441,6 +393,53 @@ struct LibraryView: View {
                 Task { await sync.syncLibrary() }
             } catch {
                 importError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Ordner und Dokumente der Übersicht. Wunsch 29.12.: auf der obersten Ebene die Ordner als Liste (Standard), oben die
+    /// mit Stern; darunter die Dokumente ohne Ordner wie bisher als Kacheln (nur, wenn es welche gibt). Umgeschaltet auf
+    /// Kacheln (und in einem Ordner) alles wie bisher in einem Raster. Eigene Ausdrücke für den Typprüfer (siehe `overview`)
+    @ViewBuilder private var overviewItems: some View {
+        if showsFolderList && !folders.isEmpty {
+            folderList
+                .padding(.horizontal, 24)
+                .padding(.top, 12)
+                .padding(.bottom, visibleDocs.isEmpty ? 24 : 0)
+        }
+        if !showsFolderList || !visibleDocs.isEmpty {
+            tileGrid.padding(24).id(Self.topAnchor)
+        }
+    }
+
+    private var tileGrid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 24)], spacing: 28) {
+            if currentFolder == nil && foldersAsTiles {
+                ForEach(folders, id: \.self) { name in
+                    FolderCard(name: name, count: shownDocs.filter { $0.folder == name }.count,
+                               isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name),
+                               isIcloud: store.isIcloudProject(name), share: store.share(name),
+                               isFavorite: store.isFavorite(name), onStar: { toggleFavorite(name) })
+                        .onTapGesture { currentFolder = name }
+                        .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
+                        .contextMenu { folderMenu(name) }
+                }
+            }
+            ForEach(visibleDocs) { doc in
+                DocCard(doc: doc)
+                    .onTapGesture { tabs.open(doc) }
+                    .draggable(doc.id.uuidString)
+                    .contextMenu {
+                        Button {
+                            newTitle = doc.title
+                            renaming = doc
+                        } label: { Label("Rename", systemImage: "pencil") }
+                        moveMenu(doc)
+                        copyMenu(doc)
+                        Button(role: .destructive) {
+                            startDelete(doc)
+                        } label: { Label("Delete", systemImage: "trash") }
+                    }
             }
         }
     }
@@ -621,7 +620,8 @@ extension LibraryView {
     /// Alle Ordner: zuerst „temp“ (immer da), dann die aus den Dokumenten (kommen auch über den Sync), die noch leeren
     /// und die Projekt-Ordner, die der Mac meldet, auch ohne Dokument (etwa ein eben angelegtes iCloud-Projekt). Ohne die
     /// gelöschten: den, der noch rückgängig zu machen ist, und Projekt-Ordner, die der Mac gerade samt Dokumenten
-    /// beiseitelegt (oder deren Auftrag noch hinauf muss)
+    /// beiseitelegt (oder deren Auftrag noch hinauf muss). Die mit Stern stehen vor allen anderen (Wunsch 29.12.), unter
+    /// sich ebenso geordnet: temp zuerst, falls es einen hat, dann nach Namen
     private var folders: [String] {
         let temp = DocumentStore.tempFolder
         var names = Set(store.documents.compactMap(\.folder) + emptyFolders)
@@ -629,9 +629,103 @@ extension LibraryView {
         for name in store.projectFolderNames where !keys.contains(DocumentStore.folderKey(name)) { names.insert(name) }
         let removing = store.hiddenFolders.union(sync.projectDeletions.map(DocumentStore.folderKey))
         names = names.filter { $0 != deleting?.folder && !removing.contains(DocumentStore.folderKey($0)) }
-        return [temp] + names
+        let all = [temp] + names
             .subtracting([temp])
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return all.filter { store.isFavorite($0) } + all.filter { !store.isFavorite($0) }
+    }
+
+    /// Die Übersicht zeigt die Ordner als Liste (oberste Ebene, nicht auf Kacheln umgeschaltet)
+    private var showsFolderList: Bool { currentFolder == nil && !foldersAsTiles }
+
+    /// Die Ordner als Liste (Wunsch 29.12.): eine schmale Zeile je Ordner, damit möglichst viele auf den Schirm gehen. Oben
+    /// die mit Stern in einem eigenen Block, darunter die übrigen
+    private var folderList: some View {
+        let names = folders
+        var counts: [String: Int] = [:]
+        for doc in shownDocs { if let folder = doc.folder { counts[folder, default: 0] += 1 } }
+        let starred = names.filter { store.isFavorite($0) }
+        let others = names.filter { !store.isFavorite($0) }
+        return VStack(spacing: 12) {
+            if !starred.isEmpty { folderGroup(starred, counts: counts) }
+            if !others.isEmpty { folderGroup(others, counts: counts) }
+        }
+    }
+
+    /// Ein Block der Liste: weiß, mit dünnen Linien zwischen den Zeilen (ab dem Namen)
+    private func folderGroup(_ names: [String], counts: [String: Int]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(names.enumerated()), id: \.element) { index, name in
+                folderRow(name, count: counts[name] ?? 0)
+                if index < names.count - 1 {
+                    Divider().padding(.leading, 82)
+                }
+            }
+        }
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+    }
+
+    private func folderRow(_ name: String, count: Int) -> some View {
+        FolderRow(name: name, count: count, isTemp: name == DocumentStore.tempFolder, isProject: store.isProject(name),
+                  isIcloud: store.isIcloudProject(name), share: store.share(name), isFavorite: store.isFavorite(name),
+                  onStar: { toggleFavorite(name) })
+            .onTapGesture { currentFolder = name }
+            .dropDestination(for: String.self) { ids, _ in moveDocs(ids, to: name) }
+            .contextMenu { folderMenu(name) }
+    }
+
+    /// Stern antippen (Wunsch 29.12.): Der Ordner kommt nach oben bzw. zurück zu den übrigen. Gleich hinauf, damit die
+    /// anderen Geräte es mit ihrem nächsten Abgleich haben
+    private func toggleFavorite(_ name: String) {
+        withAnimation(.easeOut(duration: 0.25)) {
+            store.setFavorite(name, !store.isFavorite(name))
+        }
+        Task { await sync.syncLibrary() }
+    }
+
+    /// Das Menü eines Ordners (lange drücken), in der Liste und auf den Kacheln gleich. temp hat nur den Stern
+    @ViewBuilder
+    private func folderMenu(_ name: String) -> some View {
+        Button { toggleFavorite(name) } label: {
+            if store.isFavorite(name) {
+                Label("Remove from Favorites", systemImage: "star.slash")
+            } else {
+                Label("Add to Favorites", systemImage: "star")
+            }
+        }
+        if name != DocumentStore.tempFolder {
+            Button {
+                folderName = name
+                renamingFolder = name
+            } label: { Label("Rename Folder", systemImage: "pencil") }
+            // Ein bestehender Ordner wird iCloud-Projekt (Projekte am Mac bleiben, wie sie sind)
+            if !store.isProject(name) && sync.isConfigured {
+                Button { requestIcloud(name) } label: {
+                    Label("Make iCloud Project", systemImage: "icloud.and.arrow.up")
+                }
+            }
+            // Mit einem anderen Konto teilen (Wunsch 6.12.), oder einen geteilten wieder abgeben
+            if sync.isConfigured {
+                Button { sharing = name } label: {
+                    Label(store.share(name)?.von != nil ? "Shared with Me …" : "Share with …",
+                          systemImage: "person.2")
+                }
+            }
+            Button(role: .destructive) { removeFolder(name) } label: {
+                Label("Dissolve Folder", systemImage: "folder.badge.minus")
+            }
+            // Wunsch 10.12.: den Ordner samt Dokumenten löschen, ohne Nachfrage, kurz „Undo“. Ein Projekt-Ordner: Der Mac
+            // sichert die Dokumente und legt seinen Ordner beiseite. Nicht ein Ordner, den ein anderes Konto mit diesem
+            // teilt („Remove from My Library“ unter „Shared with Me …“; der Server löschte sonst nur, was dieses Konto
+            // darin angelegt hat)
+            if store.share(name)?.von == nil {
+                Button(role: .destructive) { startDelete(folder: name) } label: {
+                    Label("Delete Folder", systemImage: "trash")
+                }
+            }
+        }
     }
 
     /// Text unter „This Folder Is Empty“
@@ -720,10 +814,11 @@ extension LibraryView {
         // &close schließt), debug/settings (&close schließt), debug/copy?id=<UUID>&folder=<Ordner> wie „Copy to
         // Folder“, debug/docs (alle Dokumente ins Protokoll), debug/close (zurück zur Übersicht wie der Pfeil),
         // debug/deletefolder?name=<Ordner> wie „Delete Folder“, debug/undo wie „Undo“, debug/commit (endgültig,
-        // ohne die Sekunden abzuwarten), debug/folders (die Ordner der Übersicht ins Protokoll)
+        // ohne die Sekunden abzuwarten), debug/folders (die Ordner der Übersicht ins Protokoll), debug/favorite?name=
+        // <Ordner>&on=1|0 wie der Stern, debug/tiles?on=1|0 wie der Knopf Liste/Kacheln
         if url.scheme == "notizbuch", url.host == "debug",
            ["/open", "/folder", "/share", "/settings", "/copy", "/docs", "/close", "/deletefolder", "/undo", "/commit",
-            "/folders"].contains(url.path) {
+            "/folders", "/favorite", "/tiles"].contains(url.path) {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
             let close = items.contains(where: { $0.name == "close" })
@@ -778,6 +873,20 @@ extension LibraryView {
                       folders.joined(separator: " | "), store.projectFolderNames.joined(separator: " | "),
                       store.hiddenFolders.sorted().joined(separator: " | "),
                       sync.projectDeletions.joined(separator: " | "))
+                NSLog("Bibliothek-Debug: Sterne %@ · noch hinauf %@ · %@",
+                      folders.filter { store.isFavorite($0) }.joined(separator: " | "),
+                      store.favoritesPending.sorted().joined(separator: " | "), foldersAsTiles ? "Kacheln" : "Liste")
+            case "/favorite":
+                if let name = value("name"), folders.contains(name) {
+                    let on = value("on").map { $0 != "0" } ?? !store.isFavorite(name)
+                    if on != store.isFavorite(name) { toggleFavorite(name) }
+                    NSLog("Bibliothek-Debug: favorite „%@“ %@", name, on ? "an" : "aus")
+                } else {
+                    NSLog("Bibliothek-Debug: favorite: kein Ordner %@", value("name") ?? "-")
+                }
+            case "/tiles":
+                foldersAsTiles = value("on").map { $0 != "0" } ?? !foldersAsTiles
+                NSLog("Bibliothek-Debug: tiles %@", foldersAsTiles ? "Kacheln" : "Liste")
             default:
                 showSettings = !close
             }
@@ -952,6 +1061,8 @@ extension LibraryView {
             return
         }
         emptyFoldersRaw = emptyFolders.filter { $0 != folder }.joined(separator: "\n")
+        // Endgültig gelöscht: auch sein Stern (bis dahin bleibt er, für „Undo“)
+        if store.isFavorite(folder) { store.setFavorite(folder, false) }
         if store.isProject(folder) && sync.isConfigured {
             // Projekt-Ordner („Dateien beiseitelegen“): Der Mac sichert die Dokumente in seinen Ordner, legt ihn beiseite
             // (am Mac und in iCloud) und löscht dann die Dokumente. Bis dahin zeigt die Bibliothek den Ordner nicht mehr
@@ -1156,6 +1267,8 @@ extension LibraryView {
         guard !name.isEmpty, name != old, name != DocumentStore.tempFolder else { return }
         for doc in store.documents where doc.folder == old { store.move(doc, to: name) }
         emptyFoldersRaw = emptyFolders.map { $0 == old ? name : $0 }.joined(separator: "\n")
+        // Sein Stern geht mit
+        store.moveFavorite(from: old, to: name)
         Task { await sync.syncLibrary() }
     }
 
@@ -1163,6 +1276,8 @@ extension LibraryView {
     private func removeFolder(_ name: String) {
         for doc in store.documents where doc.folder == name { store.move(doc, to: nil) }
         emptyFoldersRaw = emptyFolders.filter { $0 != name }.joined(separator: "\n")
+        // Den Ordner gibt es nicht mehr, also auch keinen Stern (ein neuer gleichen Namens hätte ihn sonst gleich)
+        if store.isFavorite(name) { store.setFavorite(name, false) }
         Task { await sync.syncLibrary() }
     }
 
@@ -1328,6 +1443,9 @@ struct FolderCard: View {
     var isIcloud = false
     /// Geteilt (Wunsch 6.12.): mit anderen Konten oder von einem anderen Konto
     var share: FolderShare? = nil
+    /// Mit Stern (Wunsch 29.12.): oben links auf der Kachel, antippen setzt bzw. nimmt ihn (`onStar`)
+    var isFavorite = false
+    var onStar: (() -> Void)? = nil
 
     /// „Shared with Walter“ bzw. „From Walter“, nil wenn nicht geteilt
     private var shareText: String? {
@@ -1367,6 +1485,12 @@ struct FolderCard: View {
                         .background(.white, in: Circle())
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(6)
+                }
+                if let onStar {
+                    // Der Stern oben links (der Kreis sitzt wie der fürs Teilen 6 pt vom Rand; der Treffer ist größer)
+                    FavoriteStar(isOn: isFavorite, badge: true, action: onStar)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(-2)
                 }
             }
             .aspectRatio(210 / 297, contentMode: .fit)

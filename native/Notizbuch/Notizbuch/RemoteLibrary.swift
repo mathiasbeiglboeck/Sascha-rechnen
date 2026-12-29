@@ -61,6 +61,42 @@ struct AccountInfo: Codable, Equatable {
     var name: String
 }
 
+/// Ein Ordner mit Stern (Wunsch 29.12.: Favoriten stehen in der Übersicht oben), wie Server und App ihn halten: an =
+/// Stern gesetzt oder abgewählt, t = wann das auf einem Gerät geschah (ms seit 1970). Die neueste Änderung gewinnt, auch
+/// ein Abwählen (server/src/favoriten.js); der Server hält die Sterne je Konto, auf allen seinen Geräten gleich
+struct FolderFavorite: Codable, Equatable {
+    var ordner: String
+    var an: Bool
+    var t: Int
+}
+
+/// Die Sterne aus der Bibliothek, jeder für sich gelesen: Ein unlesbarer fällt weg, die anderen gelten (wie bei den
+/// Dokumenten soll ein einzelner Eintrag nie den Abgleich anhalten)
+struct FavoriteList: Decodable {
+    var items: [FolderFavorite]
+
+    /// Liest jeden Wert, ohne etwas zu behalten: So geht es nach einem unlesbaren Eintrag weiter
+    private struct Skip: Decodable {
+        init(from decoder: Decoder) throws {}
+    }
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        var items: [FolderFavorite] = []
+        while !c.isAtEnd {
+            if let item = try? c.decode(FolderFavorite.self) {
+                items.append(item)
+            } else if (try? c.decodeNil()) == true {
+                continue
+            } else if (try? c.decode(Skip.self)) == nil {
+                // Kommt nicht weiter (sollte nie sein): lieber aufhören als ewig drehen
+                break
+            }
+        }
+        self.items = items
+    }
+}
+
 /// Die Bibliothek, wie GET /api/library sie liefert, nachsichtig gelesen (Wunsch 18.12.: „robuster machen“).
 ///
 /// Bis App 372 ließ ein einziger Eintrag, den die App nicht lesen konnte, den ganzen Abgleich der Bibliothek scheitern,
@@ -79,6 +115,8 @@ struct RemoteLibrary {
     var projekte: [ProjectFolder]?
     var freigaben: [String: FolderShare]?
     var konto: AccountInfo?
+    /// Ordner mit Stern (seit 29.12.); nil bei älteren Servern: Dann bleiben die hier gesetzten, bis er sie kennt
+    var favoriten: [FolderFavorite]? = nil
     /// Übergangene Einträge mit lesbarer UUID (selten: was sich nicht ausbessern ließ): Ein Dokument mit dieser ID lässt
     /// der Abgleich hier, wie es ist (er lädt es nicht hoch und löscht es nicht), bis der Eintrag wieder zu lesen ist
     var skipped: Set<UUID> = []
@@ -91,6 +129,7 @@ struct RemoteLibrary {
         var projekte: [ProjectFolder]?
         var freigaben: [String: FolderShare]?
         var konto: AccountInfo?
+        var favoriten: FavoriteList?
     }
 
     /// Ein Eintrag, für sich gelesen: nil, wenn er so nicht geht (dann bessert `entry` ihn aus)
@@ -107,10 +146,11 @@ struct RemoteLibrary {
         var projekte: [ProjectFolder]?
         var freigaben: [String: FolderShare]?
         var konto: AccountInfo?
+        var favoriten: FavoriteList?
         /// Die Teile, die da, aber nicht zu lesen waren
         var broken: [String]
 
-        enum CodingKeys: String, CodingKey { case docs, projekte, freigaben, konto }
+        enum CodingKeys: String, CodingKey { case docs, projekte, freigaben, konto, favoriten }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -128,6 +168,10 @@ struct RemoteLibrary {
                 konto = nil
                 broken.append("konto")
             }
+            do { favoriten = try c.decodeIfPresent(FavoriteList.self, forKey: .favoriten) } catch {
+                favoriten = nil
+                broken.append("favoriten")
+            }
             self.broken = broken
         }
     }
@@ -135,7 +179,8 @@ struct RemoteLibrary {
     /// Wirft nur, wenn die Antwort gar keine Bibliothek ist (kein JSON-Objekt mit einer Liste `docs`)
     static func decode(_ data: Data, using decoder: JSONDecoder) throws -> RemoteLibrary {
         if let all = try? decoder.decode(Strict.self, from: data) {
-            return RemoteLibrary(docs: all.docs, projekte: all.projekte, freigaben: all.freigaben, konto: all.konto)
+            return RemoteLibrary(docs: all.docs, projekte: all.projekte, freigaben: all.freigaben, konto: all.konto,
+                                 favoriten: all.favoriten?.items)
         }
         let loose: Loose
         do {
@@ -143,9 +188,11 @@ struct RemoteLibrary {
         } catch {
             // Gar keine Bibliothek: der Fehler des strengen Lesens, wie bisher
             let all = try decoder.decode(Strict.self, from: data)
-            return RemoteLibrary(docs: all.docs, projekte: all.projekte, freigaben: all.freigaben, konto: all.konto)
+            return RemoteLibrary(docs: all.docs, projekte: all.projekte, freigaben: all.freigaben, konto: all.konto,
+                                 favoriten: all.favoriten?.items)
         }
-        var lib = RemoteLibrary(docs: [], projekte: loose.projekte, freigaben: loose.freigaben, konto: loose.konto)
+        var lib = RemoteLibrary(docs: [], projekte: loose.projekte, freigaben: loose.freigaben, konto: loose.konto,
+                                favoriten: loose.favoriten?.items)
         // Die Rohform nur, wenn ein Eintrag ausgebessert werden muss (einmal für alle)
         var raws: [Any]?
         for (index, attempt) in loose.docs.enumerated() {
