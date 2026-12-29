@@ -193,9 +193,9 @@ struct LibraryView: View {
         }
     }
 
-    /// Die Übersicht: Ordner und Dokumente mit Leiste, Abgleich und Einstellungen. Ein eigener Ausdruck, denn alles in
-    /// einem body war dem Typprüfer zu viel („unable to type-check this expression in reasonable time“, Build 342)
-    private var overview: some View {
+    /// Ordner und Dokumente der Übersicht (oder des offenen Ordners) in ihrer Bildlaufansicht. Ein eigener Ausdruck wie
+    /// `overview`, sonst wird es dem Typprüfer zu viel
+    private var overviewGrid: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 24)], spacing: 28) {
                 if currentFolder == nil {
@@ -258,6 +258,7 @@ struct LibraryView: View {
                 }
             }
             .padding(24)
+            .id(Self.topAnchor)
 
             if sync.isConfigured {
                 Text(syncLine)
@@ -265,6 +266,34 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 24)
             }
+        }
+    }
+
+    /// Ganz oben in der Übersicht (siehe `scrollAfterFolderChange`)
+    private static let topAnchor = "library-top"
+
+    /// Fehler 28.12. (iPad Pro, App 398): „Stochastik lehramt latex“ wirkte leer, auch nach einem Neustart der App, obwohl
+    /// alle drei Dokumente richtig am Gerät lagen. Vermutete Ursache: Ein Ordner öffnet sich in derselben Bildlaufansicht
+    /// wie die Übersicht. Ist die weit nach unten gerollt (der Ordner steht in der langen Liste weit unten), bleibt sie
+    /// dort, wenn der Inhalt auf ein paar Karten schrumpft (bekannt von Lazy-Stacks), und die Karten liegen oben außer
+    /// Sicht, bis man wischt. Darum beim Öffnen eines Ordners nach ganz oben, beim Zurück zur Karte des Ordners, aus dem
+    /// man kommt. Erst nach dem Austausch der Karten, sonst gilt noch die alte Höhe
+    private func scrollAfterFolderChange(_ proxy: ScrollViewProxy, from old: String?, to new: String?) {
+        DispatchQueue.main.async {
+            if new != nil {
+                proxy.scrollTo(Self.topAnchor, anchor: .top)
+            } else if let old {
+                proxy.scrollTo(old, anchor: .center)
+            }
+        }
+    }
+
+    /// Die Übersicht: Ordner und Dokumente mit Leiste, Abgleich und Einstellungen. Ein eigener Ausdruck, denn alles in
+    /// einem body war dem Typprüfer zu viel („unable to type-check this expression in reasonable time“, Build 342)
+    private var overview: some View {
+        ScrollViewReader { proxy in
+            overviewGrid
+                .onChange(of: currentFolder) { old, new in scrollAfterFolderChange(proxy, from: old, to: new) }
         }
         .refreshable { await sync.syncLibrary() }
         // Bibliothek alle 20 Sekunden abgleichen, auch während ein Dokument offen ist
