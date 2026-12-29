@@ -8,7 +8,8 @@ enum ExifMode: Int {
 }
 
 /// One photo at a time, swipe for the next. Trash button: mark without asking, the next photo comes;
-/// "Delete N" (top right) deletes all marked photos with one question from iOS.
+/// "Delete N" (top right) deletes all marked photos with one question from iOS. Share button: the iOS share sheet
+/// with the photo's own file.
 final class ViewerController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate,
     UICollectionViewDataSourcePrefetching {
 
@@ -42,6 +43,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
     private let deleteButton = PillButton(symbol: "trash", color: .systemRed)
     private let buttonRow = UIStackView()
     private let infoButton = RoundButton(symbol: "info.circle", label: "EXIF data")
+    private let shareButton = RoundButton(symbol: "square.and.arrow.up", label: "Share")
     private let favoriteButton = RoundButton(symbol: "heart", label: "Favorite")
     private let trashButton = RoundButton(symbol: "trash", diameter: 66, pointSize: 26, label: "Mark for deletion")
     private let exifPill = ExifPillView()
@@ -55,6 +57,9 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
     private var bottomBarBottom: NSLayoutConstraint!
     private var bottomBarTrailing: NSLayoutConstraint!
     private var compactConstraints: [NSLayoutConstraint] = []
+    private var sharingID: String?
+    /// The copy handed to the share sheet last (self-test).
+    private(set) var lastShareURL: URL?
 
     private var isCompact: Bool { traitCollection.horizontalSizeClass == .compact }
     private var pageWidth: CGFloat { view.bounds.width + Self.gap }
@@ -69,6 +74,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
         }
         setUpPager()
         setUpOverlays()
+        PhotoSharing.removeLeftovers()
         NotificationCenter.default.addObserver(self, selector: #selector(storeChanged(_:)),
                                                name: .photoStoreDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(marksChanged),
@@ -142,15 +148,16 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
         topRight.addArrangedSubview(deleteButton)
         topBar.addSubview(topRight)
 
-        // Bottom right: EXIF, favorite, trash.
+        // Bottom right: EXIF, share, favorite, trash.
         infoButton.addTarget(self, action: #selector(infoTapped), for: .touchUpInside)
+        shareButton.addTarget(self, action: #selector(shareTapped), for: .touchUpInside)
         favoriteButton.addTarget(self, action: #selector(favoriteTapped), for: .touchUpInside)
         trashButton.addTarget(self, action: #selector(trashTapped), for: .touchUpInside)
         buttonRow.axis = .horizontal
         buttonRow.spacing = 14
         buttonRow.alignment = .center
         buttonRow.translatesAutoresizingMaskIntoConstraints = false
-        for button in [infoButton, favoriteButton, trashButton] { buttonRow.addArrangedSubview(button) }
+        for button in [infoButton, shareButton, favoriteButton, trashButton] { buttonRow.addArrangedSubview(button) }
         bottomBar.addSubview(buttonRow)
 
         // EXIF line, EXIF panel, badges, messages.
@@ -400,6 +407,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
         infoButton.setSymbol(exifMode == .off ? "info.circle" : "info.circle.fill")
         favoriteButton.isEnabled = asset != nil
         trashButton.isEnabled = asset != nil
+        shareButton.isEnabled = asset != nil
     }
 
     private func toggleChrome() {
@@ -571,6 +579,70 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
     var deleteButtonText: String { deleteButton.isHidden ? "" : deleteButton.text }
     var toastText: String { toast.currentText }
 
+    /// The controls at the bottom, in the viewer's coordinates (self-test: nothing overlaps).
+    var bottomControlFrames: [(name: String, frame: CGRect)] {
+        view.layoutIfNeeded()
+        var names = ["EXIF button", "share button", "heart", "trash"]
+        var controls: [UIView] = [infoButton, shareButton, favoriteButton, trashButton]
+        if !exifPill.isHidden {
+            names.append("EXIF line")
+            controls.append(exifPill)
+        }
+        return zip(names, controls).map { (name: $0.0, frame: $0.1.convert($0.1.bounds, to: view)) }
+    }
+
+    // MARK: - Sharing
+
+    @objc private func shareTapped() { share() }
+
+    /// The iOS share sheet for the photo shown (WhatsApp, Signal, Telegram, Messages, AirDrop, Mail …) with the
+    /// photo's own file. If it is only in iCloud, it loads first: meanwhile the button shows a spinner.
+    func share() {
+        guard sharingID == nil, presentedViewController == nil, let asset = currentAsset else { return }
+        let id = asset.localIdentifier
+        sharingID = id
+        shareButton.isBusy = true
+        var toldLoading = false
+        PhotoSharing.prepare(asset, progress: { [weak self] _ in
+            guard let self, !toldLoading else { return }
+            toldLoading = true
+            self.toast.show("Loading the photo from iCloud …", seconds: 3)
+        }, completion: { [weak self] result in
+            guard let self else { return }
+            self.sharingID = nil
+            self.shareButton.isBusy = false
+            switch result {
+            case .failure(let error):
+                self.toast.show("Could not share this photo: \(error.localizedDescription)", seconds: 4)
+            case .success(let url):
+                // Swiped on, or something else opened meanwhile: no sheet for a photo that is no longer shown.
+                guard self.currentAssetID == id, self.presentedViewController == nil, self.view.window != nil else {
+                    PhotoSharing.discard(url)
+                    return
+                }
+                self.lastShareURL = url
+                self.presentShareSheet(url)
+            }
+        })
+    }
+
+    private func presentShareSheet(_ url: URL) {
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        // The photo is in the library already: "Save Image" would only make a second copy.
+        sheet.excludedActivityTypes = [.saveToCameraRoll]
+        sheet.completionWithItemsHandler = { [weak self] _, _, _, error in
+            if let error { self?.toast.show("Could not share: \(error.localizedDescription)", seconds: 4) }
+            // The keys work again (a sheet or bubble closing does not bring viewDidAppear).
+            self?.becomeFirstResponder()
+        }
+        if let popover = sheet.popoverPresentationController {
+            // iPad: a bubble at the button.
+            popover.sourceView = shareButton
+            popover.sourceRect = shareButton.bounds
+        }
+        present(sheet, animated: true)
+    }
+
     @objc private func cameraTapped() {
         presentImport()
     }
@@ -642,6 +714,8 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
     }
 
     override var keyCommands: [UIKeyCommand]? {
+        // Not while the overview, the import window or the share sheet is open: the keys belong to them.
+        guard presentedViewController == nil else { return nil }
         let commands = [
             UIKeyCommand(title: "Previous Photo", action: #selector(keyPrevious), input: UIKeyCommand.inputLeftArrow),
             UIKeyCommand(title: "Next Photo", action: #selector(keyNext), input: UIKeyCommand.inputRightArrow),
@@ -653,6 +727,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
             UIKeyCommand(title: "Favorite", action: #selector(keyFavorite), input: "f"),
             UIKeyCommand(title: "EXIF Data", action: #selector(keyExif), input: "e"),
             UIKeyCommand(title: "All Photos", action: #selector(keyGrid), input: "g"),
+            UIKeyCommand(title: "Share", action: #selector(keyShare), input: "s"),
         ]
         for command in commands { command.wantsPriorityOverSystemBehavior = true }
         return commands
@@ -665,6 +740,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
     @objc private func keyUndo() { undoLastMark() }
     @objc private func keyFavorite() { toggleFavorite() }
     @objc private func keyGrid() { openGrid(tab: .all) }
+    @objc private func keyShare() { share() }
 
     /// E: short line → all data → off → short line.
     @objc private func keyExif() {

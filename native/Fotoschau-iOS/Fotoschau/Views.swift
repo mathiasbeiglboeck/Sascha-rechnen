@@ -71,6 +71,32 @@ final class RoundButton: UIButton {
         symbolView.tintColor = color
     }
 
+    private var spinner: UIActivityIndicatorView?
+
+    /// A spinner instead of the symbol (while the photo for the share sheet loads).
+    var isBusy = false {
+        didSet {
+            guard isBusy != oldValue else { return }
+            if isBusy {
+                let spinner = UIActivityIndicatorView(style: .medium)
+                spinner.color = .white
+                spinner.isUserInteractionEnabled = false
+                spinner.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(spinner)
+                NSLayoutConstraint.activate([
+                    spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+                    spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+                ])
+                spinner.startAnimating()
+                self.spinner = spinner
+            } else {
+                spinner?.removeFromSuperview()
+                spinner = nil
+            }
+            symbolView.isHidden = isBusy
+        }
+    }
+
     override var isHighlighted: Bool {
         didSet { symbolView.alpha = isHighlighted ? 0.45 : 1 }
     }

@@ -15,11 +15,19 @@ wischen fürs nächste. Oberfläche auf Englisch (wie am Mac). Ab iOS/iPadOS 17,
   N photos?“). Gelöschte Fotos liegen 30 Tage unter „Recently Deleted“ (mit iCloud-Fotos auf allen Geräten).
 - **Übersicht** (Knopf oben links): „All“ zeigt alle Fotos (Tipp = dorthin), „Marked“ die vorgemerkten. Dort nimmt ein
   Tipp die Vormerkung zurück, ein zweiter setzt sie wieder; unten „Delete N Photos“.
+- **Teilen** (Knopf mit dem Pfeil nach oben, neben dem Herz): das iOS-Teilen-Menü mit dem Foto selbst, also der
+  Datei, wie sie in der Mediathek liegt (unbearbeitet: das Original Byte für Byte mit allen EXIF-Daten; in Fotos
+  bearbeitet: die bearbeitete Fassung), unter ihrem eigenen Namen. WhatsApp, Signal, Telegram, Nachrichten, AirDrop
+  und Mail erscheinen dort, sobald sie auf dem Gerät sind (fehlt eine App in der Reihe: ganz rechts „More“, dort
+  einschalten). Liegt das Foto nur in iCloud, lädt es zuerst (der Knopf dreht sich so lange). „Save Image“ fehlt mit
+  Absicht, das Foto ist ja schon in der Mediathek. Die Kopie liegt im temporären Ordner der App, bis zum nächsten
+  Teilen oder Start.
 - **Herz**: Favorit (wie in der Fotos-App, gilt überall). Abzeichen oben rechts: „♥ Favorite“, „✕ Marked for deletion“.
 - Doppeltipp: 100 % an der Stelle, noch einmal: ganzes Foto. Zwei Finger zoomen. Einfacher Tipp blendet die Knöpfe aus.
 - Vormerkungen und das zuletzt gezeigte Foto bleiben über das Beenden hinaus.
 - Mit Tastatur am iPad: ← → (Leertaste) blättern, ⌫ vormerken, ⌘⌫ vorgemerkte löschen, ⌘Z letzte Vormerkung zurück,
-  F Favorit, E EXIF (Zeile → alles → aus), G Übersicht.
+  F Favorit, E EXIF (Zeile → alles → aus), G Übersicht, S teilen. Solange die Übersicht, das Import-Fenster oder das
+  Teilen-Menü offen ist, gehören die Tasten diesen.
 
 ## Kamera oder Karte am USB-C-Anschluss
 
@@ -56,6 +64,8 @@ zsh /tmp/fs-ios/native/Fotoschau-iOS/build.sh device pro     # aufs iPad Pro am 
 
 Der Selbsttest (`-selftest`) läuft in der App: Er findet die sechs Testfotos aus `TestPhotos/` (gemacht mit
 `make_test_photos.py`, Sollwerte in `expected.txt`), prüft ihre EXIF-Zeilen, Vormerken, Weiterblättern, Übersicht,
-Löschen (nur zum Schein), Favorit, Drehen, die Kartenregeln und den Weg in die Mediathek (Kopie hinein, zurücklesen,
+Löschen (nur zum Schein), Favorit, Teilen (das Teilen-Menü geht auf, die geteilte Datei ist Byte für Byte das Foto
+aus der Mediathek, die Knöpfe überlappen nicht; Bild des Menüs `sim-share-sheet.png` vom Simulator), Drehen, die
+Kartenregeln und den Weg in die Mediathek (Kopie hinein, zurücklesen,
 vergleichen; dabei kommt jedes Mal ein Foto `fotoschau-importtest-….jpg` in die Simulator-Mediathek). Ergebnis:
 `Documents/selftest/log.txt` mit `DONE pass=N fail=M` und Bildschirmfotos.

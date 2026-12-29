@@ -1,6 +1,7 @@
 import ImageIO
 import Photos
 import UIKit
+import UniformTypeIdentifiers
 
 /// Started with `-selftest` (simulator, after the photos in TestPhotos/ were added with `simctl addmedia`).
 /// Uses its own deletion marks, and deleting only pretends (with `-selftest-realdelete` iOS would ask).
@@ -64,8 +65,8 @@ final class SelfTest {
         let size = viewer.view.bounds.size
         log("\(UIDevice.current.model) iOS \(UIDevice.current.systemVersion), \(Int(size.width))×\(Int(size.height)) pt, "
             + "\(PhotoStore.shared.count) photos, pretend deletes: \(PhotoStore.shared.pretendDeletes)")
-        let steps: [Step] = [findPhotos, exifLines, marking, gridAndDelete, panelAndFavorite, turning, cardRules,
-                             importPath]
+        let steps: [Step] = [findPhotos, exifLines, marking, gridAndDelete, panelAndFavorite, sharing, turning,
+                             cardRules, importPath]
         after(300) { [self] in
             if !finished {
                 log("FAIL timeout: the self-test did not finish within 5 minutes")
@@ -269,6 +270,76 @@ final class SelfTest {
         }
     }
 
+    /// The share button: the iOS share sheet with the photo's own file (the same bytes as in the library).
+    private func sharing(_ next: @escaping () -> Void) {
+        guard let id1 = ids[1], let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id1], options: nil).firstObject,
+              let resource = ImportLibrary.original(of: asset) else {
+            check(false, "share: test photo 1 missing")
+            next()
+            return
+        }
+        viewer.show(assetID: id1)
+        let frames = viewer.bottomControlFrames
+        let bounds = viewer.view.bounds
+        var problems: [String] = []
+        for (i, a) in frames.enumerated() {
+            if !bounds.contains(a.frame) { problems.append("\(a.name) not fully on the screen") }
+            for b in frames[(i + 1)...] where a.frame.insetBy(dx: 1, dy: 1).intersects(b.frame.insetBy(dx: 1, dy: 1)) {
+                problems.append("\(a.name) overlaps \(b.name)")
+            }
+        }
+        check(frames.contains { $0.name == "share button" } && problems.isEmpty,
+              "the share button sits next to the others, nothing overlaps", problems.joined(separator: ", "))
+        let sheet = { self.viewer.presentedViewController as? UIActivityViewController }
+        viewer.share()
+        poll(15, until: { sheet() != nil }) { ok in
+            self.check(ok, "the share button opens the iOS share sheet")
+            guard ok, let url = self.viewer.lastShareURL else {
+                next()
+                return
+            }
+            self.check(sheet()?.excludedActivityTypes?.contains(.saveToCameraRoll) == true,
+                       "no “Save Image” in it (the photo is in the library already)")
+            self.check(url.lastPathComponent == resource.originalFilename, "the shared file has the photo's own name",
+                       "“\(url.lastPathComponent)”, in the library “\(resource.originalFilename)”")
+            self.check(UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
+                       "it goes out as a photo (WhatsApp, Signal and Telegram take photos)", url.pathExtension)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let shared = try? Hashing.sha256(fileAt: url)
+                let original = Self.sha256(of: resource)
+                DispatchQueue.main.async {
+                    self.check(shared != nil && shared == original,
+                               "the shared file is the photo itself, byte for byte (with all EXIF data)",
+                               "shared \(shared?.prefix(12) ?? "unreadable") · library \(original?.prefix(12) ?? "unreadable")")
+                    self.after(2.0) {
+                        // The sheet itself runs outside the app: build.sh takes this picture from the simulator.
+                        self.log("SHOT share-sheet")
+                        self.snapshot("share-sheet")
+                        self.after(3.5) {
+                            self.closeSheet {
+                                self.viewer.share()
+                                self.poll(15, until: { sheet() != nil }) { ok in
+                                    let second = self.viewer.lastShareURL
+                                    self.check(ok && second != url && !FileManager.default.fileExists(atPath: url.path),
+                                               "sharing again replaces the earlier copy")
+                                    self.after(1.0) { self.closeSheet(next) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func closeSheet(_ then: @escaping () -> Void) {
+        guard let presented = viewer.presentedViewController else {
+            then()
+            return
+        }
+        presented.dismiss(animated: false) { self.after(0.5, then) }
+    }
+
     private func turning(_ next: @escaping () -> Void) {
         guard let scene = viewer.view.window?.windowScene, let id4 = ids[4] else {
             next()
@@ -452,6 +523,21 @@ final class SelfTest {
         let lower = name.lowercased()
         guard lower.hasPrefix("fotoschau-test-") else { return nil }
         return Int(lower.dropFirst("fotoschau-test-".count).prefix { $0.isNumber })
+    }
+
+    /// SHA-256 of a file in the library (blocking).
+    private static func sha256(of resource: PHAssetResource) -> String? {
+        let hash = HashBox()
+        let failed = Box(false)
+        let done = DispatchSemaphore(value: 0)
+        PHAssetResourceManager.default().requestData(for: resource, options: nil, dataReceivedHandler: { chunk in
+            hash.update(chunk)
+        }, completionHandler: { error in
+            failed.value = error != nil
+            done.signal()
+        })
+        guard done.wait(timeout: .now() + 30) == .success, !failed.value else { return nil }
+        return hash.finish()
     }
 
     /// The number in the image description "fotoschau-test-N" (blocking).

@@ -74,12 +74,18 @@ sim)
   xcrun simctl launch "$U" "$B" -selftest > /dev/null
   for i in {1..170}; do
     sleep 2
-    [ -f "$LOG" ] && grep -q "^DONE" "$LOG" && break
+    [ -f "$LOG" ] || continue
+    # „SHOT name“ im Protokoll: Bildschirmfoto vom Simulator (das Teilen-Menü läuft außerhalb der App).
+    for name in $(sed -n 's/^SHOT //p' "$LOG"); do
+      [ -f "$W/sim-$name.png" ] || xcrun simctl io "$U" screenshot "$W/sim-$name.png" > /dev/null 2>&1 || true
+    done
+    grep -q "^DONE" "$LOG" && break
   done
   echo "5/5 Ergebnis"
   rm -rf "$OUT"
   mkdir -p "$OUT"
   cp -R "$DATA/Documents/selftest/." "$OUT/" 2>/dev/null || true
+  for f in "$W"/sim-*.png(N); do cp "$f" "$OUT/"; done
   if [ -f "$OUT/log.txt" ]; then cat "$OUT/log.txt"; else echo "Kein Protokoll (App abgestürzt?)"; fi
   echo "Bilder: $OUT"
   grep -qE "^DONE pass=[0-9]+ fail=0$" "$OUT/log.txt" 2>/dev/null
