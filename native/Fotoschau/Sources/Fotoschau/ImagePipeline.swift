@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import ImageIO
+import Photos
 
 /// Loads thumbnails, screen-sized previews and full-resolution images, and renders crops.
 ///
@@ -26,6 +27,17 @@ final class ImagePipeline {
     private var wantedFull: String?
     private var pendingPreviews: [String: [(CGImage?, CGSize?) -> Void]] = [:]   // main thread only
 
+    /// A preview on its way from the Photos library (main thread only).
+    private struct LibraryRequest {
+        var ticket: Int
+        var id: PHImageRequestID = PHInvalidImageRequestID
+        /// What is on this Mac right away, shown until the better version is there.
+        var quick: CGImage?
+        var waiting: [(quick: (CGImage) -> Void, done: (CGImage?, CGSize?) -> Void)]
+    }
+    private var libraryRequests: [String: LibraryRequest] = [:]
+    private var lastTicket = 0
+
     private init() {
         thumbs.countLimit = 4000
         previews.countLimit = 10
@@ -42,17 +54,26 @@ final class ImagePipeline {
         thumbs.object(forKey: url.path as NSString)
     }
 
-    func thumbnail(for url: URL, completion: @escaping (CGImage?) -> Void) {
+    /// The returned operation can be cancelled as long as the thumbnail is not needed any more.
+    @discardableResult
+    func thumbnail(for url: URL, completion: @escaping (CGImage?) -> Void) -> Operation? {
         let key = url.path as NSString
         if let image = thumbs.object(forKey: key) {
             completion(image)
-            return
+            return nil
         }
-        thumbQueue.addOperation { [weak self] in
-            let image = ImagePipeline.decode(url: url, maxPixel: 320, preferEmbedded: true)
+        let operation = BlockOperation { [weak self] in
+            let image: CGImage?
+            if let asset = PhotoLibrary.shared.asset(for: url) {
+                image = PhotoLibrary.smallImage(of: asset, side: 320, network: true)
+            } else {
+                image = ImagePipeline.decode(url: url, maxPixel: 320, preferEmbedded: true)
+            }
             if let image { self?.thumbs.setObject(image, forKey: key) }
             DispatchQueue.main.async { completion(image) }
         }
+        thumbQueue.addOperation(operation)
+        return operation
     }
 
     // MARK: - Screen-sized previews
@@ -63,19 +84,77 @@ final class ImagePipeline {
         return (image, size)
     }
 
-    func preview(for url: URL, completion: @escaping (CGImage?, CGSize?) -> Void) {
-        loadPreview(url, qos: .userInitiated, completion: completion)
+    /// `quick`: library photos only, a smaller version that is there at once while the good one loads.
+    func preview(for url: URL, quick: @escaping (CGImage) -> Void = { _ in },
+                 completion: @escaping (CGImage?, CGSize?) -> Void) {
+        loadPreview(url, qos: .userInitiated, quick: quick, completion: completion)
     }
 
     func prefetchPreview(for url: URL) {
         guard previews.object(forKey: url.path as NSString) == nil else { return }
-        loadPreview(url, qos: .utility) { _, _ in }
+        loadPreview(url, qos: .utility, quick: { _ in }) { _, _ in }
     }
 
-    private func loadPreview(_ url: URL, qos: DispatchQoS, completion: @escaping (CGImage?, CGSize?) -> Void) {
+    /// The viewer moved on: library photos that are not near any more need not come from iCloud.
+    func cancelLibraryPreviews(except urls: [URL]) {
+        let wanted = Set(urls.map(\.path))
+        for (key, request) in libraryRequests where !wanted.contains(key) {
+            libraryRequests.removeValue(forKey: key)
+            PHImageManager.default().cancelImageRequest(request.id)
+        }
+    }
+
+    private func loadLibraryPreview(_ asset: PHAsset, key: String, quick: @escaping (CGImage) -> Void,
+                                    completion: @escaping (CGImage?, CGSize?) -> Void) {
+        if let running = libraryRequests[key] {
+            libraryRequests[key]?.waiting.append((quick, completion))
+            if let image = running.quick { quick(image) }
+            return
+        }
+        lastTicket += 1
+        let ticket = lastTicket
+        libraryRequests[key] = LibraryRequest(ticket: ticket, waiting: [(quick, completion)])
+        let size = CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+        storeMeta(key, size: size, props: nil)
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        let id = PHImageManager.default().requestImage(
+            for: asset, targetSize: CGSize(width: previewMaxPixel, height: previewMaxPixel),
+            contentMode: .aspectFit, options: options
+        ) { [weak self] image, info in
+            let isQuick = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+            let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            Self.onMain {
+                guard let self, let request = self.libraryRequests[key], request.ticket == ticket else { return }
+                if isQuick {
+                    guard let cgImage else { return }
+                    self.libraryRequests[key]?.quick = cgImage
+                    for waiting in request.waiting { waiting.quick(cgImage) }
+                } else {
+                    self.libraryRequests.removeValue(forKey: key)
+                    if let cgImage { self.previews.setObject(cgImage, forKey: key as NSString) }
+                    for waiting in request.waiting { waiting.done(cgImage, size) }
+                }
+            }
+        }
+        if libraryRequests[key]?.ticket == ticket { libraryRequests[key]?.id = id }
+    }
+
+    private static func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+    }
+
+    private func loadPreview(_ url: URL, qos: DispatchQoS, quick: @escaping (CGImage) -> Void,
+                             completion: @escaping (CGImage?, CGSize?) -> Void) {
         let key = url.path
         if let cached = cachedPreview(for: url) {
             completion(cached.image, cached.size)
+            return
+        }
+        if let asset = PhotoLibrary.shared.asset(for: url) {
+            loadLibraryPreview(asset, key: key, quick: quick, completion: completion)
             return
         }
         if pendingPreviews[key] != nil {
@@ -127,7 +206,12 @@ final class ImagePipeline {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            let image = ImagePipeline.decode(url: url, maxPixel: maxPixel, preferEmbedded: false)
+            let image: CGImage?
+            if let asset = PhotoLibrary.shared.asset(for: url) {
+                image = PhotoLibrary.fullImage(of: asset, maxPixel: maxPixel)
+            } else {
+                image = ImagePipeline.decode(url: url, maxPixel: maxPixel, preferEmbedded: false)
+            }
             if let image { self.fulls.setObject(image, forKey: key as NSString) }
             DispatchQueue.main.async { completion(image) }
         }
@@ -153,7 +237,10 @@ final class ImagePipeline {
         }
         previewQueue.async { [weak self] in
             var props: [String: Any]?
-            if let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            if let asset = PhotoLibrary.shared.asset(for: url) {
+                props = PhotoLibrary.properties(of: asset)
+                self?.storeMeta(url.path, size: nil, props: props)
+            } else if let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
                 props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
                 let size = props.flatMap { ImagePipeline.orientedSize(from: $0) }
                 self?.storeMeta(url.path, size: size, props: props)

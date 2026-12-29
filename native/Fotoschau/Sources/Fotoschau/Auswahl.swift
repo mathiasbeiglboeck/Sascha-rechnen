@@ -45,6 +45,17 @@ final class Auswahl {
         let edit = photo.edit
         let size = photo.pixelSize
         let folder = folderURL
+        if let asset = photo.asset {
+            queue.async {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                PhotoLibrary.shared.exportFile(of: asset, into: folder) { result in
+                    if case .success(let dest) = result { Self.writeSource(source.path, to: dest) }
+                    let count = Self.count(in: folder)
+                    DispatchQueue.main.async { completion(result.map { ($0, count) }) }
+                }
+            }
+            return
+        }
         queue.async {
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -4,7 +4,8 @@ import ImageIO
 /// `Fotoschau --selftest <photos folder> <output folder>`
 ///
 /// Opens the photos, drives the viewer with simulated keys and checks zoom, EXIF,
-/// crop, Auswahl, ⌫/⌘Z and L/R. Writes report.json and PNG snapshots into the output folder.
+/// crop, Auswahl, ⌫/⌘Z and L/R, then the Photos library and the card import with stand-ins (never the
+/// real library or a real card). Writes report.json and PNG snapshots into the output folder.
 /// Auswahl, the crop store and the Trash point into the output folder, not to the Desktop
 /// or the real Trash; photos moved away with ⌫ are put back before the test ends.
 enum SelfTest {
@@ -34,6 +35,11 @@ enum SelfTest {
         EditStore.shared.useFile(outDir.appendingPathComponent("edits.json"))
         PhotoTrash.shared.testFolder = testTrash
         delegate = appDelegate
+        // Never the real library, marks or import history.
+        PhotoLibrary.shared.isTest = true
+        let marksFile = outDir.appendingPathComponent("marks.json")
+        try? FileManager.default.removeItem(at: marksFile)
+        DeletionMarks.shared.useFile(marksFile)
 
         let urls = PhotoCollector.collect([input])
         check("photos found", urls.count >= 2, "\(urls.count) photos in \(input.path)")
@@ -43,7 +49,7 @@ enum SelfTest {
         }
         UserDefaults.standard.set(InfoOverlayView.Mode.off.rawValue, forKey: "infoMode")
         appDelegate.showViewer(with: urls)
-        run(steps())
+        run(steps() + librarySteps())
     }
 
     private static var viewer: ViewerWindowController? { delegate?.viewer }
@@ -387,6 +393,178 @@ enum SelfTest {
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, image, nil)
         _ = CGImageDestinationFinalize(destination)
+    }
+
+    // MARK: - Photos library and camera card (with stand-ins)
+
+    private static func librarySteps() -> [(TimeInterval, () -> Void)] {
+        [
+            (0.2, {
+                viewer?.putBackAll()
+                let urls = viewer?.photos.map(\.url) ?? []
+                let photos = urls.enumerated().map { Photo(url: $1, libraryID: "test-\($0)") }
+                values["library"] = photos
+                delegate?.showLibrary(photos, title: "Test Library")
+            }),
+            (1.0, {
+                press("f")
+                check("F makes a favorite", library.first?.isFavorite == true, "")
+                snapshot("20-library-favorite")
+                press("\u{7F}", keyCode: 51)
+                check("⌫ in the library marks and goes on",
+                      library.first?.isMarked == true && viewer?.index == 1 && DeletionMarks.shared.ids == ["test-0"],
+                      "photo \((viewer?.index ?? -1) + 1), marks \(DeletionMarks.shared.ids)")
+            }),
+            (1.0, {
+                snapshot("21-library-marked")
+                press("z", keyCode: 6, modifiers: [.command])
+                check("⌘Z takes the mark back", library.first?.isMarked == false && viewer?.index == 0
+                      && DeletionMarks.shared.ids.isEmpty, "photo \((viewer?.index ?? -1) + 1)")
+                press("k")
+                check("K does nothing in the library", viewer?.cropEditor == nil, "")
+                press("r")
+                check("R does nothing in the library", viewer?.current?.edit == nil, "")
+                press("\u{7F}", keyCode: 51)
+                press("\u{7F}", keyCode: 51, modifiers: [.command])
+                let files = library.filter { FileManager.default.fileExists(atPath: $0.url.path) }.count
+                check("⌘⌫ deletes the marked photo from the list, no file is touched",
+                      viewer?.photos.count == library.count - 1 && DeletionMarks.shared.ids.isEmpty && files == library.count,
+                      "\(viewer?.photos.count ?? -1) of \(library.count) left, \(files) files")
+            }),
+            (0.5, { judgeChecks() }),
+            (0.2, { cardChecks() }),
+        ]
+    }
+
+    private static var library: [Photo] { values["library"] as? [Photo] ?? [] }
+
+    /// A blurred copy must be recognised, a slightly moved copy must count as similar, another photo must not.
+    private static func judgeChecks() {
+        let images = library.prefix(12).compactMap { photo in
+            ImagePipeline.decode(url: photo.url, maxPixel: 512, preferEmbedded: false).map { (photo.name, $0) }
+        }
+        var sharpOK = 0, similarOK = 0
+        var sharpText: [String] = [], similarText: [String] = []
+        for (i, (name, image)) in images.enumerated() {
+            let input = CIImage(cgImage: image)
+            let soft = input.clampedToExtent().applyingGaussianBlur(sigma: 5).cropped(to: input.extent)
+            guard let blurred = ImagePipeline.shared.ciContext.createCGImage(soft, from: input.extent),
+                  let moved = image.cropping(to: CGRect(x: image.width / 25, y: image.height / 40,
+                                                        width: image.width * 24 / 25, height: image.height * 39 / 40)),
+                  let own = PhotoJudge.featurePrint(image), let near = PhotoJudge.featurePrint(moved),
+                  let other = PhotoJudge.featurePrint(images[(i + 1) % images.count].1),
+                  let toNear = PhotoJudge.distance(own, near), let toOther = PhotoJudge.distance(own, other) else {
+                similarText.append("\(name): could not be judged")
+                continue
+            }
+            let a = PhotoJudge.sharpness(image), b = PhotoJudge.sharpness(blurred)
+            if a >= PhotoJudge.blurLimit && b < PhotoJudge.blurLimit { sharpOK += 1 }
+            if toNear <= PhotoJudge.similarLimit && toOther > PhotoJudge.similarLimit { similarOK += 1 }
+            sharpText.append(String(format: "%@ %.0f → %.0f", name, a, b))
+            similarText.append(String(format: "%@ moved %.2f, next %.2f, document %@", name, toNear, toOther,
+                                      PhotoJudge.isUtility(image) ? "yes" : "no"))
+        }
+        check("blurred copies are recognised", !images.isEmpty && sharpOK == images.count, sharpText.joined(separator: "; "))
+        check("similar photos are recognised", !images.isEmpty && similarOK == images.count, similarText.joined(separator: "; "))
+    }
+
+    /// Stands in for the Photos library in the card test.
+    private struct FolderDestination: PhotoDestination {
+        let folder: URL
+        /// Adding this file stores a damaged copy.
+        var damaged: String?
+        /// The library only points to the card.
+        var pointsToCard = false
+
+        func add(_ file: URL) throws -> String {
+            var data = try Data(contentsOf: file)
+            if file.lastPathComponent == damaged { data.removeLast() }
+            try data.write(to: folder.appendingPathComponent(file.lastPathComponent))
+            return file.lastPathComponent
+        }
+        func exists(_ id: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(id).path) }
+        func find(_ file: URL) -> String? { exists(file.lastPathComponent) ? file.lastPathComponent : nil }
+        func storedHash(_ id: String) -> String? { try? CardImporter.hash(of: folder.appendingPathComponent(id)) }
+        func hasOwnFile(_ id: String, apartFrom file: URL) -> Bool { !pointsToCard }
+    }
+
+    /// The card import on a made-up card. What must never happen: a photo leaves the card without a
+    /// complete copy in the library.
+    private static func cardChecks() {
+        let manager = FileManager.default
+        let samples = library.prefix(3).map(\.url)
+        guard samples.count >= 2 else { return }
+        let root = outDir.appendingPathComponent("card-test-\(UUID().uuidString)", isDirectory: true)
+        let card = CameraCard(root: root)
+        let shots = root.appendingPathComponent("DCIM/100MSDCF", isDirectory: true)
+        let video = shots.appendingPathComponent("C0001.MP4")
+        var round = 0
+        /// A full card again, and an empty library.
+        func fresh() throws -> (URL, ImportHistory) {
+            round += 1
+            try? manager.removeItem(at: shots)
+            try manager.createDirectory(at: shots, withIntermediateDirectories: true)
+            for sample in samples { try manager.copyItem(at: sample, to: shots.appendingPathComponent(sample.lastPathComponent)) }
+            try Data("video".utf8).write(to: video)
+            try Data("junk".utf8).write(to: shots.appendingPathComponent("._" + samples[0].lastPathComponent))
+            let folder = root.appendingPathComponent("library-\(round)", isDirectory: true)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            return (folder, ImportHistory(fileURL: root.appendingPathComponent("imported-\(round).txt")))
+        }
+        func left() -> [String] { ((try? card.photos()) ?? []).map(\.lastPathComponent) }
+        func run(_ destination: FolderDestination, _ history: ImportHistory, delete: Bool) throws -> CardImporter.Report {
+            CardImporter().run(try card.photos(), to: destination, history: history, deleteFromCard: delete) { _, _ in }
+        }
+        let first = samples[0].lastPathComponent
+        do {
+            var (folder, history) = try fresh()
+            check("the card is recognised, videos are left out", CameraCard.hasPhotosFolder(root) && left().count == samples.count,
+                  left().joined(separator: ", "))
+
+            var report = try run(FolderDestination(folder: folder), history, delete: false)
+            check("import only leaves the card alone", report.imported.count == samples.count && report.deleted == 0
+                  && left().count == samples.count, "\(report.imported.count) imported, \(left().count) on the card")
+
+            history = ImportHistory(fileURL: root.appendingPathComponent("imported-\(round).txt"))
+            try Data("x".utf8).write(to: folder.appendingPathComponent(first))
+            report = try run(FolderDestination(folder: folder), history, delete: true)
+            check("nothing is imported twice, and a photo with a broken copy stays on the card",
+                  report.imported.isEmpty && report.deleted == samples.count - 1 && report.problems.count == 1 && left() == [first],
+                  "\(report.deleted) deleted, left: \(left()), \(report.problems)")
+
+            try manager.removeItem(at: folder.appendingPathComponent(first))
+            report = try run(FolderDestination(folder: folder), history, delete: true)
+            check("a photo deleted from the library is neither imported again nor deleted from the card",
+                  report.removedInLibrary == 1 && report.imported.isEmpty && left() == [first], "left: \(left())")
+
+            (folder, history) = try fresh()
+            report = try run(FolderDestination(folder: folder, damaged: first), history, delete: true)
+            check("import and delete: only complete copies leave the card",
+                  report.imported.count == samples.count && report.deleted == samples.count - 1 && left() == [first],
+                  "\(report.deleted) deleted, left: \(left())")
+            check("the video is still on the card", manager.fileExists(atPath: video.path), "")
+            let complete = samples.dropFirst().allSatisfy {
+                manager.contentsEqual(atPath: $0.path, andPath: folder.appendingPathComponent($0.lastPathComponent).path)
+            }
+            check("the copies are identical", complete, "")
+
+            (folder, history) = try fresh()
+            for sample in samples { try manager.copyItem(at: sample, to: folder.appendingPathComponent(sample.lastPathComponent)) }
+            report = try run(FolderDestination(folder: folder, pointsToCard: true), history, delete: true)
+            check("a library that only points to the card keeps the photos there",
+                  report.deleted == 0 && left().count == samples.count, "\(report.problems.count) problems")
+            report = try run(FolderDestination(folder: folder), history, delete: true)
+            check("photos imported earlier by other means are recognised, compared and deleted from the card",
+                  report.imported.isEmpty && report.already == samples.count && report.deleted == samples.count && left().isEmpty,
+                  "\(report.already) already there, \(report.deleted) deleted")
+        } catch {
+            check("card test runs", false, error.localizedDescription)
+        }
+        try? manager.removeItem(at: root)
+
+        let exif = [kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifDateTimeOriginal as String: "2026:12:24 18:03:05"]]
+        let taken = LibraryDestination.captureDate(exif)
+        check("the capture time is read", taken == Date(timeIntervalSince1970: 1_798_135_385), "\(taken?.description ?? "none")")
     }
 
     private static func finish() {

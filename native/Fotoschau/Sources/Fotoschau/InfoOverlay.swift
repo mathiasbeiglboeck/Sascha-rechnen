@@ -38,7 +38,7 @@ enum ExifFormatter {
         func add(_ label: String, _ value: String?) {
             if let value, !value.isEmpty { summary.append((label, value)) }
         }
-        add("File", photo.name)
+        add("File", photo.fileName)
         if photo.pixelSize != .zero {
             let w = Int(photo.pixelSize.width), h = Int(photo.pixelSize.height)
             add("Size", String(format: "%d × %d  (%.1f MP)", w, h, Double(w * h) / 1_000_000))

@@ -20,7 +20,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     private(set) var cropEditor: CropEditorView?
     /// Photos moved to the Trash with ⌫, newest last; ⌘Z puts them back.
     private var trashed: [(photo: Photo, index: Int, trashURL: URL)] = []
-    var canPutBack: Bool { !trashed.isEmpty }
+    var canPutBack: Bool { isLibrary ? !markHistory.isEmpty : !trashed.isEmpty }
     /// Where the photo moved to the Trash last is now (self-test).
     var lastTrashedURL: URL? { trashed.last?.trashURL }
     private var infoMode: InfoOverlayView.Mode {
@@ -81,6 +81,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             self.show(index: row)
         }
         stage.info.mode = infoMode
+        stage.onNeedsFull = { [weak self] in self?.loadLibraryFull() }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
@@ -97,17 +98,34 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Loading
 
     func load(_ urls: [URL]) {
-        cancelCrop()
-        trashed.removeAll()
-        photos = urls.map { Photo(url: $0) }
+        let photos = urls.map { Photo(url: $0) }
         for photo in photos {
             photo.edit = EditStore.shared.edit(for: photo.url)
         }
+        load(photos: photos, title: nil, startAt: 0)
+    }
+
+    /// Set while photos of the Photos library are shown: what they are ("Photos Library", …).
+    private(set) var libraryTitle: String?
+    private var isWholeLibrary = false
+    var isLibrary: Bool { libraryTitle != nil }
+    /// Library photos marked with ⌫ in this window, newest last (⌘Z).
+    private var markHistory: [Photo] = []
+    private static let positionKey = "libraryPosition"
+    static var lastLibraryPosition: String? { UserDefaults.standard.string(forKey: positionKey) }
+
+    func load(photos newPhotos: [Photo], title: String?, startAt start: Int, wholeLibrary: Bool = false) {
+        cancelCrop()
+        trashed.removeAll()
+        markHistory.removeAll()
+        libraryTitle = title
+        isWholeLibrary = wholeLibrary
+        photos = newPhotos
         index = 0
         sidebar.photos = photos
         sidebar.reload()
         refreshAuswahlMarks()
-        show(index: 0)
+        if photos.isEmpty { showEmpty() } else { show(index: start) }
     }
 
     private func refreshAuswahlMarks() {
@@ -133,10 +151,14 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         let photo = photos[index]
         basePreview = nil
         baseFull = nil
+        quickShown = false
+        if stage.hud.currentText == Self.loadingFull { stage.hud.hide() }
         fullLoadWork?.cancel()
         updateTitle()
         sidebar.select(index)
         stage.setAuswahlBadge(photo.auswahlURL != nil)
+        stage.setLibraryBadges(of: photo)
+        if isWholeLibrary, let id = photo.libraryID { UserDefaults.standard.set(id, forKey: Self.positionKey) }
         stage.info.setInfo(nil)
         if isFullScreen {
             stage.hud.show("\(index + 1) / \(photos.count)   ·   \(photo.name)")
@@ -150,10 +172,18 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
                 let size = photo.pixelSize != .zero ? photo.pixelSize : CGSize(width: thumb.width, height: thumb.height)
                 stage.show(image: thumb, contentSize: size, resetZoom: true)
             }
-            pipeline.preview(for: photo.url) { [weak self] image, size in
+            pipeline.preview(for: photo.url, quick: { [weak self] image in
+                guard let self, gen == self.generation, self.basePreview == nil else { return }
+                self.stage.show(image: image, contentSize: photo.displaySize, resetZoom: !self.quickShown)
+                self.quickShown = true
+            }) { [weak self] image, size in
                 guard let self, gen == self.generation else { return }
                 if let size { photo.pixelSize = size }
                 guard let image else {
+                    if self.quickShown {
+                        self.stage.hud.show("Only a small version is on this Mac, iCloud did not answer", duration: 3)
+                        return
+                    }
                     self.stage.showMessage("“\(photo.name)” can't be shown.")
                     return
                 }
@@ -167,8 +197,25 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     private func present(preview: CGImage, for photo: Photo, generation gen: Int) {
         basePreview = preview
         let shown = photo.edit.flatMap { pipeline.render(preview, edit: $0, fullSize: photo.pixelSize) } ?? preview
-        stage.show(image: shown, contentSize: photo.displaySize, resetZoom: true)
-        scheduleFullLoad(for: photo, generation: gen)
+        stage.show(image: shown, contentSize: photo.displaySize, resetZoom: !quickShown)
+        if photo.asset == nil {
+            scheduleFullLoad(for: photo, generation: gen)
+        } else if !stage.isFit {
+            loadLibraryFull()
+        }
+    }
+
+    /// A smaller version of the library photo is on screen already (keep the zoom when the good one comes).
+    private var quickShown = false
+    private static let loadingFull = "Loading full resolution …"
+    /// The photo (generation) whose every pixel was asked for.
+    private var fullAskedFor = -1
+
+    /// Library photos: every pixel only when zoomed, because it may have to come from iCloud.
+    private func loadLibraryFull() {
+        guard let photo = current, photo.asset != nil, basePreview != nil, baseFull == nil,
+              fullAskedFor != generation else { return }
+        scheduleFullLoad(for: photo, generation: generation)
     }
 
     /// The full-resolution image is loaded shortly after a photo is shown (not while flipping through quickly).
@@ -179,10 +226,23 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             stage.setFullImage(nil)
             return
         }
+        fullAskedFor = gen
+        if photo.asset != nil {
+            // Until then a zoomed photo looks softer than it is: say so.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                guard let self, gen == self.generation, self.baseFull == nil, !self.stage.isFit else { return }
+                self.stage.hud.show(Self.loadingFull, duration: 60)
+            }
+        }
         let work = DispatchWorkItem { [weak self] in
             guard let self, gen == self.generation else { return }
             self.pipeline.full(for: photo.url, size: photo.pixelSize) { [weak self] image in
-                guard let self, gen == self.generation, let image else { return }
+                guard let self, gen == self.generation else { return }
+                if photo.asset != nil, !self.stage.isFit {
+                    self.stage.hud.show(image == nil ? "Full resolution is not available, iCloud did not answer"
+                                                     : "Full resolution", duration: image == nil ? 3 : 1)
+                }
+                guard let image else { return }
                 self.baseFull = image
                 if let edit = photo.edit {
                     self.pipeline.renderAsync(image, edit: edit, fullSize: photo.pixelSize) { [weak self] rendered in
@@ -199,6 +259,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func prefetchNeighbours() {
+        let near = [0, 1, 2, -1].map { index + $0 }.filter { photos.indices.contains($0) }.map { photos[$0].url }
+        pipeline.cancelLibraryPreviews(except: near)
         for offset in [1, 2, -1] {
             let i = index + offset
             if photos.indices.contains(i) { pipeline.prefetchPreview(for: photos[i].url) }
@@ -208,10 +270,29 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     private func updateTitle() {
         guard let window, let photo = current else { return }
         window.title = photo.name
-        window.subtitle = "\(index + 1) of \(photos.count)"
+        var subtitle = "\(index + 1) of \(photos.count)"
+        if let libraryTitle {
+            subtitle = "\(libraryTitle)  ·  \(subtitle)"
+            let marked = DeletionMarks.shared.ids.count
+            if marked > 0 { subtitle += "  ·  \(marked) marked (⌘⌫ deletes them)" }
+        }
+        window.subtitle = subtitle
     }
 
     private func updateInfo(for photo: Photo, generation gen: Int) {
+        if photo.asset != nil && pipeline.cachedProperties(for: photo.url) == nil {
+            // Reading EXIF may download the original from iCloud: only when E is on, and not while flipping through.
+            guard stage.info.mode != .off else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.loadInfo(for: photo, generation: gen)
+            }
+            return
+        }
+        loadInfo(for: photo, generation: gen)
+    }
+
+    private func loadInfo(for photo: Photo, generation gen: Int) {
         pipeline.properties(for: photo.url) { [weak self] props in
             guard let self, gen == self.generation else { return }
             photo.ensurePixelSize()
@@ -243,7 +324,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         }
         if mods == .command {
             if event.keyCode == 51 || event.keyCode == 117 {   // ⌘⌫ as in Finder
-                moveCurrentToTrash()
+                if isLibrary { deleteMarked() } else { moveCurrentToTrash() }
                 return true
             }
             switch chars.lowercased() {
@@ -297,6 +378,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             removeFromAuswahl()
         case "e", "E":
             cycleInfo()
+        case "f", "F":
+            toggleFavorite()
         default:
             return false
         }
@@ -323,6 +406,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         let next = stage.info.mode.next
         stage.info.mode = next
         infoMode = next
+        if let photo = current, photo.asset != nil { updateInfo(for: photo, generation: generation) }
     }
 
     // MARK: - Auswahl
@@ -377,6 +461,10 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     /// ⌫: moves the current photo to the Trash and shows the next one. Its copy in Auswahl and its crop stay.
     func moveCurrentToTrash() {
         guard cropEditor == nil, let photo = current else { return }
+        if isLibrary {
+            toggleMark(photo)
+            return
+        }
         let row = index
         let trashURL: URL?
         do {
@@ -404,6 +492,10 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     /// ⌘Z: puts the photo moved to the Trash last back into its folder and into the list.
     func putBackFromTrash() {
         guard cropEditor == nil else { return }
+        if isLibrary {
+            unmarkLast()
+            return
+        }
         guard let last = trashed.popLast() else {
             stage.hud.show("Nothing to put back")
             return
@@ -435,6 +527,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         fullLoadWork?.cancel()
         stage.info.setInfo(nil)
         stage.setAuswahlBadge(false)
+        stage.setLibraryBadges(of: nil)
         stage.showMessage(canPutBack ? "No photos left  ·  ⌘Z puts the last one back" : "No photos left")
         window?.title = "Fotoschau"
         window?.subtitle = ""
@@ -472,12 +565,102 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    // MARK: - Photos library
+
+    private func refuseEditing() -> Bool {
+        if isLibrary { stage.hud.show("Crop and turn work with photos opened from Finder", duration: 2.5) }
+        return isLibrary
+    }
+
+    /// ⌫ in the library: marks the photo and goes on; on a marked photo it takes the mark away.
+    private func toggleMark(_ photo: Photo) {
+        guard let id = photo.libraryID else { return }
+        photo.isMarked.toggle()
+        DeletionMarks.shared.set(photo.isMarked, id)
+        markHistory.removeAll { $0 === photo }
+        sidebar.reloadRow(index)
+        if photo.isMarked {
+            markHistory.append(photo)
+            if index + 1 < photos.count { show(index: index + 1) } else { stage.setLibraryBadges(of: photo); updateTitle() }
+            stage.hud.show("Marked\(photo.isFavorite ? " (a favorite)" : "")  ·  ⌘Z takes it back", duration: 2)
+        } else {
+            stage.setLibraryBadges(of: photo)
+            updateTitle()
+            stage.hud.show("No longer marked")
+        }
+    }
+
+    private func unmarkLast() {
+        guard let photo = markHistory.popLast(), let id = photo.libraryID,
+              let row = photos.firstIndex(where: { $0 === photo }) else {
+            stage.hud.show("Nothing to take back")
+            return
+        }
+        photo.isMarked = false
+        DeletionMarks.shared.set(false, id)
+        sidebar.reloadRow(row)
+        show(index: row)
+        stage.hud.show("No longer marked")
+    }
+
+    /// F: favorite on / off, as the heart in Photos.
+    func toggleFavorite() {
+        guard cropEditor == nil, let photo = current else { return }
+        guard isLibrary else {
+            stage.hud.show("Favorites belong to the Photos library (⌘L)", duration: 2.5)
+            return
+        }
+        let on = !photo.isFavorite
+        PhotoLibrary.shared.setFavorite(on, for: photo) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.stage.hud.show("Could not change: \(error.localizedDescription)", duration: 5)
+                return
+            }
+            photo.isFavorite = on
+            if let row = self.photos.firstIndex(where: { $0 === photo }) { self.sidebar.reloadRow(row) }
+            if self.current === photo { self.stage.setLibraryBadges(of: photo) }
+            self.stage.hud.show(on ? "♥ Favorite" : "No longer a favorite")
+        }
+    }
+
+    /// ⌘⌫: deletes everything that is marked, also from earlier sittings. macOS asks once.
+    func deleteMarked() {
+        guard cropEditor == nil, isLibrary else { return }
+        let ids = DeletionMarks.shared.ids
+        guard !ids.isEmpty else {
+            stage.hud.show("Nothing is marked: ⌫ marks a photo", duration: 2.5)
+            return
+        }
+        PhotoLibrary.shared.delete(ids: Array(ids)) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                if case PhotoLibrary.LibraryError.cancelled = error {
+                    self.stage.hud.show("Nothing deleted, the marks stay")
+                } else {
+                    self.stage.hud.show("Could not delete: \(error.localizedDescription)", duration: 5)
+                }
+                return
+            }
+            DeletionMarks.shared.remove(ids)
+            self.markHistory.removeAll()
+            guard self.isLibrary else { return }
+            func isGone(_ photo: Photo) -> Bool { photo.libraryID.map(ids.contains) ?? false }
+            let before = self.photos.prefix(self.index).filter { !isGone($0) }.count
+            self.photos.removeAll(where: isGone)
+            self.sidebar.photos = self.photos
+            self.sidebar.reload()
+            if self.photos.isEmpty { self.showEmpty() } else { self.show(index: min(before, self.photos.count - 1)) }
+            self.stage.hud.show("\(ids.count) deleted  ·  30 days in “Recently Deleted” in Photos", duration: 3.5)
+        }
+    }
+
     // MARK: - Turn
 
     /// L / R: turns the photo by 90° to the left / right. Stored like a crop: the original file stays
     /// as it is, a copy in Auswahl is turned as well.
     func turnQuarter(clockwise: Bool) {
-        guard cropEditor == nil, let photo = current else { return }
+        guard cropEditor == nil, let photo = current, !refuseEditing() else { return }
         let size = photo.ensurePixelSize()
         guard size != .zero else {
             NSSound.beep()
@@ -490,6 +673,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Crop
 
     func beginCrop() {
+        guard !refuseEditing() else { return }
         guard cropEditor == nil, let photo = current, let base = basePreview else {
             NSSound.beep()
             return

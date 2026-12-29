@@ -1,4 +1,5 @@
 import AppKit
+import Photos
 import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
@@ -21,6 +22,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
         HelperService.setUpOnLaunch()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didMountNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            // After sleep macOS mounts a card again that was in the Mac all the time: no question then.
+            guard let self, CardImportController.asksOnInsert, Date().timeIntervalSince(self.lastWake) > 20,
+                  let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            self.importCard(automatic: true, volume: volume)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.lastWake = Date() }
+        // The helper opened Fotoschau because a camera card was inserted.
+        if CommandLine.arguments.contains("--card") {
+            importCard(automatic: true)
+            return
+        }
         // Opened with photos (Finder, Dock, "Open With")? Then no welcome window.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self, !self.openedFiles, self.viewer == nil else { return }
@@ -42,6 +59,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    // MARK: - Photos library and camera card
+
+    private var lastWake = Date.distantPast
+
+    private func importCard(automatic: Bool, volume: URL? = nil) {
+        CardImportController.shared.start(automatic: automatic, volume: volume) { [weak self] ids in
+            guard let self else { return }
+            if let ids {
+                self.showLibrary(PhotoLibrary.shared.assets(withIDs: ids).map(PhotoLibrary.shared.photo(for:)), title: "Imported")
+            } else if !NSApp.windows.contains(where: { $0.isVisible || $0.isMiniaturized }) {
+                NSApp.terminate(nil)        // it was only opened for the card
+            }
+        }
+    }
+
+    @objc func importFromCard(_ sender: Any?) { importCard(automatic: false) }
+
+    @objc func toggleCardPrompt(_ sender: Any?) {
+        CardImportController.asksOnInsert.toggle()
+    }
+
+    private func withLibrary(_ action: @escaping () -> Void) {
+        PhotoLibrary.shared.authorize { allowed in
+            if allowed { action() } else { PhotoLibrary.showPermissionHelp() }
+        }
+    }
+
+    func showLibrary(_ photos: [Photo], title: String, startAt: Int = 0, wholeLibrary: Bool = false) {
+        show { $0.load(photos: photos, title: title, startAt: startAt, wholeLibrary: wholeLibrary) }
+    }
+
+    /// The whole library, oldest first, at the photo that was shown last.
+    @objc func openLibrary(_ sender: Any?) {
+        withLibrary {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let assets = PhotoLibrary.shared.allAssets()
+                DispatchQueue.main.async {
+                    // With access to selected photos only, a missing photo need not be gone.
+                    if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized {
+                        DeletionMarks.shared.keepOnly(Set(assets.map(\.localIdentifier)))
+                    }
+                    let last = ViewerWindowController.lastLibraryPosition
+                    let start = assets.firstIndex { $0.localIdentifier == last } ?? 0
+                    self.showLibrary(assets.map(PhotoLibrary.shared.photo(for:)), title: "Photos Library",
+                                     startAt: start, wholeLibrary: true)
+                }
+            }
+        }
+    }
+
+    @objc func showMarked(_ sender: Any?) {
+        withLibrary {
+            let assets = PhotoLibrary.shared.assets(withIDs: Array(DeletionMarks.shared.ids))
+            self.showLibrary(assets.map(PhotoLibrary.shared.photo(for:)), title: "Marked for Deletion")
+        }
+    }
+
+    private var cleanupScan: CleanupScan?
+
+    @objc func suggestDeletions(_ sender: Any?) {
+        guard cleanupScan == nil else { return }
+        withLibrary {
+            guard self.cleanupScan == nil else { return }
+            let scan = CleanupScan()
+            self.cleanupScan = scan
+            let panel = ProgressPanel(title: "Looking for photos to delete") { scan.cancel() }
+            scan.run(progress: { done, total in
+                panel.update("\(done) of \(total) photos  ·  Stop shows what was found so far",
+                             fraction: total > 0 ? Double(done) / Double(total) : 0)
+            }, completion: { items, cloudOnly in
+                panel.close()
+                defer { self.cleanupScan = nil }
+                if items.isEmpty || cloudOnly > 0 {
+                    let alert = NSAlert()
+                    alert.messageText = items.isEmpty ? "No suggestions" : "\(items.count) photos to look at"
+                    if cloudOnly > 0 {
+                        alert.informativeText = "\(cloudOnly) photos were left out because they are only in iCloud, not on this Mac."
+                    }
+                    alert.runModal()
+                }
+                guard !items.isEmpty else { return }
+                let photos = items.map { item -> Photo in
+                    let photo = PhotoLibrary.shared.photo(for: item.asset)
+                    photo.note = item.note
+                    return photo
+                }
+                self.showLibrary(photos, title: "Suggestions")
+            })
+        }
+    }
+
     private func openFiles(_ urls: [URL]) {
         let images = PhotoCollector.collect(urls)
         guard !images.isEmpty else {
@@ -53,6 +161,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func showViewer(with urls: [URL]) {
+        show { $0.load(urls) }
+    }
+
+    private func show(_ load: (ViewerWindowController) -> Void) {
         let controller: ViewerWindowController
         if let viewer {
             controller = viewer
@@ -61,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller.onClose = { [weak self] in self?.viewer = nil }
             viewer = controller
         }
-        controller.load(urls)
+        load(controller)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -69,7 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !isSelfTest
+        // Closing a progress window must not end the app before its result is shown.
+        !isSelfTest && !CardImportController.shared.isBusy && cleanupScan == nil
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
@@ -128,6 +241,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func nextAction(_ sender: Any?) { viewer?.step(1) }
     @objc func previousAction(_ sender: Any?) { viewer?.step(-1) }
     @objc func fullScreenAction(_ sender: Any?) { viewer?.toggleFullScreen() }
+    @objc func favoriteAction(_ sender: Any?) { viewer?.toggleFavorite() }
+    @objc func deleteMarkedAction(_ sender: Any?) { viewer?.deleteMarked() }
     @objc func moveToTrashAction(_ sender: Any?) { viewer?.moveCurrentToTrash() }
     @objc func putBackAction(_ sender: Any?) { viewer?.putBackFromTrash() }
 
@@ -136,6 +251,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleFinderReturn(_:)):
             menuItem.state = HelperService.isOn ? .on : .off
             return true
+        case #selector(toggleCardPrompt(_:)):
+            menuItem.state = CardImportController.asksOnInsert ? .on : .off
+            return true
+        case #selector(suggestDeletions(_:)):
+            return cleanupScan == nil
+        case #selector(showMarked(_:)):
+            return !DeletionMarks.shared.ids.isEmpty
+        case #selector(favoriteAction(_:)):
+            return viewer?.current != nil && viewer?.isLibrary == true
+        case #selector(deleteMarkedAction(_:)):
+            return viewer?.isLibrary == true && !DeletionMarks.shared.ids.isEmpty
         case #selector(zoomInAction(_:)), #selector(zoomOutAction(_:)), #selector(actualSizeAction(_:)),
              #selector(cropAction(_:)), #selector(turnLeftAction(_:)), #selector(turnRightAction(_:)),
              #selector(addToAuswahlAction(_:)), #selector(removeFromAuswahlAction(_:)),
@@ -144,9 +270,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return viewer?.current != nil
         case #selector(moveToTrashAction(_:)):
             guard let viewer, NSApp.keyWindow === viewer.window, viewer.cropEditor == nil else { return false }
+            menuItem.title = viewer.isLibrary ? "Mark for Deletion" : "Move to Trash"
             return viewer.current != nil
         case #selector(putBackAction(_:)):
             guard let viewer, NSApp.keyWindow === viewer.window, viewer.cropEditor == nil else { return false }
+            menuItem.title = viewer.isLibrary ? "Undo Mark for Deletion" : "Undo Move to Trash"
             return viewer.canPutBack
         default:
             return true
@@ -162,6 +290,7 @@ enum MainMenu {
         app.addItem(withTitle: "About Fotoschau", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(item("Open Photos with Return in Finder", #selector(AppDelegate.toggleFinderReturn(_:)), "", target: target))
+        app.addItem(item("Ask When a Camera Card Is Inserted", #selector(AppDelegate.toggleCardPrompt(_:)), "", target: target))
         app.addItem(item("Keyboard Shortcuts and Setup", #selector(AppDelegate.showWelcome(_:)), "", target: target))
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Fotoschau", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -174,6 +303,12 @@ enum MainMenu {
 
         let file = NSMenu(title: "File")
         file.addItem(item("Open…", #selector(AppDelegate.openDocument(_:)), "o", modifiers: [.command], target: target))
+        file.addItem(.separator())
+        file.addItem(item("Photos Library", #selector(AppDelegate.openLibrary(_:)), "l", modifiers: [.command], target: target))
+        file.addItem(item("Suggest Photos to Delete…", #selector(AppDelegate.suggestDeletions(_:)), "d", modifiers: [.command], target: target))
+        file.addItem(item("Show Marked Photos", #selector(AppDelegate.showMarked(_:)), "m", modifiers: [.command, .shift], target: target))
+        file.addItem(item("Import from Camera Card…", #selector(AppDelegate.importFromCard(_:)), "i", modifiers: [.command], target: target))
+        file.addItem(.separator())
         file.addItem(item("Show Auswahl Folder", #selector(AppDelegate.showAuswahlFolder(_:)), "a", modifiers: [.command, .shift], target: target))
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -207,7 +342,10 @@ enum MainMenu {
         photo.addItem(item("Copy to Auswahl", #selector(AppDelegate.addToAuswahlAction(_:)), "a", target: target))
         photo.addItem(item("Remove from Auswahl", #selector(AppDelegate.removeFromAuswahlAction(_:)), "a", modifiers: [.shift], target: target))
         photo.addItem(.separator())
+        photo.addItem(item("Favorite", #selector(AppDelegate.favoriteAction(_:)), "f", target: target))
+        photo.addItem(.separator())
         photo.addItem(item("Move to Trash", #selector(AppDelegate.moveToTrashAction(_:)), "\u{8}", target: target))
+        photo.addItem(item("Delete Marked Photos…", #selector(AppDelegate.deleteMarkedAction(_:)), "\u{8}", modifiers: [.command], target: target))
         add(photo, to: main)
 
         let window = NSMenu(title: "Window")

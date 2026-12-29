@@ -8,6 +8,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     private var isPrimary = false
     private var tapFailures = 0
     private var openingUntil = Date.distantPast
+    private var lastWake = Date.distantPast
     /// True while Finder is asked again after "The Finder is busy" (one Return at a time).
     private var askingFinderAgain = false
     /// How often Finder is asked for the selection while it answers "busy", and how far apart.
@@ -66,7 +67,37 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         pollTimer = timer
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.poll() }
+        ) { [weak self] _ in
+            self?.lastWake = Date()
+            self?.poll()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didMountNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            // After sleep macOS mounts a card again that was in the Mac all the time: no question then.
+            guard let self, Date().timeIntervalSince(self.lastWake) > 20,
+                  let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            // Not on the main thread: macOS may first ask whether the helper may look at the card.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let removable = (try? volume.resourceValues(forKeys: [.volumeIsRemovableKey]))?.volumeIsRemovable ?? false
+                guard removable, FileManager.default.fileExists(atPath: volume.appendingPathComponent("DCIM").path) else { return }
+                DispatchQueue.main.async { self.cardInserted() }
+            }
+        }
+    }
+
+    /// A camera card was inserted: Fotoschau asks whether to import. (A running Fotoschau notices itself.)
+    private func cardInserted() {
+        guard isPrimary,
+              UserDefaults(suiteName: "de.beiglboeck.fotoschau")?.bool(forKey: "cardPromptOff") != true,
+              NSRunningApplication.runningApplications(withBundleIdentifier: "de.beiglboeck.fotoschau").isEmpty else { return }
+        HelperLog.write("Camera card inserted – opening Fotoschau.")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.arguments = ["--card"]
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: mainAppURL, configuration: configuration) { _, error in
+            if let error { HelperLog.write("Could not open Fotoschau for the card: \(error.localizedDescription)") }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

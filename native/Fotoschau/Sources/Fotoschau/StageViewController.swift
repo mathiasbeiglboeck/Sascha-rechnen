@@ -142,17 +142,24 @@ final class HUDView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
+    func hide() {
+        hideWork?.cancel()
+        currentText = ""
+        alphaValue = 0
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Green "✓ Auswahl" mark in the top right corner while the photo is in Auswahl.
+/// Mark in the top right corner: "✓ Auswahl", favorite, marked for deletion, why it is suggested.
 final class BadgeView: NSView {
-    private let label = NSTextField(labelWithString: "✓ Auswahl")
+    private let label: NSTextField
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(text: String = "", color: NSColor) {
+        label = NSTextField(labelWithString: text)
+        super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.85).cgColor
+        layer?.backgroundColor = color.withAlphaComponent(0.85).cgColor
         layer?.cornerRadius = 8
         label.font = .systemFont(ofSize: 13, weight: .semibold)
         label.textColor = .white
@@ -168,6 +175,11 @@ final class BadgeView: NSView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    var text: String {
+        get { label.stringValue }
+        set { label.stringValue = newValue }
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -177,8 +189,15 @@ final class StageViewController: NSViewController {
     let canvas = ImageCanvasView(frame: .zero)
     let hud = HUDView(frame: .zero)
     let info = InfoOverlayView(frame: .zero)
-    private let badge = BadgeView(frame: .zero)
+    private let badge = BadgeView(text: "✓ Auswahl", color: .systemGreen)
+    private let favoriteBadge = BadgeView(text: "♥ Favorite", color: .systemPink)
+    private let markedBadge = BadgeView(text: "✕ Marked for deletion", color: .systemRed)
+    private let noteBadge = BadgeView(color: .systemBlue)
+    private let badges = NSStackView()
     private let messageLabel = NSTextField(labelWithString: "")
+
+    /// The photo is zoomed, but every pixel is not there yet.
+    var onNeedsFull: (() -> Void)?
 
     /// True while the photo is shown "fit to window".
     private(set) var isFit = true
@@ -218,11 +237,17 @@ final class StageViewController: NSViewController {
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(messageLabel)
 
-        for overlay in [info, badge, hud] as [NSView] {
+        for overlay in [info, badges, hud] as [NSView] {
             overlay.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(overlay)
         }
-        badge.isHidden = true
+        badges.orientation = .vertical
+        badges.alignment = .trailing
+        badges.spacing = 6
+        for view in [badge, favoriteBadge, markedBadge, noteBadge] {
+            view.isHidden = true
+            badges.addArrangedSubview(view)
+        }
 
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -239,8 +264,8 @@ final class StageViewController: NSViewController {
             hud.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             hud.topAnchor.constraint(equalTo: root.topAnchor),
             hud.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            badge.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            badges.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            badges.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
         ])
         view = root
 
@@ -297,6 +322,14 @@ final class StageViewController: NSViewController {
         badge.isHidden = !visible
     }
 
+    /// Favorite, marked for deletion and the reason of a suggestion.
+    func setLibraryBadges(of photo: Photo?) {
+        favoriteBadge.isHidden = photo?.isFavorite != true
+        markedBadge.isHidden = photo?.isMarked != true
+        noteBadge.text = photo?.note ?? ""
+        noteBadge.isHidden = photo?.note == nil
+    }
+
     func setFullScreen(_ on: Bool) {
         view.layer?.backgroundColor = (on ? NSColor.black : NSColor(white: 0.11, alpha: 1)).cgColor
     }
@@ -305,6 +338,7 @@ final class StageViewController: NSViewController {
         let wantsFull = !isFit
         canvas.image = (wantsFull ? fullImage : nil) ?? previewImage
         canvas.isPannable = !isFit
+        if wantsFull && fullImage == nil { onNeedsFull?() }
     }
 
     // MARK: - Zoom

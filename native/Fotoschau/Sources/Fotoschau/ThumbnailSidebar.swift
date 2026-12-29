@@ -7,7 +7,10 @@ final class ThumbnailCell: NSTableCellView {
     let thumbView = NSImageView()
     private let auswahlMark = NSImageView()
     private let cropMark = NSImageView()
+    private let heartMark = NSImageView()
+    private let deleteMark = NSImageView()
     var photoURL: URL?
+    var loading: Operation?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -33,7 +36,22 @@ final class ThumbnailCell: NSTableCellView {
         cropMark.translatesAutoresizingMaskIntoConstraints = false
         addSubview(cropMark)
 
+        func symbol(_ view: NSImageView, _ name: String, _ text: String, _ colors: [NSColor]) {
+            view.image = NSImage(systemSymbolName: name, accessibilityDescription: text)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .bold)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: colors)))
+            view.isHidden = true
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        symbol(heartMark, "heart.circle.fill", "Favorite", [.white, .systemPink])
+        symbol(deleteMark, "trash.circle.fill", "Marked for deletion", [.white, .systemRed])
+
         NSLayoutConstraint.activate([
+            heartMark.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            heartMark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            deleteMark.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            deleteMark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             thumbView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             thumbView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             thumbView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
@@ -49,7 +67,10 @@ final class ThumbnailCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func setMarks(inAuswahl: Bool, cropped: Bool) {
+    func setMarks(inAuswahl: Bool, cropped: Bool, favorite: Bool, marked: Bool) {
+        heartMark.isHidden = !favorite
+        deleteMark.isHidden = !marked
+        thumbView.alphaValue = marked ? 0.35 : 1
         auswahlMark.isHidden = !inAuswahl
         cropMark.isHidden = !cropped
     }
@@ -174,14 +195,17 @@ final class ThumbnailSidebarController: NSViewController, NSTableViewDataSource,
         let cell = (tableView.makeView(withIdentifier: ThumbnailCell.identifier, owner: self) as? ThumbnailCell)
             ?? ThumbnailCell(frame: .zero)
         let photo = photos[row]
+        cell.loading?.cancel()      // the photo this cell showed before has scrolled away
+        cell.loading = nil
         cell.photoURL = photo.url
         cell.toolTip = photo.name
-        cell.setMarks(inAuswahl: photo.auswahlURL != nil, cropped: photo.edit != nil)
+        cell.setMarks(inAuswahl: photo.auswahlURL != nil, cropped: photo.edit != nil,
+                      favorite: photo.isFavorite, marked: photo.isMarked)
         if let base = pipeline.cachedThumbnail(for: photo.url) {
             cell.setImage(displayed(base, for: photo))
         } else {
             cell.setImage(nil)
-            pipeline.thumbnail(for: photo.url) { [weak self, weak cell] image in
+            cell.loading = pipeline.thumbnail(for: photo.url) { [weak self, weak cell] image in
                 guard let self, let cell, let image, cell.photoURL == photo.url else { return }
                 cell.setImage(self.displayed(image, for: photo))
             }

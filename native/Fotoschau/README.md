@@ -33,6 +33,40 @@ seine Kopie in „Auswahl“ und sein Zuschnitt bleiben. ⌘Z legt es an seinen 
 solange Fotoschau dieselben Fotos zeigt; danach im Papierkorb mit Rechtsklick → „Put Back“.
 Während der Zuschneide-Rahmen offen ist, tut ⌫ nichts.
 
+## Mediathek (Apple Fotos)
+
+⌘L zeigt alle Fotos der Mediathek (ohne Videos), älteste zuerst, ab der zuletzt gezeigten Stelle.
+Beim ersten Mal fragt macOS, ob Fotoschau auf die Fotos zugreifen darf.
+
+| Taste | Wirkung in der Mediathek |
+|---|---|
+| ⌫ · ⌘Z | zum Löschen vormerken, das nächste kommt (nochmals ⌫: Vormerkung weg) · letzte Vormerkung zurück |
+| ⌘⌫ | alle vorgemerkten löschen; macOS fragt einmal, danach etwa 30 Tage in „Recently Deleted“ |
+| ⇧⌘M | nur die vorgemerkten zeigen |
+| F | Favorit an / aus |
+| ⌘D | Löschkandidaten suchen: fast gleiche Serien, unscharfe, alte Screenshots, Belege |
+
+- Mit iCloud-Fotos gelten Löschen und Favoriten auf allen Geräten.
+- Vormerkungen bleiben über Neustarts (`deletion-marks.json`).
+- Die Suche schlägt nur vor. Favoriten schlägt sie nie vor. Sie nimmt nur Bilder, die am Mac liegen, und
+  merkt sich ihre Ergebnisse (`cleanup-cache.json`). Die Grenzen stehen in `PhotoJudge` (`CleanupScan.swift`).
+- Zuschneiden und Drehen gibt es in der Mediathek nicht.
+- Ist das Original nur in iCloud, kommt zuerst eine kleine Fassung, dann die gute. Alle Pixel und die
+  EXIF-Daten lädt Fotoschau erst beim Zoomen bzw. mit E.
+
+## Kamerakarte
+
+Beim Einstecken einer Karte mit DCIM-Ordner (oder mit ⌘I) fragt Fotoschau, ob es die Fotos in die Mediathek
+übernehmen soll; läuft Fotoschau nicht, öffnet es der Helfer. Abschalten: Menü Fotoschau → „Ask When a Camera
+Card Is Inserted“.
+
+- Ein Foto wird erst auf der Karte gelöscht, wenn seine Kopie aus der Mediathek zurückgelesen wurde und per
+  SHA-256 gleich ist. Klappt etwas nicht, bleibt es auf der Karte.
+- Was schon in der Mediathek ist, wird nicht noch einmal importiert (`imported.txt`; sonst gleicher Dateiname,
+  gleiche Größe, gleiche Aufnahmezeit und dann der Vergleich).
+- Fotos, die nach einem Import in der Mediathek gelöscht wurden, bleiben auf der Karte.
+- Videos bleiben auf der Karte.
+
 ## Return im Finder
 
 Das erledigt ein kleiner Helfer ohne Fenster („Fotoschau Helper“, liegt in der App unter

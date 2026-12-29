@@ -70,6 +70,10 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             ("A  ·  ⇧A", "copy to “Auswahl”  ·  remove the copy again"),
             ("E", "photo info (EXIF); again: short line; again: off"),
             ("⌫  ·  ⌘Z", "move the photo to the Trash  ·  put it back"),
+            ("⌘L  ·  ⌘D", "Photos library  ·  suggest photos to delete"),
+            ("F", "in the library: favorite on / off"),
+            ("⌫  ·  ⌘⌫", "in the library: mark  ·  delete all marked photos"),
+            ("⌘I", "import from the camera card"),
         ]
         let grid = NSGridView(views: rows.map { (key, text) -> [NSView] in
             let keyLabel = NSTextField(labelWithString: key)
@@ -86,7 +90,8 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
         let open = NSButton(title: "Open Photos…", target: NSApp.delegate, action: #selector(AppDelegate.openDocument(_:)))
         open.keyEquivalent = "\r"
         let auswahl = NSButton(title: "Show Auswahl Folder", target: NSApp.delegate, action: #selector(AppDelegate.showAuswahlFolder(_:)))
-        let buttons = NSStackView(views: [auswahl, open])
+        let library = NSButton(title: "Photos Library", target: NSApp.delegate, action: #selector(AppDelegate.openLibrary(_:)))
+        let buttons = NSStackView(views: [auswahl, library, open])
         buttons.orientation = .horizontal
         buttons.spacing = 10
 

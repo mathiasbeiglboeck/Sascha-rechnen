@@ -1,4 +1,5 @@
 import AppKit
+import Photos
 import UniformTypeIdentifiers
 
 /// One photo of the set that is open in the viewer.
@@ -11,11 +12,40 @@ final class Photo {
     /// The copy in Desktop/Auswahl, if there is one.
     var auswahlURL: URL?
 
-    init(url: URL) {
+    /// Set for photos of the Photos library.
+    let asset: PHAsset?
+    let libraryID: String?
+    var isFavorite = false
+    /// Marked with ⌫ (library photos only), deleted later all at once.
+    var isMarked = false
+    /// Why the search suggests this photo.
+    var note: String?
+
+    init(url: URL, asset: PHAsset? = nil, libraryID: String? = nil) {
         self.url = url
+        self.asset = asset
+        self.libraryID = asset?.localIdentifier ?? libraryID
+        if let asset {
+            pixelSize = CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+            isFavorite = asset.isFavorite
+        }
+        if let id = self.libraryID { isMarked = DeletionMarks.shared.ids.contains(id) }
     }
 
-    var name: String { url.lastPathComponent }
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    var name: String {
+        guard let asset else { return url.lastPathComponent }
+        return asset.creationDate.map(Self.dateFormatter.string(from:)) ?? "Photo without date"
+    }
+
+    /// The name of the file, also for library photos.
+    var fileName: String { asset.flatMap(PhotoLibrary.originalFilename(of:)) ?? name }
 
     /// Size of what is shown (the crop, if there is one), in full-resolution pixels.
     var displaySize: CGSize { edit?.crop.size ?? pixelSize }
