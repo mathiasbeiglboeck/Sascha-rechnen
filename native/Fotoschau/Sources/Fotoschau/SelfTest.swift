@@ -441,7 +441,7 @@ enum SelfTest {
                       "\(viewer?.photos.count ?? -1) of \(library.count) left, \(files) files")
             }),
             (0.5, { judgeChecks() }),
-            (0.2, { cardChecks() }),
+            (0.2, { cardActionChecks(); cardChecks() }),
         ]
     }
 
@@ -535,6 +535,24 @@ enum SelfTest {
         let finished = DispatchSemaphore(value: 0)
         writer.finishWriting { finished.signal() }
         guard finished.wait(timeout: .now() + 20) == .success, writer.status == .completed else { throw writer.error ?? failed }
+    }
+
+    /// Without asking only Mathias' own camera on the USB cable, and nothing is deleted unless he switched it on.
+    private static func cardActionChecks() {
+        for key in ["cardAction", "ownCamera"] { UserDefaults.standard.removeObject(forKey: key) }     // put back in finish()
+        let own = USBDevice(name: "ILCE-7CM2", serial: "A1"), same = USBDevice(name: "ILCE-7CM2", serial: "B2")
+        let stick = USBDevice(name: "Flash Disk", serial: "C3")
+        check("a USB stick is never imported without asking", CardAction.deletesUnasked(stick) == nil, "")
+        check("the Sony A7C II is imported without asking, but not deleted from the card",
+              CardAction.deletesUnasked(own) == false, "\(CardAction.current)")
+        check("another Sony A7C II, a stick and a card in the Mac's slot: ask",
+              CardAction.deletesUnasked(same) == nil && CardAction.deletesUnasked(stick) == nil && CardAction.deletesUnasked(nil) == nil
+              && USBDevice(volume: URL(fileURLWithPath: "/")) == nil, "")
+        CardAction.current = .importAndDelete
+        check("deleting without asking only when switched on, and only for the own camera",
+              CardAction.deletesUnasked(own) == true && CardAction.deletesUnasked(same) == nil && CardAction.deletesUnasked(nil) == nil, "")
+        CardAction.current = .ask
+        check("“Ask What to Do” asks also about the own camera", CardAction.deletesUnasked(own) == nil, "")
     }
 
     /// The card import on a made-up card. What must never happen: something leaves the card without a

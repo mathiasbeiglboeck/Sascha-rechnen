@@ -85,19 +85,19 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
                     FileManager.default.fileExists(atPath: volume.appendingPathComponent($0).path)
                 }
                 guard removable, isCard else { return }
-                DispatchQueue.main.async { self.cardInserted() }
+                DispatchQueue.main.async { self.cardInserted(volume) }
             }
         }
     }
 
-    /// A camera card was inserted: Fotoschau asks whether to import. (A running Fotoschau notices itself.)
-    private func cardInserted() {
+    /// A camera or its card was connected: Fotoschau imports or asks. (A running Fotoschau notices itself.)
+    private func cardInserted(_ volume: URL) {
         guard isPrimary,
-              UserDefaults(suiteName: "de.beiglboeck.fotoschau")?.bool(forKey: "cardPromptOff") != true,
+              UserDefaults(suiteName: "de.beiglboeck.fotoschau")?.string(forKey: "cardAction") != "nothing",
               !Self.fotoschauIsOpen else { return }
         HelperLog.write("Camera card inserted – opening Fotoschau.")
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.arguments = ["--card"]
+        configuration.arguments = ["--card=" + volume.path]     // one word: macOS would open a separate path as a file
         configuration.activates = true
         NSWorkspace.shared.openApplication(at: mainAppURL, configuration: configuration) { _, error in
             if let error { HelperLog.write("Could not open Fotoschau for the card: \(error.localizedDescription)") }

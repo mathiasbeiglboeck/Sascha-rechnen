@@ -54,11 +54,17 @@ Beim ersten Mal fragt macOS, ob Fotoschau auf die Fotos zugreifen darf.
 - Ist das Original nur in iCloud, kommt zuerst eine kleine Fassung, dann die gute. Alle Pixel und die
   EXIF-Daten lädt Fotoschau erst beim Zoomen bzw. mit E.
 
-## Kamerakarte
+## Kamera und Speicherkarte
 
-Beim Einstecken einer Kamerakarte (oder mit ⌘I) fragt Fotoschau, ob es Fotos und Videos in die Mediathek
-übernehmen soll; läuft Fotoschau nicht, öffnet es der Helfer. Abschalten: Menü Fotoschau → „Ask When a Camera
-Card Is Inserted“.
+Steckt Mathias seine Sony A7C II per USB-Kabel an, öffnet der Helfer Fotoschau, und die neuen Fotos und Videos
+kommen ohne Frage in die Mediathek. An der Kamera muss „MSC“ gewählt sein, nicht „MTP“ (fest einstellen: MENU →
+Setup → USB → USB Connection Mode → MassStorage(MSC), dann fragt sie nicht jedes Mal). Fotoschau merkt sich die
+USB-Seriennummer der ersten A7C II; nur diese eine Kamera zählt. Bei allen anderen Kameras, Speicherkarten und
+USB-Sticks mit Kamera-Ordnern fragt es vorher. Von Hand geht es mit ⌘I, dann fragt es immer.
+
+Menü Fotoschau → „When a Camera Is Connected“: fragen, von der Sony ohne Frage importieren (Voreinstellung), von
+der Sony ohne Frage importieren und auf der Karte löschen, oder nichts tun. Löschen ohne Frage ist aus, bis
+Mathias es einschaltet.
 
 - Fotos kommen aus `DCIM`, Videos aus `DCIM` und bei Sony aus `PRIVATE/M4ROOT/CLIP` (die kleinen Proxy-Kopien
   in `SUB` nicht). Ein Häkchen in der Frage lässt die Videos weg; ihre Größe steht daneben.

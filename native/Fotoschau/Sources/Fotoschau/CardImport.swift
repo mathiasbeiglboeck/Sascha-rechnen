@@ -1,7 +1,9 @@
 import AppKit
 import AVFoundation
 import CryptoKit
+import DiskArbitration
 import ImageIO
+import IOKit
 import Photos
 import UniformTypeIdentifiers
 
@@ -424,20 +426,79 @@ final class CardImporter {
     }
 }
 
+/// The USB device behind a volume.
+struct USBDevice {
+    let name: String
+    let serial: String
+
+    init(name: String, serial: String) {
+        self.name = name
+        self.serial = serial
+    }
+
+    /// nil when the volume is not connected by USB, such as a card in the Mac's own slot.
+    init?(volume: URL) {
+        guard let session = DASessionCreate(nil), let disk = DADiskCreateFromVolumePath(nil, session, volume as CFURL) else { return nil }
+        let media = DADiskCopyIOMedia(disk)
+        guard media != 0 else { return nil }
+        defer { IOObjectRelease(media) }
+        func text(_ key: String) -> String? {
+            IORegistryEntrySearchCFProperty(media, kIOServicePlane, key as CFString, nil,
+                                            IOOptionBits(kIORegistryIterateParents | kIORegistryIterateRecursively)) as? String
+        }
+        guard let name = text("USB Product Name") ?? text("kUSBProductString"),
+              let serial = text("USB Serial Number") ?? text("kUSBSerialNumberString"), !serial.isEmpty else { return nil }
+        self.init(name: name, serial: serial)
+    }
+
+    /// Mathias' own camera: the first Sony A7C II that was connected. From then on only its serial number counts.
+    var isOwnCamera: Bool {
+        let key = "ownCamera", defaults = UserDefaults.standard
+        if let own = defaults.string(forKey: key) { return own == serial }
+        guard name.contains("ILCE-7CM2") else { return false }
+        defaults.set(serial, forKey: key)
+        return true
+    }
+}
+
+/// What happens when a camera or a card is connected (menu Fotoschau). Without asking only for Mathias' own
+/// camera on the USB cable; cards, sticks and other cameras are always asked about.
+enum CardAction: String, CaseIterable {
+    case ask, importOnly, importAndDelete, nothing
+
+    /// Also read by the helper, which opens Fotoschau when a card is inserted.
+    private static let key = "cardAction"
+
+    /// Deleting without asking is off until Mathias switches it on.
+    static var current: CardAction {
+        get { UserDefaults.standard.string(forKey: key).flatMap { CardAction(rawValue: $0) } ?? .importOnly }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+
+    var title: String {
+        switch self {
+        case .ask: return "Ask What to Do"
+        case .importOnly: return "Import from My Sony Without Asking"
+        case .importAndDelete: return "Import from My Sony and Delete from Card Without Asking"
+        case .nothing: return "Do Nothing"
+        }
+    }
+
+    /// Without asking: may it be deleted from the card? nil: ask first.
+    static func deletesUnasked(_ device: USBDevice?) -> Bool? {
+        guard current == .importOnly || current == .importAndDelete, let device, device.isOwnCamera else { return nil }
+        return current == .importAndDelete
+    }
+}
+
 /// The questions and the progress window around `CardImporter`. Main thread.
 final class CardImportController {
     static let shared = CardImportController()
-    /// Also read by the helper, which opens Fotoschau when a card is inserted.
-    private static let promptOffKey = "cardPromptOff"
-
-    static var asksOnInsert: Bool {
-        get { !UserDefaults.standard.bool(forKey: promptOffKey) }
-        set { UserDefaults.standard.set(!newValue, forKey: promptOffKey) }
-    }
 
     private(set) var isBusy = false
 
-    /// Looks for a card and asks. `automatic`: a card was just inserted (says nothing if it is empty);
+    /// Looks for a card and imports or asks (`CardAction`). `automatic`: a card was just inserted (says nothing
+    /// if it is empty); otherwise it always asks.
     /// `volume`: which one, if known.
     /// `onDone(ids)`: the imported photos should be shown; nil: nothing to show.
     func start(automatic: Bool, volume: URL? = nil, onDone: @escaping ([String]?) -> Void) {
@@ -453,10 +514,11 @@ final class CardImportController {
                     && (volume == nil || $0.root.standardizedFileURL.path == volume?.standardizedFileURL.path)
             }
             let items = card.map { card in Result { try card.items() } }
+            let device = card.flatMap { USBDevice(volume: $0.root) }
             DispatchQueue.main.async {
                 guard let card, let items else {
                     if !automatic {
-                        self.message("No camera card found", "Insert the memory card of the camera and try again.")
+                        self.message("No camera card found", "Insert the memory card, or connect the camera with a USB cable and choose “MSC” on it (not “MTP”). Then try again.")
                     }
                     finish(nil)
                     return
@@ -470,7 +532,11 @@ final class CardImportController {
                     if !automatic { self.message("Nothing to import from “\(card.name)”", "There are no photos or videos on the card.") }
                     finish(nil)
                 case .success(let items):
-                    self.ask(card, items, finish)
+                    if automatic, let deletes = CardAction.deletesUnasked(device) {
+                        self.run(card, items, deletes: deletes && !card.isReadOnly, automatic: true, finish)
+                    } else {
+                        self.ask(card, items, finish)
+                    }
                 }
             }
         }
@@ -514,17 +580,24 @@ final class CardImportController {
             return
         }
         let chosen = withVideos.state == .on ? items : items.filter { !$0.isVideo }
+        run(card, chosen, deletes: choice == "Import and Delete from Card", automatic: false, finish)
+    }
+
+    private func run(_ card: CameraCard, _ items: [CardItem], deletes: Bool, automatic: Bool,
+                     _ finish: @escaping ([String]?) -> Void) {
         PhotoLibrary.shared.authorize { allowed in
-            guard allowed else {
+            if allowed {
+                self.importItems(card, items, deletes: deletes, automatic: automatic, finish)
+            } else {
                 PhotoLibrary.showPermissionHelp()
                 finish(nil)
-                return
             }
-            self.run(card, chosen, deletes: choice == "Import and Delete from Card", finish)
         }
     }
 
-    private func run(_ card: CameraCard, _ items: [CardItem], deletes: Bool, _ finish: @escaping ([String]?) -> Void) {
+    private func importItems(_ card: CameraCard, _ items: [CardItem], deletes: Bool, automatic: Bool,
+                             _ finish: @escaping ([String]?) -> Void) {
+        NSApp.activate()
         let importer = CardImporter()
         // Videos can take a while: the Mac must not go to sleep meanwhile.
         let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Importing from the camera card")
@@ -536,6 +609,16 @@ final class CardImportController {
             }
             DispatchQueue.main.async {
                 ProcessInfo.processInfo.endActivity(activity)
+                // Nothing to tell: say so for a moment, there is nothing to click.
+                if automatic && !report.stopped && report.problems.isEmpty && report.deleted == 0
+                    && report.photos.isEmpty && report.videos == 0 {
+                    panel.finish("Nothing new on “\(card.name)”.")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        panel.close()
+                        finish(nil)
+                    }
+                    return
+                }
                 panel.close()
                 self.show(report, card, deletes: deletes, finish)
             }
@@ -547,9 +630,11 @@ final class CardImportController {
         let new = Self.count(report.photos.count, report.videos)
         var lines = [new.isEmpty ? "Nothing new was imported." : "\(new) imported and compared."]
         if report.already > 0 { lines.append("\(report.already) already in your library.") }
-        if deletes { lines.append("\(report.deleted) deleted from the card.") }
-        if report.removedInLibrary > 0 {
-            lines.append("\(report.removedInLibrary) you had deleted from the library after an earlier import; they are still on the card.")
+        if deletes {
+            lines.append("\(report.deleted) deleted from the card.")
+            if report.removedInLibrary > 0 {
+                lines.append("\(report.removedInLibrary) you had deleted from the library after an earlier import; they are still on the card.")
+            }
         }
         if !report.problems.isEmpty {
             lines.append("\nNot imported or not deleted because of a problem (all still on the card): \(report.problems.count)")

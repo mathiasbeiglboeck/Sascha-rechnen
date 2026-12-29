@@ -42,6 +42,12 @@ final class ProgressPanel: NSObject {
         bar.doubleValue = fraction
     }
 
+    /// Done: only this text, nothing left to stop.
+    func finish(_ text: String) {
+        update(text, fraction: 1)
+        button.isHidden = true
+    }
+
     func close() { window.close() }
 
     @objc private func cancel() {

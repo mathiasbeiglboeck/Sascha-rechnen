@@ -26,16 +26,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             forName: NSWorkspace.didMountNotification, object: nil, queue: .main
         ) { [weak self] note in
             // After sleep macOS mounts a card again that was in the Mac all the time: no question then.
-            guard let self, CardImportController.asksOnInsert, Date().timeIntervalSince(self.lastWake) > 20,
+            guard let self, CardAction.current != .nothing, Date().timeIntervalSince(self.lastWake) > 20,
                   let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
             self.importCard(automatic: true, volume: volume)
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.lastWake = Date() }
-        // The helper opened Fotoschau because a camera card was inserted.
-        if CommandLine.arguments.contains("--card") {
-            importCard(automatic: true)
+        // The helper opened Fotoschau because a camera or a card was connected ("--card=/Volumes/Untitled").
+        if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--card") }) {
+            importCard(automatic: true, volume: argument.split(separator: "=", maxSplits: 1).dropFirst().first
+                .map { URL(fileURLWithPath: String($0), isDirectory: true) })
             return
         }
         // Opened with photos (Finder, Dock, "Open With")? Then no welcome window.
@@ -76,8 +77,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func importFromCard(_ sender: Any?) { importCard(automatic: false) }
 
-    @objc func toggleCardPrompt(_ sender: Any?) {
-        CardImportController.asksOnInsert.toggle()
+    @objc func chooseCardAction(_ sender: NSMenuItem) {
+        guard let action = (sender.representedObject as? String).flatMap({ CardAction(rawValue: $0) }) else { return }
+        if action == .importAndDelete && CardAction.current != action {
+            let alert = NSAlert()
+            alert.messageText = "Delete from the card every time without asking?"
+            alert.informativeText = "Each photo and video is deleted from the card once its copy in your Photos library was compared with it and is identical. That can't be undone."
+            alert.addButton(withTitle: "Turn On")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        CardAction.current = action
     }
 
     private func withLibrary(_ action: @escaping () -> Void) {
@@ -251,8 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleFinderReturn(_:)):
             menuItem.state = HelperService.isOn ? .on : .off
             return true
-        case #selector(toggleCardPrompt(_:)):
-            menuItem.state = CardImportController.asksOnInsert ? .on : .off
+        case #selector(chooseCardAction(_:)):
+            menuItem.state = menuItem.representedObject as? String == CardAction.current.rawValue ? .on : .off
             return true
         case #selector(suggestDeletions(_:)):
             return cleanupScan == nil
@@ -290,7 +300,15 @@ enum MainMenu {
         app.addItem(withTitle: "About Fotoschau", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(item("Open Photos with Return in Finder", #selector(AppDelegate.toggleFinderReturn(_:)), "", target: target))
-        app.addItem(item("Ask When a Camera Card Is Inserted", #selector(AppDelegate.toggleCardPrompt(_:)), "", target: target))
+        let card = NSMenu(title: "When a Camera Is Connected")
+        for action in CardAction.allCases {
+            let choice = item(action.title, #selector(AppDelegate.chooseCardAction(_:)), "", target: target)
+            choice.representedObject = action.rawValue
+            card.addItem(choice)
+        }
+        card.addItem(.separator())
+        card.addItem(withTitle: "Cards and Other Cameras: Always Asks", action: nil, keyEquivalent: "")
+        add(card, to: app)
         app.addItem(item("Keyboard Shortcuts and Setup", #selector(AppDelegate.showWelcome(_:)), "", target: target))
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Fotoschau", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
