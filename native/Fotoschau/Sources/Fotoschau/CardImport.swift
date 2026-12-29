@@ -1,18 +1,35 @@
 import AppKit
+import AVFoundation
 import CryptoKit
 import ImageIO
 import Photos
+import UniformTypeIdentifiers
 
-/// A camera memory card: a volume with a DCIM folder.
+/// A photo or a video on the card.
+struct CardItem {
+    let url: URL
+    let isVideo: Bool
+    let size: Int64
+    var name: String { url.lastPathComponent }
+}
+
+/// A camera memory card: a volume with a DCIM folder (photos) or Sony's PRIVATE/M4ROOT (videos).
 struct CameraCard {
     let root: URL
     var name: String { root.lastPathComponent }
-    private var dcim: URL { root.appendingPathComponent("DCIM", isDirectory: true) }
 
-    static func hasPhotosFolder(_ volume: URL) -> Bool {
+    /// Photos, and videos of most cameras.
+    private static let photoFolder = "DCIM"
+    /// Videos of Sony cameras. The small proxy copies are next to it in SUB and are left out.
+    private static let sonyVideoFolder = "PRIVATE/M4ROOT/CLIP"
+
+    static func isCard(_ volume: URL) -> Bool {
+        [photoFolder, "PRIVATE/M4ROOT"].contains { isFolder(volume.appendingPathComponent($0)) }
+    }
+
+    private static func isFolder(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: volume.appendingPathComponent("DCIM").path,
-                                              isDirectory: &isDirectory) && isDirectory.boolValue
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// A real card, not a backup disk that also has a DCIM folder. Only for these Fotoschau asks by itself.
@@ -29,94 +46,38 @@ struct CameraCard {
     static func mounted() -> [CameraCard] {
         let cards = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil,
                                                            options: [.skipHiddenVolumes]) ?? [])
-            .filter { $0.path.hasPrefix("/Volumes/") && hasPhotosFolder($0) }
+            .filter { $0.path.hasPrefix("/Volumes/") && isCard($0) }
             .map { CameraCard(root: $0) }
         return cards.filter(\.isRemovable) + cards.filter { !$0.isRemovable }
     }
 
-    /// Photos in DCIM, ordered by name. Anything else (videos) stays untouched.
+    /// All photos, then all videos, each ordered by name.
     /// Throws when Fotoschau may not read the card.
-    func photos() throws -> [URL] {
-        _ = try FileManager.default.contentsOfDirectory(atPath: dcim.path)
-        let files = FileManager.default.enumerator(at: dcim, includingPropertiesForKeys: [.isRegularFileKey],
-                                                   options: [.skipsHiddenFiles])
-        var found: [URL] = []
-        while let url = files?.nextObject() as? URL {
-            guard !url.lastPathComponent.hasPrefix("."),
-                  (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
-                  PhotoCollector.isImage(url) || url.pathExtension.lowercased() == "hif" else { continue }
-            found.append(url)
+    func items() throws -> [CardItem] {
+        var found: [CardItem] = []
+        for folder in [Self.photoFolder, Self.sonyVideoFolder].map({ root.appendingPathComponent($0, isDirectory: true) })
+        where Self.isFolder(folder) {
+            _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                                                       options: [.skipsHiddenFiles])
+            while let url = files?.nextObject() as? URL {
+                guard !url.lastPathComponent.hasPrefix("."),
+                      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true else { continue }
+                let isVideo = UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) ?? false
+                guard isVideo || PhotoCollector.isImage(url) || url.pathExtension.lowercased() == "hif" else { continue }
+                found.append(CardItem(url: url, isVideo: isVideo, size: Int64(values.fileSize ?? 0)))
+            }
         }
-        return found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        found.sort { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+        return found.filter { !$0.isVideo } + found.filter(\.isVideo)
     }
 }
 
-/// Where the photos go: the Photos library, or a folder in the self-test. Blocking calls.
-protocol PhotoDestination {
-    /// Stores a copy and returns its id.
-    func add(_ file: URL) throws -> String
-    func exists(_ id: String) -> Bool
-    /// A stored photo that seems to be this file (imported earlier by other means).
-    func find(_ file: URL) -> String?
-    /// SHA-256 of the original stored there now; nil when it can't be read.
-    func storedHash(_ id: String) -> String?
-    /// False when the stored photo might only point to the file on the card.
-    func hasOwnFile(_ id: String, apartFrom file: URL) -> Bool
-}
-
-final class LibraryDestination: PhotoDestination {
-    private var filenames: [String: String] = [:]
-
-    func add(_ file: URL) throws -> String {
-        // From a copy on this Mac that Photos takes over: so the library can never point to the card.
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fotoschau-import-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let copy = folder.appendingPathComponent(file.lastPathComponent)
-        try FileManager.default.copyItem(at: file, to: copy)
-
-        let id = Box<String?>(nil)
-        try PHPhotoLibrary.shared().performChangesAndWait {
-            let options = PHAssetResourceCreationOptions()
-            options.originalFilename = file.lastPathComponent
-            options.shouldMoveFile = true
-            let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: .photo, fileURL: copy, options: options)
-            id.value = request.placeholderForCreatedAsset?.localIdentifier
-        }
-        guard let created = id.value else { throw PhotoLibrary.LibraryError.failed("Photos did not take the photo.") }
-        return created
-    }
-
-    func exists(_ id: String) -> Bool {
-        PhotoLibrary.fetch([id]).count == 1
-    }
-
-    /// Same file name, same number of pixels and taken at (about) the same time. The hash decides later.
-    func find(_ file: URL) -> String? {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let size = ImagePipeline.orientedSize(from: props),
-              let taken = Self.captureDate(props) else { return nil }
-        // The camera's time zone may not be known: a day and a bit in both directions covers them all.
-        let options = PHFetchOptions()
-        options.includeHiddenAssets = true
-        options.predicate = NSPredicate(format: "creationDate > %@ AND creationDate < %@",
-                                        taken.addingTimeInterval(-26 * 3600) as NSDate,
-                                        taken.addingTimeInterval(26 * 3600) as NSDate)
-        for asset in PhotoLibrary.array(PHAsset.fetchAssets(with: .image, options: options)) {
-            guard Set([asset.pixelWidth, asset.pixelHeight]) == Set([Int(size.width), Int(size.height)]) else { continue }
-            let id = asset.localIdentifier
-            let name = filenames[id] ?? PhotoLibrary.originalFilename(of: asset) ?? ""
-            filenames[id] = name
-            if name.caseInsensitiveCompare(file.lastPathComponent) == .orderedSame { return id }
-        }
-        return nil
-    }
-
-    /// When the photo was taken by the camera's clock (read as UTC).
-    static func captureDate(_ props: [String: Any]) -> Date? {
+/// When a photo or video was taken, and how long a video is.
+enum CaptureInfo {
+    /// The camera's clock in the photo, read as UTC (its time zone may not be known).
+    static func date(ofPhoto props: [String: Any]) -> Date? {
         let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any]
         guard let text = exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String else { return nil }
         let formatter = DateFormatter()
@@ -126,9 +87,121 @@ final class LibraryDestination: PhotoDestination {
         return formatter.date(from: text)
     }
 
+    /// Sony writes a small file next to each video (C0001.MP4 → C0001M01.XML) with the exact time.
+    static func date(ofVideo url: URL) -> Date? {
+        let sidecar = url.deletingPathExtension().path + "M01.XML"
+        guard let text = try? String(contentsOfFile: sidecar, encoding: .utf8),
+              let range = text.range(of: #"<CreationDate value="[^"]+""#, options: .regularExpression) else { return nil }
+        let parts = text[range].split(separator: "\"")
+        return parts.count > 1 ? ISO8601DateFormatter().date(from: String(parts[1])) : nil
+    }
+
+    /// The same moment, although one of the clocks may be set to another time zone (full quarters of an hour).
+    static func sameMoment(_ a: Date, _ b: Date) -> Bool {
+        let rest = abs(a.timeIntervalSince(b)).truncatingRemainder(dividingBy: 900)
+        return min(rest, 900 - rest) < 2
+    }
+
+    /// Length in seconds, and whether macOS can play it. Blocking: call from an ordinary queue.
+    static func video(_ url: URL) -> (duration: Double, isPlayable: Bool)? {
+        let result = Box<(duration: Double, isPlayable: Bool)?>(nil)
+        let finished = DispatchSemaphore(value: 0)
+        Task.detached {
+            if let (duration, isPlayable) = try? await AVURLAsset(url: url).load(.duration, .isPlayable) {
+                result.value = (duration: duration.seconds, isPlayable: isPlayable)
+            }
+            finished.signal()
+        }
+        guard finished.wait(timeout: .now() + 60) == .success else { return nil }
+        return result.value
+    }
+}
+
+/// Where the photos and videos go: the Photos library, or a folder in the self-test. Blocking calls.
+protocol PhotoDestination {
+    /// Stores a copy and returns its id.
+    func add(_ item: CardItem) throws -> String
+    func exists(_ id: String) -> Bool
+    /// Something stored that seems to be this photo or video (imported earlier by other means).
+    func find(_ item: CardItem) -> String?
+    /// SHA-256 of the original stored there now; nil when it can't be read.
+    func storedHash(_ id: String) -> String?
+    /// False when the library might only point to the file on the card.
+    func hasOwnFile(_ id: String, apartFrom file: URL) -> Bool
+}
+
+final class LibraryDestination: PhotoDestination {
+    private var filenames: [String: String] = [:]
+
+    func add(_ item: CardItem) throws -> String {
+        if item.isVideo, CaptureInfo.video(item.url)?.isPlayable != true {
+            throw PhotoLibrary.LibraryError.failed("macOS can't play this video format.")
+        }
+        // From a copy on this Mac that Photos takes over: so the library can never point to the card.
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Fotoschau-import-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        if let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, free < item.size + 2_000_000_000 {
+            throw PhotoLibrary.LibraryError.failed("There is not enough free space on this Mac.")
+        }
+        let copy = folder.appendingPathComponent(item.name)
+        try FileManager.default.copyItem(at: item.url, to: copy)
+
+        let taken = item.isVideo ? CaptureInfo.date(ofVideo: item.url) : nil
+        let id = Box<String?>(nil)
+        try PHPhotoLibrary.shared().performChangesAndWait {
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = item.name
+            options.shouldMoveFile = true
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: item.isVideo ? .video : .photo, fileURL: copy, options: options)
+            if let taken { request.creationDate = taken }
+            id.value = request.placeholderForCreatedAsset?.localIdentifier
+        }
+        guard let created = id.value else { throw PhotoLibrary.LibraryError.failed("Photos did not take it.") }
+        return created
+    }
+
+    func exists(_ id: String) -> Bool {
+        PhotoLibrary.fetch([id]).count == 1
+    }
+
+    /// Same file name, taken at the same moment and the same size (photo) or length (video).
+    /// Only a candidate: the hash decides.
+    func find(_ item: CardItem) -> String? {
+        let taken: Date
+        let matches: (PHAsset) -> Bool
+        if item.isVideo {
+            guard let date = CaptureInfo.date(ofVideo: item.url), let video = CaptureInfo.video(item.url) else { return nil }
+            taken = date
+            matches = { abs($0.duration - video.duration) < 0.2 }
+        } else {
+            guard let source = CGImageSourceCreateWithURL(item.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+                  let size = ImagePipeline.orientedSize(from: props), let date = CaptureInfo.date(ofPhoto: props) else { return nil }
+            taken = date
+            matches = { Set([$0.pixelWidth, $0.pixelHeight]) == Set([Int(size.width), Int(size.height)]) }
+        }
+        // A day and a bit in both directions covers all time zones.
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        options.predicate = NSPredicate(format: "creationDate > %@ AND creationDate < %@",
+                                        taken.addingTimeInterval(-26 * 3600) as NSDate,
+                                        taken.addingTimeInterval(26 * 3600) as NSDate)
+        for asset in PhotoLibrary.array(PHAsset.fetchAssets(with: item.isVideo ? .video : .image, options: options)) {
+            guard let created = asset.creationDate, CaptureInfo.sameMoment(created, taken), matches(asset) else { continue }
+            let id = asset.localIdentifier
+            let name = filenames[id] ?? PhotoLibrary.originalFilename(of: asset) ?? ""
+            filenames[id] = name
+            if name.caseInsensitiveCompare(item.name) == .orderedSame { return id }
+        }
+        return nil
+    }
+
     func storedHash(_ id: String) -> String? {
-        guard let asset = PhotoLibrary.fetch([id]).firstObject,
-              let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo }) else { return nil }
+        guard let asset = PhotoLibrary.fetch([id]).firstObject, let resource = PhotoLibrary.original(of: asset) else { return nil }
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true       // imported earlier and meanwhile only in iCloud
         let hasher = Box(SHA256())
@@ -140,7 +213,8 @@ final class LibraryDestination: PhotoDestination {
             failed.value = error != nil
             finished.signal()
         })
-        guard finished.wait(timeout: .now() + 300) == .success, !failed.value else { return nil }
+        // Long videos may have to come back from iCloud first.
+        guard finished.wait(timeout: .now() + 1800) == .success, !failed.value else { return nil }
         return CardImporter.text(hasher.value.finalize())
     }
 
@@ -153,7 +227,7 @@ final class LibraryDestination: PhotoDestination {
         let stored = Box<URL?>(nil)
         let finished = DispatchSemaphore(value: 0)
         asset.requestContentEditingInput(with: options) { input, _ in
-            stored.value = input?.fullSizeImageURL
+            stored.value = input?.fullSizeImageURL ?? (input?.audiovisualAsset as? AVURLAsset)?.url
             finished.signal()
         }
         guard finished.wait(timeout: .now() + 300) == .success, let url = stored.value,
@@ -193,11 +267,13 @@ final class ImportHistory {
     }
 }
 
-/// Copies photos from a card, reads each copy back, compares it with the file on the card (SHA-256) and
-/// only then deletes that file. Anything that goes wrong leaves the photo on the card.
+/// Copies photos and videos from a card, reads each copy back and compares it with the file on the card
+/// (SHA-256). Only what is identical counts as imported, and only then the file on the card may be
+/// deleted. Anything that goes wrong leaves it on the card.
 final class CardImporter {
     struct Report {
-        var imported: [String] = []     // library ids
+        var photos: [String] = []       // library ids of the new photos
+        var videos = 0
         var already = 0
         var deleted = 0
         var problems: [String] = []
@@ -215,72 +291,96 @@ final class CardImporter {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func hash(of file: URL) throws -> String {
+    /// `onChunk` gets the number of bytes read so far and may throw to stop.
+    static func hash(of file: URL, onChunk: (Int64) throws -> Void = { _ in }) throws -> String {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hasher = SHA256()
+        var bytes: Int64 = 0
         while true {
             let isLast = try autoreleasepool { () -> Bool in
                 guard let data = try handle.read(upToCount: 4 << 20), !data.isEmpty else { return true }
                 hasher.update(data: data)
+                bytes += Int64(data.count)
                 return false
             }
             if isLast { return text(hasher.finalize()) }
+            try onChunk(bytes)
         }
     }
 
-    /// Blocking: call off the main thread.
-    func run(_ files: [URL], to destination: PhotoDestination, history: ImportHistory, deleteFromCard: Bool,
-             progress: (Int, String) -> Void) -> Report {
+    /// Blocking: call off the main thread. `delete`: may this one leave the card once it is safe?
+    /// `progress`: number of the file, its name, and how much of everything is done (0…1).
+    func run(_ items: [CardItem], to destination: PhotoDestination, history: ImportHistory,
+             delete: (CardItem) -> Bool, progress: (Int, String, Double) -> Void) -> Report {
         var report = Report()
-        for (number, file) in files.enumerated() {
-            if isCancelled {
+        let total = Double(max(1, items.reduce(0) { $0 + $1.size }))
+        var before: Int64 = 0
+        for (number, item) in items.enumerated() {
+            progress(number, item.name, Double(before) / total)
+            let start = before
+            before += item.size
+            let isStopped = autoreleasepool { () -> Bool in
+                do {
+                    if isCancelled { return true }
+                    // Reading the card twice (compare, copy) is nearly all of the work.
+                    let hash = try Self.hash(of: item.url) { bytes in
+                        if isCancelled { throw CancellationError() }
+                        progress(number, item.name, (Double(start) + Double(bytes) / 2) / total)
+                    }
+                    try handle(item, hash, destination, history, delete, &report)
+                    return false
+                } catch is CancellationError {
+                    return true
+                } catch {
+                    report.problems.append("\(item.name): \(error.localizedDescription)")
+                    return false
+                }
+            }
+            if isStopped {
                 report.stopped = true
                 break
-            }
-            progress(number, file.lastPathComponent)
-            autoreleasepool {
-                do {
-                    try handle(file, destination, history, deleteFromCard, &report)
-                } catch {
-                    report.problems.append("\(file.lastPathComponent): \(error.localizedDescription)")
-                }
             }
         }
         return report
     }
 
-    private func handle(_ file: URL, _ destination: PhotoDestination, _ history: ImportHistory,
-                        _ deleteFromCard: Bool, _ report: inout Report) throws {
-        let hash = try Self.hash(of: file)
-        let id: String
+    private func handle(_ item: CardItem, _ hash: String, _ destination: PhotoDestination, _ history: ImportHistory,
+                        _ delete: (CardItem) -> Bool, _ report: inout Report) throws {
+        var id: String?
+        var isCompared = false
         if let known = history[hash] {
             guard destination.exists(known) else {
                 report.removedInLibrary += 1
                 return
             }
             id = known
-            report.already += 1
-        } else if let found = destination.find(file) {
-            report.already += 1
-            guard deleteFromCard else { return }
-            guard destination.hasOwnFile(found, apartFrom: file) else {
-                report.problems.append("\(file.lastPathComponent): already in your library, but its copy there could not be checked.")
+        } else if let found = destination.find(item) {
+            guard let stored = destination.storedHash(found), destination.hasOwnFile(found, apartFrom: item.url) else {
+                report.problems.append("\(item.name): seems to be in your library already, but its copy there could not be checked.")
                 return
             }
-            id = found
-        } else {
-            id = try destination.add(file)
-            history.remember(hash, id)
-            report.imported.append(id)
+            // Not identical: another version of it, so this one is imported as well.
+            if stored == hash {
+                id = found
+                isCompared = true
+            }
         }
-        guard deleteFromCard else { return }
-        guard destination.storedHash(id) == hash else {
-            report.problems.append("\(file.lastPathComponent): the copy in the library is not identical or could not be read.")
+        if id != nil {
+            report.already += 1
+            guard isCompared || delete(item) else { return }
+        }
+        let isNew = id == nil
+        let stored = try id ?? destination.add(item)
+        guard isCompared || destination.storedHash(stored) == hash else {
+            report.problems.append("\(item.name): the copy in the library is not identical or could not be read.")
             return
         }
-        history.remember(hash, id)
-        try FileManager.default.removeItem(at: file)
+        history.remember(hash, stored)
+        if isNew && item.isVideo { report.videos += 1 }
+        if isNew && !item.isVideo { report.photos.append(stored) }
+        guard delete(item) else { return }
+        try FileManager.default.removeItem(at: item.url)
         report.deleted += 1
     }
 }
@@ -313,39 +413,57 @@ final class CardImportController {
                 ($0.isRemovable || !automatic)
                     && (volume == nil || $0.root.standardizedFileURL.path == volume?.standardizedFileURL.path)
             }
-            let files = card.map { card in Result { try card.photos() } }
+            let items = card.map { card in Result { try card.items() } }
             DispatchQueue.main.async {
-                guard let card, let files else {
+                guard let card, let items else {
                     if !automatic {
                         self.message("No camera card found", "Insert the memory card of the camera and try again.")
                     }
                     finish(nil)
                     return
                 }
-                switch files {
+                switch items {
                 case .failure(let error):
                     self.message("“\(card.name)” can't be read",
                                  "\(error.localizedDescription)\n\nIf macOS did not allow it: Privacy & Security → Files & Folders → Fotoschau → Removable Volumes.")
                     finish(nil)
-                case .success(let files) where files.isEmpty:
-                    if !automatic { self.message("No photos on “\(card.name)”", "There are no photos in its DCIM folder.") }
+                case .success(let items) where items.isEmpty:
+                    if !automatic { self.message("Nothing to import from “\(card.name)”", "There are no photos or videos on the card.") }
                     finish(nil)
-                case .success(let files):
-                    self.ask(card, files, finish)
+                case .success(let items):
+                    self.ask(card, items, finish)
                 }
             }
         }
     }
 
-    private func ask(_ card: CameraCard, _ files: [URL], _ finish: @escaping ([String]?) -> Void) {
+    private static func count(_ photos: Int, _ videos: Int) -> String {
+        let parts = [photos == 0 ? nil : photos == 1 ? "1 photo" : "\(photos) photos",
+                     videos == 0 ? nil : videos == 1 ? "1 video" : "\(videos) videos"]
+        return parts.compactMap { $0 }.joined(separator: " and ")
+    }
+
+    private func ask(_ card: CameraCard, _ items: [CardItem], _ finish: @escaping ([String]?) -> Void) {
         NSApp.activate()
-        let locked = card.isReadOnly
+        let photos = items.filter { !$0.isVideo }, videos = items.filter(\.isVideo)
+        // Without photos there is nothing that may be deleted (videos stay on the card).
+        let canDelete = !card.isReadOnly && !photos.isEmpty
+        var text = "They go into your Photos library; what is already there is not imported again. Each copy is read back and compared with the card."
+        if card.isReadOnly {
+            text += "\n\nThe card is write-protected (its small lock switch), so everything stays on it."
+        } else if canDelete {
+            text += "\n\n“Import and Delete” deletes a photo from the card once its copy is safe. That can't be undone."
+        }
+        if !videos.isEmpty { text += "\n\nVideos stay on the card." }
+
         let alert = NSAlert()
-        alert.messageText = "Import \(files.count == 1 ? "1 photo" : "\(files.count) photos") from “\(card.name)”?"
-        alert.informativeText = locked
-            ? "They go into your Photos library. The card is write-protected (its small lock switch), so the photos stay on it."
-            : "They go into your Photos library; those already there are not imported again. Each copy is read back and compared before the photo is deleted from the card. What is deleted there can't be brought back. Videos stay on the card."
-        if !locked { alert.addButton(withTitle: "Import and Delete from Card") }
+        alert.messageText = "Import \(Self.count(photos.count, videos.count)) from “\(card.name)”?"
+        alert.informativeText = text
+        let size = ByteCountFormatter.string(fromByteCount: videos.reduce(0) { $0 + $1.size }, countStyle: .file)
+        let withVideos = NSButton(checkboxWithTitle: "Import \(Self.count(0, videos.count)) too (\(size))", target: nil, action: nil)
+        withVideos.state = .on
+        if !videos.isEmpty && !photos.isEmpty { alert.accessoryView = withVideos }
+        if canDelete { alert.addButton(withTitle: "Import and Delete from Card") }
         alert.addButton(withTitle: "Import Only")
         alert.addButton(withTitle: "Cancel")
         // Only a click: the question may pop up while something is being typed.
@@ -355,25 +473,25 @@ final class CardImportController {
             finish(nil)
             return
         }
+        let chosen = withVideos.state == .on ? items : photos
         PhotoLibrary.shared.authorize { allowed in
             guard allowed else {
                 PhotoLibrary.showPermissionHelp()
                 finish(nil)
                 return
             }
-            self.run(card, files, deletes: choice == "Import and Delete from Card", finish)
+            self.run(card, chosen, deletes: choice == "Import and Delete from Card", finish)
         }
     }
 
-    private func run(_ card: CameraCard, _ files: [URL], deletes: Bool, _ finish: @escaping ([String]?) -> Void) {
+    private func run(_ card: CameraCard, _ items: [CardItem], deletes: Bool, _ finish: @escaping ([String]?) -> Void) {
         let importer = CardImporter()
         let panel = ProgressPanel(title: "Importing from “\(card.name)”") { importer.cancel() }
         DispatchQueue.global(qos: .userInitiated).async {
-            let report = importer.run(files, to: LibraryDestination(), history: ImportHistory(),
-                                      deleteFromCard: deletes) { number, name in
-                DispatchQueue.main.async {
-                    panel.update("\(number + 1) of \(files.count)   \(name)", fraction: Double(number) / Double(files.count))
-                }
+            // Videos always stay on the card (whether they may be deleted there is up to Mathias).
+            let report = importer.run(items, to: LibraryDestination(), history: ImportHistory(),
+                                      delete: { deletes && !$0.isVideo }) { number, name, fraction in
+                DispatchQueue.main.async { panel.update("\(number + 1) of \(items.count)   \(name)", fraction: fraction) }
             }
             DispatchQueue.main.async {
                 panel.close()
@@ -384,14 +502,15 @@ final class CardImportController {
 
     private func show(_ report: CardImporter.Report, _ card: CameraCard, deletes: Bool,
                       _ finish: @escaping ([String]?) -> Void) {
-        var lines = ["\(report.imported.count) imported."]
-        if report.already > 0 { lines.append("\(report.already) were already in your library.") }
-        if deletes { lines.append("\(report.deleted) compared and deleted from the card.") }
+        let new = Self.count(report.photos.count, report.videos)
+        var lines = [new.isEmpty ? "Nothing new was imported." : "\(new) imported and compared."]
+        if report.already > 0 { lines.append("\(report.already) already in your library.") }
+        if deletes { lines.append("\(report.deleted) deleted from the card.") }
         if report.removedInLibrary > 0 {
             lines.append("\(report.removedInLibrary) you had deleted from the library after an earlier import; they are still on the card.")
         }
         if !report.problems.isEmpty {
-            lines.append("\nStill on the card because of a problem: \(report.problems.count)")
+            lines.append("\nNot imported or not deleted because of a problem (all still on the card): \(report.problems.count)")
             lines += report.problems.prefix(5)
         }
         if report.deleted > 0 {
@@ -402,7 +521,7 @@ final class CardImportController {
         alert.messageText = report.stopped ? "Import stopped" : "Import finished"
         alert.informativeText = lines.joined(separator: "\n")
         alert.addButton(withTitle: "Eject Card")
-        if !report.imported.isEmpty { alert.addButton(withTitle: "Eject and Show Photos") }
+        if !report.photos.isEmpty { alert.addButton(withTitle: "Eject and Show Photos") }
         alert.addButton(withTitle: "Leave Card In")
         let choice = Self.title(alert.runModal(), alert)
         if choice.hasPrefix("Eject") {
@@ -412,7 +531,7 @@ final class CardImportController {
                 message("The card could not be ejected", error.localizedDescription)
             }
         }
-        finish(choice == "Eject and Show Photos" ? report.imported : nil)
+        finish(choice == "Eject and Show Photos" ? report.photos : nil)
     }
 
     private static func title(_ response: NSApplication.ModalResponse, _ alert: NSAlert) -> String {

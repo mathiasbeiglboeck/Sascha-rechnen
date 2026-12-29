@@ -80,7 +80,10 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             // Not on the main thread: macOS may first ask whether the helper may look at the card.
             DispatchQueue.global(qos: .userInitiated).async {
                 let removable = (try? volume.resourceValues(forKeys: [.volumeIsRemovableKey]))?.volumeIsRemovable ?? false
-                guard removable, FileManager.default.fileExists(atPath: volume.appendingPathComponent("DCIM").path) else { return }
+                let isCard = ["DCIM", "PRIVATE/M4ROOT"].contains {
+                    FileManager.default.fileExists(atPath: volume.appendingPathComponent($0).path)
+                }
+                guard removable, isCard else { return }
                 DispatchQueue.main.async { self.cardInserted() }
             }
         }

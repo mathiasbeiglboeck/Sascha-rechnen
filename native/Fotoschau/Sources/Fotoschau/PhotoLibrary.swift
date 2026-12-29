@@ -101,9 +101,13 @@ final class PhotoLibrary {
         return assets
     }
 
-    static func originalFilename(of asset: PHAsset) -> String? {
-        PHAssetResource.assetResources(for: asset).first { $0.type == .photo }?.originalFilename
+    /// The file as it was imported.
+    static func original(of asset: PHAsset) -> PHAssetResource? {
+        let type: PHAssetResourceType = asset.mediaType == .video ? .video : .photo
+        return PHAssetResource.assetResources(for: asset).first { $0.type == type }
     }
+
+    static func originalFilename(of asset: PHAsset) -> String? { original(of: asset)?.originalFilename }
 
     // MARK: - Images (blocking: call off the main thread)
 

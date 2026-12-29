@@ -39,9 +39,9 @@
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Fotoschau copies the photos you pick with A into the folder “Auswahl” on your Desktop.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Fotoschau shows your Photos library, sets favorites, deletes the photos you marked and imports photos from your camera card.</string>
+	<string>Fotoschau shows your Photos library, sets favorites, deletes the photos you marked and imports photos and videos from your camera card.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Fotoschau imports photos from your camera card into your Photos library.</string>
+	<string>Fotoschau imports photos and videos from your camera card into your Photos library.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>Fotoschau shows the photos you open from your Documents folder.</string>
 	<key>NSDownloadsFolderUsageDescription</key>

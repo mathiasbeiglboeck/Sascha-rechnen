@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ImageIO
 
 /// `Fotoschau --selftest <photos folder> <output folder>`
@@ -476,19 +477,59 @@ enum SelfTest {
         /// The library only points to the card.
         var pointsToCard = false
 
-        func add(_ file: URL) throws -> String {
-            var data = try Data(contentsOf: file)
-            if file.lastPathComponent == damaged { data.removeLast() }
-            try data.write(to: folder.appendingPathComponent(file.lastPathComponent))
-            return file.lastPathComponent
+        func add(_ item: CardItem) throws -> String {
+            var data = try Data(contentsOf: item.url)
+            if item.name == damaged { data.removeLast() }
+            try data.write(to: folder.appendingPathComponent(item.name))
+            return item.name
         }
         func exists(_ id: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(id).path) }
-        func find(_ file: URL) -> String? { exists(file.lastPathComponent) ? file.lastPathComponent : nil }
+        func find(_ item: CardItem) -> String? { exists(item.name) ? item.name : nil }
         func storedHash(_ id: String) -> String? { try? CardImporter.hash(of: folder.appendingPathComponent(id)) }
         func hasOwnFile(_ id: String, apartFrom file: URL) -> Bool { !pointsToCard }
     }
 
-    /// The card import on a made-up card. What must never happen: a photo leaves the card without a
+    /// One second of video that gets brighter, as a real MP4.
+    private static func makeVideo(at url: URL) throws {
+        let failed = CocoaError(.fileWriteUnknown)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 240,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 240,
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? failed }
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<25 {
+            var tries = 0
+            while !input.isReadyForMoreMediaData {
+                tries += 1
+                guard tries < 1000 else { throw failed }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            var made: CVPixelBuffer?
+            guard let pool = adaptor.pixelBufferPool,
+                  CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let buffer = made else { throw failed }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let base = CVPixelBufferGetBaseAddress(buffer) {
+                memset(base, Int32(frame * 10), CVPixelBufferGetBytesPerRow(buffer) * 240)
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 25)) else {
+                throw writer.error ?? failed
+            }
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: 25, timescale: 25))
+        let finished = DispatchSemaphore(value: 0)
+        writer.finishWriting { finished.signal() }
+        guard finished.wait(timeout: .now() + 20) == .success, writer.status == .completed else { throw writer.error ?? failed }
+    }
+
+    /// The card import on a made-up card. What must never happen: something leaves the card without a
     /// complete copy in the library.
     private static func cardChecks() {
         let manager = FileManager.default
@@ -497,74 +538,104 @@ enum SelfTest {
         let root = outDir.appendingPathComponent("card-test-\(UUID().uuidString)", isDirectory: true)
         let card = CameraCard(root: root)
         let shots = root.appendingPathComponent("DCIM/100MSDCF", isDirectory: true)
-        let video = shots.appendingPathComponent("C0001.MP4")
+        let sony = root.appendingPathComponent("PRIVATE/M4ROOT", isDirectory: true)
+        let video = sony.appendingPathComponent("CLIP/C0001.MP4")
         var round = 0
-        /// A full card again, and an empty library.
+        /// All photos on the card again, and an empty library.
         func fresh() throws -> (URL, ImportHistory) {
             round += 1
             try? manager.removeItem(at: shots)
             try manager.createDirectory(at: shots, withIntermediateDirectories: true)
             for sample in samples { try manager.copyItem(at: sample, to: shots.appendingPathComponent(sample.lastPathComponent)) }
-            try Data("video".utf8).write(to: video)
             try Data("junk".utf8).write(to: shots.appendingPathComponent("._" + samples[0].lastPathComponent))
             let folder = root.appendingPathComponent("library-\(round)", isDirectory: true)
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
             return (folder, ImportHistory(fileURL: root.appendingPathComponent("imported-\(round).txt")))
         }
-        func left() -> [String] { ((try? card.photos()) ?? []).map(\.lastPathComponent) }
+        func left() -> [String] { ((try? card.items()) ?? []).filter { !$0.isVideo }.map(\.name) }
         func run(_ destination: FolderDestination, _ history: ImportHistory, delete: Bool) throws -> CardImporter.Report {
-            CardImporter().run(try card.photos(), to: destination, history: history, deleteFromCard: delete) { _, _ in }
+            CardImporter().run(try card.items(), to: destination, history: history,
+                               delete: { delete && !$0.isVideo }) { _, _, _ in }
         }
         let first = samples[0].lastPathComponent
         do {
+            for name in ["CLIP", "SUB"] {
+                try manager.createDirectory(at: sony.appendingPathComponent(name), withIntermediateDirectories: true)
+            }
+            try makeVideo(at: video)
+            try Data("<NonRealTimeMeta><Duration value=\"25\"/><CreationDate value=\"2026-12-24T19:03:05+01:00\"/></NonRealTimeMeta>".utf8)
+                .write(to: sony.appendingPathComponent("CLIP/C0001M01.XML"))
+            try manager.copyItem(at: video, to: sony.appendingPathComponent("SUB/C0001S03.MP4"))
+
             var (folder, history) = try fresh()
-            check("the card is recognised, videos are left out", CameraCard.hasPhotosFolder(root) && left().count == samples.count,
-                  left().joined(separator: ", "))
+            let items = try card.items()
+            check("the card is recognised: photos and the video, not its small proxy copy",
+                  CameraCard.isCard(root) && items.count == samples.count + 1 && items.last?.name == "C0001.MP4"
+                  && items.filter(\.isVideo).count == 1, items.map(\.name).joined(separator: ", "))
+            let info = CaptureInfo.video(video)
+            check("length of the video", info?.isPlayable == true && abs((info?.duration ?? 0) - 1) < 0.1,
+                  "\(info?.duration ?? -1) s, playable \(info?.isPlayable ?? false)")
 
             var report = try run(FolderDestination(folder: folder), history, delete: false)
-            check("import only leaves the card alone", report.imported.count == samples.count && report.deleted == 0
-                  && left().count == samples.count, "\(report.imported.count) imported, \(left().count) on the card")
+            check("import only leaves the card alone", report.photos.count == samples.count && report.videos == 1
+                  && report.deleted == 0 && report.problems.isEmpty && left().count == samples.count,
+                  "\(report.photos.count) photos, \(report.videos) video, \(left().count) photos on the card, \(report.problems)")
 
             history = ImportHistory(fileURL: root.appendingPathComponent("imported-\(round).txt"))
             try Data("x".utf8).write(to: folder.appendingPathComponent(first))
             report = try run(FolderDestination(folder: folder), history, delete: true)
             check("nothing is imported twice, and a photo with a broken copy stays on the card",
-                  report.imported.isEmpty && report.deleted == samples.count - 1 && report.problems.count == 1 && left() == [first],
+                  report.photos.isEmpty && report.videos == 0 && report.deleted == samples.count - 1
+                  && report.problems.count == 1 && left() == [first],
                   "\(report.deleted) deleted, left: \(left()), \(report.problems)")
 
             try manager.removeItem(at: folder.appendingPathComponent(first))
             report = try run(FolderDestination(folder: folder), history, delete: true)
             check("a photo deleted from the library is neither imported again nor deleted from the card",
-                  report.removedInLibrary == 1 && report.imported.isEmpty && left() == [first], "left: \(left())")
+                  report.removedInLibrary == 1 && report.photos.isEmpty && left() == [first], "left: \(left())")
 
             (folder, history) = try fresh()
             report = try run(FolderDestination(folder: folder, damaged: first), history, delete: true)
             check("import and delete: only complete copies leave the card",
-                  report.imported.count == samples.count && report.deleted == samples.count - 1 && left() == [first],
-                  "\(report.deleted) deleted, left: \(left())")
-            check("the video is still on the card", manager.fileExists(atPath: video.path), "")
-            let complete = samples.dropFirst().allSatisfy {
+                  report.photos.count == samples.count - 1 && report.deleted == samples.count - 1
+                  && report.problems.count == 1 && left() == [first], "\(report.deleted) deleted, left: \(left())")
+            let complete = (samples.dropFirst() + [video]).allSatisfy {
                 manager.contentsEqual(atPath: $0.path, andPath: folder.appendingPathComponent($0.lastPathComponent).path)
             }
-            check("the copies are identical", complete, "")
+            check("the copies are identical, also the video", complete && report.videos == 1, "")
+            check("the video is still on the card", manager.fileExists(atPath: video.path), "")
+            report = try run(FolderDestination(folder: folder), history, delete: true)
+            check("the next try replaces the broken copy and then deletes the photo from the card",
+                  report.photos.count == 1 && report.deleted == 1 && left().isEmpty, "\(report.problems)")
 
             (folder, history) = try fresh()
             for sample in samples { try manager.copyItem(at: sample, to: folder.appendingPathComponent(sample.lastPathComponent)) }
             report = try run(FolderDestination(folder: folder, pointsToCard: true), history, delete: true)
             check("a library that only points to the card keeps the photos there",
-                  report.deleted == 0 && left().count == samples.count, "\(report.problems.count) problems")
+                  report.deleted == 0 && report.problems.count == samples.count && left().count == samples.count,
+                  "\(report.problems.count) problems")
             report = try run(FolderDestination(folder: folder), history, delete: true)
             check("photos imported earlier by other means are recognised, compared and deleted from the card",
-                  report.imported.isEmpty && report.already == samples.count && report.deleted == samples.count && left().isEmpty,
+                  report.photos.isEmpty && report.already == samples.count + 1 && report.deleted == samples.count && left().isEmpty,
                   "\(report.already) already there, \(report.deleted) deleted")
+
+            (folder, history) = try fresh()
+            let importer = CardImporter()
+            report = importer.run(try card.items(), to: FolderDestination(folder: folder), history: history,
+                                  delete: { !$0.isVideo }) { number, _, _ in if number == 1 { importer.cancel() } }
+            check("Stop stops: the rest stays on the card", report.stopped && report.deleted == 1
+                  && left().count == samples.count - 1, "\(report.deleted) deleted, \(left().count) left")
         } catch {
             check("card test runs", false, error.localizedDescription)
         }
-        try? manager.removeItem(at: root)
-
+        let moment = Date(timeIntervalSince1970: 1_798_135_385)        // 24.12.2026 18:03:05 UTC
         let exif = [kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifDateTimeOriginal as String: "2026:12:24 18:03:05"]]
-        let taken = LibraryDestination.captureDate(exif)
-        check("the capture time is read", taken == Date(timeIntervalSince1970: 1_798_135_385), "\(taken?.description ?? "none")")
+        check("the capture times are read", CaptureInfo.date(ofPhoto: exif) == moment && CaptureInfo.date(ofVideo: video) == moment,
+              "\(CaptureInfo.date(ofPhoto: exif)?.description ?? "none"), video \(CaptureInfo.date(ofVideo: video)?.description ?? "none")")
+        check("the same moment in another time zone is recognised",
+              CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3600.5))
+              && !CaptureInfo.sameMoment(moment, moment.addingTimeInterval(3607)), "")
+        try? manager.removeItem(at: root)
     }
 
     private static func finish() {

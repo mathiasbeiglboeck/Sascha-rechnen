@@ -56,16 +56,21 @@ Beim ersten Mal fragt macOS, ob Fotoschau auf die Fotos zugreifen darf.
 
 ## Kamerakarte
 
-Beim Einstecken einer Karte mit DCIM-Ordner (oder mit ⌘I) fragt Fotoschau, ob es die Fotos in die Mediathek
+Beim Einstecken einer Kamerakarte (oder mit ⌘I) fragt Fotoschau, ob es Fotos und Videos in die Mediathek
 übernehmen soll; läuft Fotoschau nicht, öffnet es der Helfer. Abschalten: Menü Fotoschau → „Ask When a Camera
 Card Is Inserted“.
 
-- Ein Foto wird erst auf der Karte gelöscht, wenn seine Kopie aus der Mediathek zurückgelesen wurde und per
-  SHA-256 gleich ist. Klappt etwas nicht, bleibt es auf der Karte.
+- Fotos kommen aus `DCIM`, Videos aus `DCIM` und bei Sony aus `PRIVATE/M4ROOT/CLIP` (die kleinen Proxy-Kopien
+  in `SUB` nicht). Ein Häkchen in der Frage lässt die Videos weg; ihre Größe steht daneben.
+- Jede Kopie wird aus der Mediathek zurückgelesen und per SHA-256 mit der Karte verglichen. Nur was gleich ist,
+  gilt als importiert, und nur dann wird ein Foto mit „Import and Delete from Card“ auf der Karte gelöscht.
+  Klappt etwas nicht, bleibt es auf der Karte.
+- **Videos bleiben immer auf der Karte.**
 - Was schon in der Mediathek ist, wird nicht noch einmal importiert (`imported.txt`; sonst gleicher Dateiname,
-  gleiche Größe, gleiche Aufnahmezeit und dann der Vergleich).
+  gleicher Aufnahmezeitpunkt, gleiche Größe bzw. Länge und dann der Vergleich).
 - Fotos, die nach einem Import in der Mediathek gelöscht wurden, bleiben auf der Karte.
-- Videos bleiben auf der Karte.
+- Videos, die macOS nicht abspielen kann (manche 4:2:2-Formate), werden nicht importiert, sondern gemeldet.
+  Die Aufnahmezeit eines Sony-Videos kommt aus der kleinen XML-Datei daneben.
 
 ## Return im Finder
 
