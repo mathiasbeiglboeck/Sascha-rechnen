@@ -213,6 +213,18 @@ struct LibraryView: View {
     /// `scrollAfterFolderChange`)
     private static let topAnchor = "library-top"
 
+    /// Oben an der Ordnerliste (oberste Ebene in der Listenansicht, siehe `scrollAfterLayoutToggle`)
+    private static let listAnchor = "library-list"
+
+    /// Umschalten Liste/Kacheln: ganz nach oben. Sonst blieb die alte Stelle stehen (RC-Runde 29.12.: Kacheln, einen
+    /// Ordner öffnen, „All“, dann Liste → die Liste stand ~300 pt zu tief, temp bis „Geteilt“ außer Sicht). Wie beim
+    /// Öffnen erst nach dem Austausch
+    private func scrollAfterLayoutToggle(_ proxy: ScrollViewProxy) {
+        guard currentFolder == nil else { return }   // in einem Ordner sind es immer Kacheln
+        let target = showsFolderList && !folders.isEmpty ? Self.listAnchor : Self.topAnchor
+        DispatchQueue.main.async { proxy.scrollTo(target, anchor: .top) }
+    }
+
     /// Fehler 28.12. (iPad Pro, App 398): „Stochastik lehramt latex“ wirkte leer, auch nach einem Neustart der App, obwohl
     /// alle drei Dokumente richtig am Gerät lagen. Vermutete Ursache: Ein Ordner öffnet sich in derselben Bildlaufansicht
     /// wie die Übersicht. Ist die weit nach unten gerollt (der Ordner steht in der langen Liste weit unten), bleibt sie
@@ -235,6 +247,7 @@ struct LibraryView: View {
         ScrollViewReader { proxy in
             overviewGrid
                 .onChange(of: currentFolder) { old, new in scrollAfterFolderChange(proxy, from: old, to: new) }
+                .onChange(of: foldersAsTiles) { scrollAfterLayoutToggle(proxy) }
         }
         .refreshable { await sync.syncLibrary() }
         // Bibliothek alle 20 Sekunden abgleichen, auch während ein Dokument offen ist
@@ -406,6 +419,7 @@ struct LibraryView: View {
                 .padding(.horizontal, 24)
                 .padding(.top, 12)
                 .padding(.bottom, visibleDocs.isEmpty ? 24 : 0)
+                .id(Self.listAnchor)
         }
         if !showsFolderList || !visibleDocs.isEmpty {
             tileGrid.padding(24).id(Self.topAnchor)
