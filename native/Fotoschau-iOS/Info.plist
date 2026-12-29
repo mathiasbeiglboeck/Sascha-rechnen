@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>FSCommit</key>
+	<string>$(FS_COMMIT)</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Fotoschau shows your photos, sets favorites, deletes the photos you marked and imports photos and videos from your camera.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Fotoschau imports photos and videos from your camera or card into your library.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Fotoschau reads the photos and videos on a camera connected by cable and, if you ask for it, deletes them there after importing.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+</dict>
+</plist>

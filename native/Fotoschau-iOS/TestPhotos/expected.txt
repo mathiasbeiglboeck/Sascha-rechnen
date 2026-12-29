@@ -1,0 +1,6 @@
+fotoschau-test-1.jpg	f/2.8 · 1/250 s · ISO 100 · 35 mm · WB Auto
+fotoschau-test-2.jpg	f/8.0 · 1/1000 s · ISO 200 · 24 mm · WB Manual (Daylight)
+fotoschau-test-3.jpg	f/11 · 2 s · ISO 6400 · 70 mm · WB Auto
+fotoschau-test-4.jpg	f/1.8 · 1/60 s · ISO 800 · 50 mm · WB Auto
+fotoschau-test-5.jpg	f/4.0 · 1/125 s · ISO 400 · 200 mm · WB Auto (Cloudy)
+fotoschau-test-6.png	No exposure data
