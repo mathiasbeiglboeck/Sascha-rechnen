@@ -67,9 +67,11 @@ sim)
   fi
   echo "4/5 Selbsttest"
   xcrun simctl terminate "$U" "$B" 2>/dev/null || true
-  xcrun simctl launch "$U" "$B" -selftest > /dev/null
   DATA=$(xcrun simctl get_app_container "$U" "$B" data)
   LOG="$DATA/Documents/selftest/log.txt"
+  # Reinstalling keeps the app's data: the log of an earlier run must not count.
+  rm -rf "$DATA/Documents/selftest"
+  xcrun simctl launch "$U" "$B" -selftest > /dev/null
   for i in {1..170}; do
     sleep 2
     [ -f "$LOG" ] && grep -q "^DONE" "$LOG" && break

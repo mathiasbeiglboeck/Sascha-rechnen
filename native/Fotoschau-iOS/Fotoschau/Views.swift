@@ -95,6 +95,9 @@ final class PillButton: UIButton {
         iconView.contentMode = .center
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
         valueLabel.textColor = textColor
+        // "Delete 12" is never cut: the date next to it moves or shrinks instead.
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.axis = .horizontal
         stack.spacing = 7
         stack.alignment = .center

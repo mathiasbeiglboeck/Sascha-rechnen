@@ -122,6 +122,9 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
         positionLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         positionLabel.textColor = UIColor.white.withAlphaComponent(0.75)
         positionLabel.textAlignment = .center
+        // Narrow screens: the date leaves the middle first, and shrinks only if that is not enough.
+        dateLabel.setContentCompressionResistancePriority(UILayoutPriority(600), for: .horizontal)
+        positionLabel.setContentCompressionResistancePriority(UILayoutPriority(600), for: .horizontal)
         let titleStack = UIStackView(arrangedSubviews: [dateLabel, positionLabel])
         titleStack.axis = .vertical
         titleStack.alignment = .center
@@ -209,7 +212,7 @@ final class ViewerController: UIViewController, UICollectionViewDataSource, UICo
         bottomBarTrailing = bottomBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16)
         NSLayoutConstraint.activate([bottomBarBottom, bottomBarTrailing])
         let centered = titleGlass.centerXAnchor.constraint(equalTo: topBar.centerXAnchor)
-        centered.priority = .defaultHigh
+        centered.priority = UILayoutPriority(500)
         centered.isActive = true
         let panelWidth = exifPanel.widthAnchor.constraint(equalToConstant: 420)
         panelWidth.priority = .defaultHigh
